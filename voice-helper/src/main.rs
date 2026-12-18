@@ -54,9 +54,12 @@ fn send(stream: &mut TcpStream, kind: &str, text: &str) -> bool {
 fn run(stream: &mut TcpStream, lang_tag: &str) -> windows::core::Result<()> {
     use std::time::Duration;
     use windows::Globalization::Language;
-    use windows::Media::SpeechRecognition::{SpeechRecognitionResultStatus, SpeechRecognizer};
+    use windows::Media::SpeechRecognition::{
+        ISpeechRecognitionConstraint, SpeechRecognitionResultStatus, SpeechRecognitionScenario,
+        SpeechRecognitionTopicConstraint, SpeechRecognizer,
+    };
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-    use windows::core::HSTRING;
+    use windows::core::{HSTRING, Interface};
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -67,13 +70,29 @@ fn run(stream: &mut TcpStream, lang_tag: &str) -> windows::core::Result<()> {
         Err(_) => SpeechRecognizer::new()?,
     };
 
+    // Restricción explícita de dictado en español (evita Status=Unknown / Confidence=Rejected)
+    if let Ok(topic) = SpeechRecognitionTopicConstraint::Create(
+        SpeechRecognitionScenario::Dictation,
+        &HSTRING::from("dictation"),
+    ) {
+        if let Ok(constraint) = topic.cast::<ISpeechRecognitionConstraint>() {
+            if let Ok(list) = recognizer.Constraints() {
+                let _ = list.Append(&constraint);
+            }
+        }
+    }
+
     if let Ok(t) = recognizer.Timeouts() {
         let _ = t.SetInitialSilenceTimeout(Duration::from_secs(15).into());
         let _ = t.SetEndSilenceTimeout(Duration::from_millis(850).into());
         let _ = t.SetBabbleTimeout(Duration::from_secs(10).into());
     }
 
-    recognizer.CompileConstraintsAsync()?.join()?;
+    let compile_res = recognizer.CompileConstraintsAsync()?.join()?;
+    let compile_status = compile_res.Status()?;
+    if compile_status != windows::Media::SpeechRecognition::SpeechRecognitionCompilationResultStatus::Success {
+        send(stream, "STATUS", &format!("COMPILE: {compile_status:?}"));
+    }
 
     if !send(stream, "READY", "") {
         return Ok(());
