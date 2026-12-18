@@ -177,6 +177,7 @@ function setLcdMode(mode) {
     $("lcd-empty").classList.add("hidden");
     $("lcd-preview-img").classList.add("hidden");
     $("lcd-preview-pet").classList.add("hidden");
+    $("lcd-preview-pet-sprite").classList.add("hidden");
     $("lcd-preview-monitor").classList.remove("hidden");
     if (window.PetPreview) window.PetPreview.setActive(false);
     updateMonitorPreviewText();
@@ -184,12 +185,12 @@ function setLcdMode(mode) {
     $("lcd-empty").classList.add("hidden");
     $("lcd-preview-img").classList.add("hidden");
     $("lcd-preview-monitor").classList.add("hidden");
-    $("lcd-preview-pet").classList.remove("hidden");
-    if (window.PetPreview) window.PetPreview.setActive(state.view === "lcd");
+    syncPetSpritePreview(state.petCurrentEmotion || "sleep");
     syncPetState();
   } else {
     $("lcd-preview-monitor").classList.add("hidden");
     $("lcd-preview-pet").classList.add("hidden");
+    $("lcd-preview-pet-sprite").classList.add("hidden");
     if (window.PetPreview) window.PetPreview.setActive(false);
     if (!state.selectedFile) $("lcd-empty").classList.remove("hidden");
     else if (mode === "image" || mode === "gif") $("lcd-preview-img").classList.remove("hidden");
@@ -794,28 +795,33 @@ $("lcd-preview-img").addEventListener("pointermove", (e) => {
 });
 $("lcd-preview-img").addEventListener("pointerup", () => { dragState = null; });
 
-$("lcd-preview-pet").addEventListener("pointerdown", (e) => {
-  if (!state.canvasMode) return;
-  const lay = getActivePet().layout;
-  dragState = {
-    mode: "pet",
-    x: e.clientX,
-    y: e.clientY,
-    ox: lay.offset_x,
-    oy: lay.offset_y,
-  };
-  e.currentTarget.setPointerCapture(e.pointerId);
-});
-$("lcd-preview-pet").addEventListener("pointermove", (e) => {
-  if (!dragState || dragState.mode !== "pet") return;
-  const lay = getActivePet().layout;
-  const dx = (e.clientX - dragState.x) / 105;
-  const dy = (e.clientY - dragState.y) / 105;
-  lay.offset_x = Math.max(-1, Math.min(1, +(dragState.ox + dx).toFixed(3)));
-  lay.offset_y = Math.max(-1, Math.min(1, +(dragState.oy + dy).toFixed(3)));
-  applyPetLayout(true);
-});
-$("lcd-preview-pet").addEventListener("pointerup", () => { dragState = null; });
+function bindPetDrag(el) {
+  if (!el) return;
+  el.addEventListener("pointerdown", (e) => {
+    if (!state.canvasMode) return;
+    const lay = getActivePet().layout;
+    dragState = {
+      mode: "pet",
+      x: e.clientX,
+      y: e.clientY,
+      ox: lay.offset_x,
+      oy: lay.offset_y,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!dragState || dragState.mode !== "pet") return;
+    const lay = getActivePet().layout;
+    const dx = (e.clientX - dragState.x) / 105;
+    const dy = (e.clientY - dragState.y) / 105;
+    lay.offset_x = Math.max(-1, Math.min(1, +(dragState.ox + dx).toFixed(3)));
+    lay.offset_y = Math.max(-1, Math.min(1, +(dragState.oy + dy).toFixed(3)));
+    applyPetLayout(true);
+  });
+  el.addEventListener("pointerup", () => { dragState = null; });
+}
+bindPetDrag($("lcd-preview-pet"));
+bindPetDrag($("lcd-preview-pet-sprite"));
 
 const rgbDrop = $("rgb-mode-dropdown");
 const rgbDropMenu = $("rgb-mode-menu");
@@ -1032,12 +1038,58 @@ function renderPetSelector() {
   applyPetLayout(false);
   renderPetSpriteNote();
   renderPetRules();
+  syncPetSpritePreview(state.petCurrentEmotion || "sleep");
+}
+
+let lastPetSpriteSrc = "";
+function syncPetSpritePreview(emotion = "sleep", explicitPath = null) {
+  state.petCurrentEmotion = (emotion || "sleep").toLowerCase();
+  if (state.lcdMode !== "pet") return;
+  const active = getActivePet();
+  const spritePath =
+    explicitPath ||
+    active.custom_sprites[state.petCurrentEmotion] ||
+    (state.petCurrentEmotion === "sleep" ? active.custom_sprites.sleep : null) ||
+    null;
+
+  const canvasEl = $("lcd-preview-pet");
+  const imgEl = $("lcd-preview-pet-sprite");
+  if (!canvasEl || !imgEl) return;
+
+  if (spritePath) {
+    const src = window.__TAURI__.core.convertFileSrc(spritePath);
+    if (lastPetSpriteSrc !== src) {
+      imgEl.src = src;
+      lastPetSpriteSrc = src;
+    }
+    canvasEl.classList.add("hidden");
+    imgEl.classList.remove("hidden");
+    if (window.PetPreview) window.PetPreview.setActive(false);
+    applyPetSpriteTransform();
+  } else {
+    imgEl.classList.add("hidden");
+    canvasEl.classList.remove("hidden");
+    if (window.PetPreview) {
+      window.PetPreview.setEmotion(state.petCurrentEmotion);
+      window.PetPreview.setActive(state.view === "lcd");
+    }
+  }
+}
+
+function applyPetSpriteTransform() {
+  const imgEl = $("lcd-preview-pet-sprite");
+  if (!imgEl) return;
+  const lay = getActivePet().layout;
+  imgEl.style.left = `${50 + lay.offset_x * 42}%`;
+  imgEl.style.top = `${50 + lay.offset_y * 42}%`;
+  imgEl.style.transform = `translate(-50%, -50%) scale(${lay.scale})`;
 }
 
 let petLayoutTimer = null;
 function applyPetLayout(saveToBackend = false) {
   const lay = getActivePet().layout;
   if (window.PetPreview) window.PetPreview.setLayout(lay);
+  applyPetSpriteTransform();
   if (state.lcdMode === "pet") {
     $("canvas-zoom-label").textContent = `${lay.scale.toFixed(1)}×`;
   }
@@ -1112,7 +1164,7 @@ async function syncPetState() {
     const st = await invoke("pet_state");
     const label = st.detected_game ? `${st.label} (${st.detected_game})` : st.label;
     $("pet-status-label").textContent = label;
-    if (window.PetPreview) window.PetPreview.setEmotion(st.emotion);
+    syncPetSpritePreview(st.emotion, st.active_sprite || null);
   } catch (_) {}
 }
 
@@ -1162,7 +1214,7 @@ document.querySelectorAll("#pet-emo-grid .seg-btn").forEach((btn) => {
     try {
       const st = await invoke("pet_trigger_emotion", { emotion: emo, seconds: 6 });
       $("pet-status-label").textContent = st.label;
-      if (window.PetPreview) window.PetPreview.setEmotion(st.emotion);
+      syncPetSpritePreview(st.emotion, st.active_sprite || null);
     } catch (err) {
       setFeedback(String(err), true);
     }
@@ -1255,7 +1307,10 @@ $("btn-pet-delete").addEventListener("click", async () => {
   }
 });
 
-$("pet-sprite-emo").addEventListener("change", renderPetSpriteNote);
+$("pet-sprite-emo").addEventListener("change", () => {
+  renderPetSpriteNote();
+  syncPetSpritePreview($("pet-sprite-emo").value);
+});
 
 $("btn-pet-pick-sprite").addEventListener("click", async () => {
   try {
@@ -1267,6 +1322,7 @@ $("btn-pet-pick-sprite").addEventListener("click", async () => {
     const emo = $("pet-sprite-emo").value;
     getActivePet().custom_sprites[emo] = selected;
     renderPetSpriteNote();
+    syncPetSpritePreview(emo, selected);
     await savePetConfigFromUi();
     setFeedback("Sprite personalizado guardado.");
   } catch (err) {
@@ -1278,6 +1334,7 @@ $("btn-pet-clear-sprite").addEventListener("click", async () => {
   const emo = $("pet-sprite-emo").value;
   delete getActivePet().custom_sprites[emo];
   renderPetSpriteNote();
+  syncPetSpritePreview(emo, null);
   try {
     await savePetConfigFromUi();
     setFeedback("Sprite restaurado a la animación integrada.");
