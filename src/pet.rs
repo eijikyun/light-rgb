@@ -145,8 +145,23 @@ fn pseudo_rand_u64() -> u64 {
 }
 
 fn next_random_mood_interval() -> Duration {
-    let secs = 22 + (pseudo_rand_u64() % 30); // 22..51s orgánico
+    let secs = 150 + (pseudo_rand_u64() % 180); // 2.5..5.5 minutos orgánico
     Duration::from_secs(secs)
+}
+
+fn first_person_mood_phrase(emo: PetEmotion) -> &'static str {
+    match emo {
+        PetEmotion::Sleep => "Tengo sueño humano, a dormir.",
+        PetEmotion::Happy => "Me siento muy feliz hoy.",
+        PetEmotion::Curious => "¿Qué haces, humano?",
+        PetEmotion::Surprised => "¡Vaya sorpresa!",
+        PetEmotion::Love => "Te quiero mucho, humano.",
+        PetEmotion::Sad => "Me siento un poco solo hoy.",
+        PetEmotion::Angry => "Estoy algo gruñón ahora.",
+        PetEmotion::Minecraft => "A construir bloques.",
+        PetEmotion::Gaming => "A jugar un rato.",
+        PetEmotion::Thinking => "Déjame pensar…",
+    }
 }
 
 fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<(PetEmotion, Option<String>)> {
@@ -290,10 +305,12 @@ impl PetController {
             }
             let idx = (pseudo_rand_u64() as usize) % g.mood_candidates.len();
             let (emo, sp) = g.mood_candidates[idx].clone();
-            let hold_secs = 5 + (pseudo_rand_u64() % 5); // 5..9s
+            let hold_secs = 12 + (pseudo_rand_u64() % 9); // 12..20s orgánico
+            let phrase = first_person_mood_phrase(emo).to_string();
             if emo != PetEmotion::Sleep {
                 g.reaction = Some((emo, sp, Instant::now(), Duration::from_secs(hold_secs)));
             }
+            g.speaking = Some((phrase, Instant::now(), Duration::from_secs(5)));
             g.next_mood_at = Instant::now() + next_random_mood_interval();
         }
     }
