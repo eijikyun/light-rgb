@@ -84,6 +84,38 @@ impl Default for PetLayout {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PetProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_pet_personality")]
+    pub personality: String,
+    #[serde(default = "default_pet_id")]
+    pub builtin_kind: String,
+    #[serde(default)]
+    pub custom_sprites: HashMap<String, String>,
+    #[serde(default)]
+    pub app_rules: Vec<PetAppRule>,
+    #[serde(default)]
+    pub layout: PetLayout,
+}
+
+fn default_pet_personality() -> String {
+    "un gatito tierno, curioso y dormilón".into()
+}
+
+pub fn default_cat_profile() -> PetProfile {
+    PetProfile {
+        id: "cat".into(),
+        name: "Gatito".into(),
+        personality: default_pet_personality(),
+        builtin_kind: "cat".into(),
+        custom_sprites: HashMap::new(),
+        app_rules: Vec::new(),
+        layout: PetLayout::default(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PetConfig {
     #[serde(default = "default_pet_provider")]
     pub provider: String,
@@ -97,15 +129,43 @@ pub struct PetConfig {
     pub detect_games: bool,
     #[serde(default = "default_pet_id")]
     pub pet_id: String,
-    /// Sprites personalizados (GIF/PNG) por emoción: "sleep", "happy", "minecraft", etc.
+    /// Lista de mascotas configurables (incluye Gatito por defecto + las que cree el usuario)
+    #[serde(default = "default_pets_list")]
+    pub pets: Vec<PetProfile>,
+    /// Campos legados para compatibilidad con perfiles anteriores
     #[serde(default)]
     pub custom_sprites: HashMap<String, String>,
-    /// Reglas personalizadas por programa activo
     #[serde(default)]
     pub app_rules: Vec<PetAppRule>,
-    /// Posición y escala del contenedor de la mascota en la pantalla
     #[serde(default)]
     pub layout: PetLayout,
+}
+
+fn default_pets_list() -> Vec<PetProfile> {
+    vec![default_cat_profile()]
+}
+
+impl PetConfig {
+    pub fn ensure_valid(&mut self) {
+        if self.pets.is_empty() {
+            let mut cat = default_cat_profile();
+            cat.custom_sprites = self.custom_sprites.clone();
+            cat.app_rules = self.app_rules.clone();
+            cat.layout = self.layout;
+            self.pets.push(cat);
+        }
+        if !self.pets.iter().any(|p| p.id == self.pet_id) {
+            self.pet_id = self.pets[0].id.clone();
+        }
+    }
+
+    pub fn active_pet(&self) -> PetProfile {
+        self.pets
+            .iter()
+            .find(|p| p.id == self.pet_id)
+            .cloned()
+            .unwrap_or_else(default_cat_profile)
+    }
 }
 
 fn default_pet_provider() -> String {
@@ -137,6 +197,7 @@ impl Default for PetConfig {
             model: default_pet_model(),
             detect_games: true,
             pet_id: default_pet_id(),
+            pets: default_pets_list(),
             custom_sprites: HashMap::new(),
             app_rules: Vec::new(),
             layout: PetLayout::default(),
@@ -194,13 +255,12 @@ pub fn load_profile() -> SavedProfile {
     let path = profile_path()
         .filter(|p| p.exists())
         .or_else(legacy_profile_path);
-    let Some(path) = path else {
-        return SavedProfile::default();
-    };
-    fs::read_to_string(path)
-        .ok()
+    let mut prof: SavedProfile = path
+        .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    prof.pet.ensure_valid();
+    prof
 }
 
 pub fn save_profile(profile: &SavedProfile) {

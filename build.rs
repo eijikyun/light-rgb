@@ -1,5 +1,10 @@
 fn main() {
-    let windows = tauri_build::WindowsAttributes::new().app_manifest(
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
+
+    let windows = tauri_build::WindowsAttributes::new()
+        .window_icon_path("icons/icon.ico")
+        .app_manifest(
         r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
     <dependentAssembly>

@@ -330,11 +330,14 @@ fn lcd_start_pet(
 
 #[tauri::command]
 fn pet_get_config(state: State<AppState>) -> PetConfig {
-    state.profile.lock().unwrap().pet.clone()
+    let mut prof = state.profile.lock().unwrap();
+    prof.pet.ensure_valid();
+    prof.pet.clone()
 }
 
 #[tauri::command]
-fn pet_save_config(state: State<AppState>, config: PetConfig) -> Result<(), String> {
+fn pet_save_config(state: State<AppState>, mut config: PetConfig) -> Result<(), String> {
+    config.ensure_valid();
     state.pet.apply_config(&config);
     let mut prof = state.profile.lock().unwrap();
     prof.pet = config;
@@ -345,8 +348,13 @@ fn pet_save_config(state: State<AppState>, config: PetConfig) -> Result<(), Stri
 #[tauri::command]
 fn pet_set_layout(state: State<AppState>, layout: PetLayout) -> Result<(), String> {
     state.pet.set_layout(layout);
+    let applied = state.pet.get_layout();
     let mut prof = state.profile.lock().unwrap();
-    prof.pet.layout = state.pet.get_layout();
+    prof.pet.ensure_valid();
+    let active_id = prof.pet.pet_id.clone();
+    if let Some(p) = prof.pet.pets.iter_mut().find(|x| x.id == active_id) {
+        p.layout = applied;
+    }
     save_profile(&prof);
     Ok(())
 }
@@ -370,20 +378,23 @@ fn pet_state(state: State<AppState>) -> PetRuntimeState {
 
 #[tauri::command]
 async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatReply, String> {
-    let (provider, base_url, api_key, model) = {
+    let (provider, base_url, api_key, model, pet_name, pet_personality) = {
         let prof = state.profile.lock().unwrap();
+        let active = prof.pet.active_pet();
         (
             prof.pet.provider.clone(),
             prof.pet.base_url.clone(),
             prof.pet.api_key.clone(),
             prof.pet.model.clone(),
+            active.name,
+            active.personality,
         )
     };
     let ctrl = state.pet.clone();
     ctrl.trigger_emotion(PetEmotion::Thinking, std::time::Duration::from_secs(25));
 
     let res = tauri::async_runtime::spawn_blocking(move || {
-        ask_pet_ai(&provider, &base_url, &api_key, &model, &message)
+        ask_pet_ai(&provider, &base_url, &api_key, &model, &pet_name, &pet_personality, &message)
     })
     .await
     .map_err(|e| e.to_string())?;

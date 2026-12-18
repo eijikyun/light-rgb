@@ -781,6 +781,23 @@ body.is-hidden::before {
   padding: 7px 10px;
 }
 
+.pet-selector-row {
+  display: grid;
+  grid-template-columns: 1fr 32px 32px;
+  gap: 6px;
+  align-items: center;
+}
+
+.pet-create-box {
+  background: var(--bg-surface);
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
 .pet-details summary {
   font-size: 12px;
   font-weight: 600;

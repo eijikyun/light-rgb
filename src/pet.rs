@@ -107,24 +107,26 @@ struct PetInner {
 
 impl PetController {
     pub fn new(cfg: &PetConfig) -> Self {
+        let active = cfg.active_pet();
         Self {
             inner: Mutex::new(PetInner {
                 reaction: None,
                 detect_games: cfg.detect_games,
                 detected_match: None,
-                custom_sprites: cfg.custom_sprites.clone(),
-                app_rules: cfg.app_rules.clone(),
-                layout: cfg.layout,
+                custom_sprites: active.custom_sprites,
+                app_rules: active.app_rules,
+                layout: active.layout,
             }),
         }
     }
 
     pub fn apply_config(&self, cfg: &PetConfig) {
+        let active = cfg.active_pet();
         if let Ok(mut g) = self.inner.lock() {
             g.detect_games = cfg.detect_games;
-            g.custom_sprites = cfg.custom_sprites.clone();
-            g.app_rules = cfg.app_rules.clone();
-            g.layout = cfg.layout;
+            g.custom_sprites = active.custom_sprites;
+            g.app_rules = active.app_rules;
+            g.layout = active.layout;
             if !cfg.detect_games {
                 g.detected_match = None;
             }
@@ -345,6 +347,8 @@ pub fn ask_pet_ai(
     base_url: &str,
     api_key: &str,
     model: &str,
+    pet_name: &str,
+    pet_personality: &str,
     user_message: &str,
 ) -> Result<PetChatReply> {
     let endpoint = resolve_endpoint(provider, base_url);
@@ -363,12 +367,25 @@ pub fn ask_pet_ai(
         model.trim()
     };
 
-    let system_prompt = "Eres un gatito mascota digital que vive en la pequeña pantalla LCD del PC del usuario. \
-Responde siempre en español, con tono tierno, breve (1 o 2 frases cortas) y divertido. \
+    let persona = if pet_personality.trim().is_empty() {
+        "un gatito tierno y divertido"
+    } else {
+        pet_personality.trim()
+    };
+    let name = if pet_name.trim().is_empty() {
+        "Gatito"
+    } else {
+        pet_name.trim()
+    };
+
+    let system_prompt = format!(
+        "Eres {name}, una mascota digital ({persona}) que vive en la pequeña pantalla LCD del PC del usuario. \
+Responde siempre en español, con tono acorde a tu personalidad, breve (1 o 2 frases cortas). \
 DEBES responder EXCLUSIVAMENTE con un objeto JSON válido sin texto extra, con esta forma exacta: \
-{\"reply\": \"tu respuesta corta\", \"emotion\": \"una_de_estas\"} \
+{{\"reply\": \"tu respuesta corta\", \"emotion\": \"una_de_estas\"}} \
 donde \"emotion\" SOLO puede ser una de: happy, curious, surprised, love, sad, angry, sleep, minecraft, gaming. \
-Elige la emoción que mejor reaccione a lo que dijo el usuario.";
+Elige la emoción que mejor reaccione a lo que dijo el usuario."
+    );
 
     let payload = serde_json::json!({
         "model": model,

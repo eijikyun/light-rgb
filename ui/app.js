@@ -34,11 +34,23 @@ const state = {
     model: "google/gemini-2.0-flash-001",
     detect_games: true,
     pet_id: "cat",
+    pets: [
+      {
+        id: "cat",
+        name: "Gatito",
+        personality: "un gatito tierno, curioso y dormilón",
+        builtin_kind: "cat",
+        custom_sprites: {},
+        app_rules: [],
+        layout: { offset_x: 0, offset_y: 0, scale: 1.0 },
+      },
+    ],
     custom_sprites: {},
     app_rules: [],
     layout: { offset_x: 0, offset_y: 0, scale: 1.0 },
   },
   pendingRuleSprite: null,
+  pendingNewPetSprite: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -717,7 +729,8 @@ $("btn-canvas-mode").addEventListener("click", () => setCanvasMode(!state.canvas
 
 $("btn-zoom-in").addEventListener("click", () => {
   if (state.lcdMode === "pet") {
-    state.petConfig.layout.scale = Math.min(1.8, +(state.petConfig.layout.scale + 0.1).toFixed(2));
+    const lay = getActivePet().layout;
+    lay.scale = Math.min(1.8, +(lay.scale + 0.1).toFixed(2));
     applyPetLayout(true);
     return;
   }
@@ -726,7 +739,8 @@ $("btn-zoom-in").addEventListener("click", () => {
 });
 $("btn-zoom-out").addEventListener("click", () => {
   if (state.lcdMode === "pet") {
-    state.petConfig.layout.scale = Math.max(0.4, +(state.petConfig.layout.scale - 0.1).toFixed(2));
+    const lay = getActivePet().layout;
+    lay.scale = Math.max(0.4, +(lay.scale - 0.1).toFixed(2));
     applyPetLayout(true);
     return;
   }
@@ -735,7 +749,7 @@ $("btn-zoom-out").addEventListener("click", () => {
 });
 $("btn-reset-crop").addEventListener("click", () => {
   if (state.lcdMode === "pet") {
-    state.petConfig.layout = { offset_x: 0, offset_y: 0, scale: 1.0 };
+    getActivePet().layout = { offset_x: 0, offset_y: 0, scale: 1.0 };
     applyPetLayout(true);
     return;
   }
@@ -745,14 +759,15 @@ $("btn-reset-crop").addEventListener("click", () => {
   updateImagePreviewTransform();
 });
 
-// Edición interactiva directa sobre el lienzo en Modo canvas (arrastre + rueda de zoom)
+// Edición interactiva directa sobre el lienzo en Editar (arrastre + rueda de zoom)
 let dragState = null;
 $("lcd-screen").addEventListener("wheel", (e) => {
   if (!state.canvasMode) return;
   e.preventDefault();
   const delta = e.deltaY < 0 ? 0.08 : -0.08;
   if (state.lcdMode === "pet") {
-    state.petConfig.layout.scale = Math.max(0.4, Math.min(1.8, +(state.petConfig.layout.scale + delta).toFixed(2)));
+    const lay = getActivePet().layout;
+    lay.scale = Math.max(0.4, Math.min(1.8, +(lay.scale + delta).toFixed(2)));
     applyPetLayout(true);
     return;
   }
@@ -777,21 +792,23 @@ $("lcd-preview-img").addEventListener("pointerup", () => { dragState = null; });
 
 $("lcd-preview-pet").addEventListener("pointerdown", (e) => {
   if (!state.canvasMode) return;
+  const lay = getActivePet().layout;
   dragState = {
     mode: "pet",
     x: e.clientX,
     y: e.clientY,
-    ox: state.petConfig.layout.offset_x,
-    oy: state.petConfig.layout.offset_y,
+    ox: lay.offset_x,
+    oy: lay.offset_y,
   };
   e.currentTarget.setPointerCapture(e.pointerId);
 });
 $("lcd-preview-pet").addEventListener("pointermove", (e) => {
   if (!dragState || dragState.mode !== "pet") return;
+  const lay = getActivePet().layout;
   const dx = (e.clientX - dragState.x) / 105;
   const dy = (e.clientY - dragState.y) / 105;
-  state.petConfig.layout.offset_x = Math.max(-1, Math.min(1, +(dragState.ox + dx).toFixed(3)));
-  state.petConfig.layout.offset_y = Math.max(-1, Math.min(1, +(dragState.oy + dy).toFixed(3)));
+  lay.offset_x = Math.max(-1, Math.min(1, +(dragState.ox + dx).toFixed(3)));
+  lay.offset_y = Math.max(-1, Math.min(1, +(dragState.oy + dy).toFixed(3)));
   applyPetLayout(true);
 });
 $("lcd-preview-pet").addEventListener("pointerup", () => { dragState = null; });
@@ -973,9 +990,49 @@ const AI_PROVIDERS = {
   custom:     { url: "", model: "" },
 };
 
+function getActivePet() {
+  if (!Array.isArray(state.petConfig.pets) || state.petConfig.pets.length === 0) {
+    state.petConfig.pets = [
+      {
+        id: "cat",
+        name: "Gatito",
+        personality: "un gatito tierno, curioso y dormilón",
+        builtin_kind: "cat",
+        custom_sprites: {},
+        app_rules: [],
+        layout: { offset_x: 0, offset_y: 0, scale: 1.0 },
+      },
+    ];
+  }
+  const found = state.petConfig.pets.find((p) => p.id === state.petConfig.pet_id) || state.petConfig.pets[0];
+  if (!found.custom_sprites) found.custom_sprites = {};
+  if (!Array.isArray(found.app_rules)) found.app_rules = [];
+  if (!found.layout) found.layout = { offset_x: 0, offset_y: 0, scale: 1.0 };
+  return found;
+}
+
+function renderPetSelector() {
+  const sel = $("pet-select");
+  if (!sel) return;
+  sel.innerHTML = "";
+  state.petConfig.pets.forEach((p) => {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.name;
+    sel.appendChild(opt);
+  });
+  const active = getActivePet();
+  sel.value = active.id;
+  $("btn-pet-delete").disabled = active.id === "cat";
+  $("pet-chat-input").placeholder = `Pregúntale a ${active.name}…`;
+  applyPetLayout(false);
+  renderPetSpriteNote();
+  renderPetRules();
+}
+
 let petLayoutTimer = null;
 function applyPetLayout(saveToBackend = false) {
-  const lay = state.petConfig.layout;
+  const lay = getActivePet().layout;
   if (window.PetPreview) window.PetPreview.setLayout(lay);
   if (state.lcdMode === "pet") {
     $("canvas-zoom-label").textContent = `${lay.scale.toFixed(1)}×`;
@@ -995,17 +1052,18 @@ function baseName(p) {
 
 function renderPetSpriteNote() {
   const emo = $("pet-sprite-emo").value;
-  const assigned = state.petConfig.custom_sprites[emo];
+  const assigned = getActivePet().custom_sprites[emo];
   $("pet-sprite-note").textContent = assigned
     ? `Sprite activo: ${baseName(assigned)}`
-    : "Usando gatito integrado";
+    : "Usando animación integrada";
 }
 
 function renderPetRules() {
   const list = $("pet-rules-list");
   if (!list) return;
   list.innerHTML = "";
-  const rules = state.petConfig.app_rules || [];
+  const active = getActivePet();
+  const rules = active.app_rules || [];
   if (rules.length === 0) {
     const empty = document.createElement("span");
     empty.className = "helper-note";
@@ -1025,7 +1083,7 @@ function renderPetRules() {
     del.title = "Eliminar regla";
     del.textContent = "×";
     del.addEventListener("click", async () => {
-      state.petConfig.app_rules = state.petConfig.app_rules.filter((x) => x.id !== r.id);
+      active.app_rules = active.app_rules.filter((x) => x.id !== r.id);
       renderPetRules();
       await savePetConfigFromUi();
     });
@@ -1115,6 +1173,84 @@ $("pet-detect-games").addEventListener("change", async () => {
   }
 });
 
+$("pet-select").addEventListener("change", async (e) => {
+  state.petConfig.pet_id = e.target.value;
+  renderPetSelector();
+  try {
+    await savePetConfigFromUi();
+    setFeedback(`Mascota activa: ${getActivePet().name}.`);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-new-toggle").addEventListener("click", () => {
+  const box = $("pet-create-box");
+  box.classList.toggle("hidden");
+  if (!box.classList.contains("hidden")) $("pet-new-name").focus();
+});
+
+$("btn-pet-new-sprite").addEventListener("click", async () => {
+  try {
+    const selected = await dialog.open({
+      multiple: false,
+      filters: [{ name: "Sprites (GIF / Imagen)", extensions: ["gif", "png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    state.pendingNewPetSprite = selected;
+    $("pet-new-sprite-note").textContent = `Sprite elegido: ${baseName(selected)}`;
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-create-save").addEventListener("click", async () => {
+  const name = ($("pet-new-name").value || "").trim();
+  if (!name) return setFeedback("Escribe un nombre para la nueva mascota.");
+  const persona = ($("pet-new-persona").value || "").trim() || `${name}, una mascota digital amigable y expresiva`;
+  const id = `pet_${Date.now()}`;
+  const custom_sprites = {};
+  if (state.pendingNewPetSprite) {
+    custom_sprites.sleep = state.pendingNewPetSprite;
+  }
+  state.petConfig.pets.push({
+    id,
+    name,
+    personality: persona,
+    builtin_kind: "custom",
+    custom_sprites,
+    app_rules: [],
+    layout: { offset_x: 0, offset_y: 0, scale: 1.0 },
+  });
+  state.petConfig.pet_id = id;
+  $("pet-new-name").value = "";
+  $("pet-new-persona").value = "";
+  state.pendingNewPetSprite = null;
+  $("pet-new-sprite-note").textContent = "Opcional: si no eliges sprite, usa la animación integrada.";
+  $("pet-create-box").classList.add("hidden");
+  renderPetSelector();
+  try {
+    await savePetConfigFromUi();
+    setFeedback(`Mascota "${name}" creada y seleccionada.`);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-delete").addEventListener("click", async () => {
+  const active = getActivePet();
+  if (active.id === "cat") return;
+  state.petConfig.pets = state.petConfig.pets.filter((p) => p.id !== active.id);
+  state.petConfig.pet_id = state.petConfig.pets[0].id;
+  renderPetSelector();
+  try {
+    await savePetConfigFromUi();
+    setFeedback(`Mascota "${active.name}" eliminada.`);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
 $("pet-sprite-emo").addEventListener("change", renderPetSpriteNote);
 
 $("btn-pet-pick-sprite").addEventListener("click", async () => {
@@ -1125,7 +1261,7 @@ $("btn-pet-pick-sprite").addEventListener("click", async () => {
     });
     if (!selected || Array.isArray(selected)) return;
     const emo = $("pet-sprite-emo").value;
-    state.petConfig.custom_sprites[emo] = selected;
+    getActivePet().custom_sprites[emo] = selected;
     renderPetSpriteNote();
     await savePetConfigFromUi();
     setFeedback("Sprite personalizado guardado.");
@@ -1136,11 +1272,11 @@ $("btn-pet-pick-sprite").addEventListener("click", async () => {
 
 $("btn-pet-clear-sprite").addEventListener("click", async () => {
   const emo = $("pet-sprite-emo").value;
-  delete state.petConfig.custom_sprites[emo];
+  delete getActivePet().custom_sprites[emo];
   renderPetSpriteNote();
   try {
     await savePetConfigFromUi();
-    setFeedback("Sprite restaurado al gatito integrado.");
+    setFeedback("Sprite restaurado a la animación integrada.");
   } catch (err) {
     setFeedback(String(err), true);
   }
@@ -1169,7 +1305,7 @@ $("btn-pet-add-rule").addEventListener("click", async () => {
     emotion: $("pet-rule-emo").value || "happy",
     sprite_path: state.pendingRuleSprite || null,
   };
-  state.petConfig.app_rules.push(rule);
+  getActivePet().app_rules.push(rule);
   $("pet-rule-match").value = "";
   state.pendingRuleSprite = null;
   $("pet-rule-sprite-note").textContent = "";
@@ -1233,6 +1369,7 @@ document.addEventListener("visibilitychange", () => {
       model: petCfg.model || "google/gemini-2.0-flash-001",
       detect_games: petCfg.detect_games !== false,
       pet_id: petCfg.pet_id || "cat",
+      pets: Array.isArray(petCfg.pets) && petCfg.pets.length > 0 ? petCfg.pets : state.petConfig.pets,
       custom_sprites: petCfg.custom_sprites || {},
       app_rules: Array.isArray(petCfg.app_rules) ? petCfg.app_rules : [],
       layout: petCfg.layout || { offset_x: 0, offset_y: 0, scale: 1.0 },
@@ -1242,9 +1379,7 @@ document.addEventListener("visibilitychange", () => {
     $("pet-api-key").value = state.petConfig.api_key;
     $("pet-api-model").value = state.petConfig.model;
     $("pet-detect-games").checked = state.petConfig.detect_games;
-    applyPetLayout(false);
-    renderPetSpriteNote();
-    renderPetRules();
+    renderPetSelector();
   } catch (_) {}
   try {
     const prefs = await invoke("get_ui_prefs");

@@ -327,8 +327,34 @@
             <!-- Controles específicos de Mascotas (solo para pantallas) -->
             <div class="inspector-section hidden" id="section-pet">
               <div class="slider-header">
-                <span class="field-label">Gatito en pantalla</span>
+                <label class="field-label" for="pet-select">Mascota activa</label>
                 <span class="numeric-val" id="pet-status-label">Durmiendo</span>
+              </div>
+
+              <div class="pet-selector-row">
+                <select id="pet-select" class="select-input"></select>
+                <button class="icon-btn" id="btn-pet-new-toggle" type="button" title="Crear nueva mascota">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  </svg>
+                </button>
+                <button class="icon-btn" id="btn-pet-delete" type="button" title="Eliminar mascota actual">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                </button>
+              </div>
+
+              <!-- Creador inline de nueva mascota -->
+              <div class="pet-create-box hidden" id="pet-create-box">
+                <span class="field-label">Nueva mascota</span>
+                <input id="pet-new-name" class="text-input" type="text" placeholder="Nombre (ej. Perrito, Bot, Kirby)" />
+                <input id="pet-new-persona" class="text-input" type="text" placeholder="Personalidad IA (ej. curioso y gamer)" />
+                <div class="file-row">
+                  <button class="btn-secondary full-width" id="btn-pet-new-sprite" type="button">Sprite de descanso (GIF/PNG)</button>
+                  <button class="btn-primary" id="btn-pet-create-save" type="button">Crear</button>
+                </div>
+                <span class="helper-note" id="pet-new-sprite-note">Opcional: si no eliges sprite, usa la animación integrada.</span>
               </div>
 
               <div class="pet-chat-box" id="pet-chat-box">
