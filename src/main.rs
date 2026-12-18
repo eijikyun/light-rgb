@@ -968,6 +968,36 @@ fn main() {
                 }
             }
 
+            // Conceder permiso de micrófono de forma nativa en WebView2 para evitar el aviso de "http://tauri.localhost"
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.with_webview(|webview| unsafe {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::{
+                        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                    };
+                    use webview2_com::PermissionRequestedEventHandler;
+
+                    if let Ok(core) = webview.controller().CoreWebView2() {
+                        let mut token: i64 = 0;
+                        let handler = PermissionRequestedEventHandler::create(Box::new(
+                            move |_sender, args| {
+                                if let Some(args) = args {
+                                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                                    if args.PermissionKind(&mut kind).is_ok()
+                                        && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                                    {
+                                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                                    }
+                                }
+                                Ok(())
+                            },
+                        ));
+                        let _ = core.add_PermissionRequested(&handler, &mut token);
+                    }
+                });
+            }
+
             // Bandeja del sistema
             let show_i = MenuItem::with_id(app, "show", "Abrir Light RGB", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
