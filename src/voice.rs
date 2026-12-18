@@ -460,6 +460,13 @@ fn run_helper_speech_loop(
             }
             "TEXT" if !text.is_empty() => {
                 let _ = app.emit("voice-heard", serde_json::json!({ "text": text }));
+                let _ = app.emit(
+                    "voice-log",
+                    serde_json::json!({
+                        "message": format!("Voz oída: \"{text}\""),
+                        "isError": false
+                    }),
+                );
 
                 let cfg = cfg_getter();
                 let pet_name = cfg
@@ -470,17 +477,30 @@ fn run_helper_speech_loop(
                     .unwrap_or_else(|| "Gatito".to_string());
                 let wake = normalize(&pet_name);
                 let heard = normalize(text);
+                let wake_nospace: String = wake.chars().filter(|c| !c.is_whitespace()).collect();
+                let heard_nospace: String = heard.chars().filter(|c| !c.is_whitespace()).collect();
+                let wake_hit = !wake.is_empty()
+                    && (heard.contains(&wake) || (!wake_nospace.is_empty() && heard_nospace.contains(&wake_nospace)));
 
                 if active_listening {
                     active_listening = false;
                     listen_deadline = None;
                     pet.set_listening(false);
+                    *last_state.lock().unwrap() = (false, "Enviado".to_string());
                     emit_state(&app, false, true, "Enviado");
                     let _ = app.emit("voice-transcript", serde_json::json!({ "text": text }));
-                } else if !wake.is_empty() && heard.contains(&wake) {
+                } else if wake_hit {
                     let after = extract_after_wake(text, &pet_name);
+                    let _ = app.emit(
+                        "voice-log",
+                        serde_json::json!({
+                            "message": format!("Nombre detectado: \"{pet_name}\""),
+                            "isError": false
+                        }),
+                    );
                     if !after.is_empty() {
                         pet.set_listening(false);
+                        *last_state.lock().unwrap() = (false, "Enviado".to_string());
                         emit_state(&app, false, true, "Enviado");
                         let _ = app.emit("voice-transcript", serde_json::json!({ "text": after }));
                     } else {

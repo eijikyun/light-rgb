@@ -68,9 +68,9 @@ fn run(stream: &mut TcpStream, lang_tag: &str) -> windows::core::Result<()> {
     };
 
     if let Ok(t) = recognizer.Timeouts() {
-        let _ = t.SetInitialSilenceTimeout(Duration::from_secs(4).into());
-        let _ = t.SetEndSilenceTimeout(Duration::from_millis(900).into());
-        let _ = t.SetBabbleTimeout(Duration::from_secs(8).into());
+        let _ = t.SetInitialSilenceTimeout(Duration::from_secs(15).into());
+        let _ = t.SetEndSilenceTimeout(Duration::from_millis(850).into());
+        let _ = t.SetBabbleTimeout(Duration::from_secs(10).into());
     }
 
     recognizer.CompileConstraintsAsync()?.join()?;
