@@ -7,7 +7,7 @@ mod protocol;
 mod rgb;
 mod vdd;
 
-use config::{PetConfig, PetLayout, SavedLcd, SavedProfile, UiPrefs, load_profile, save_profile};
+use config::{PetConfig, PetLayout, SavedLcd, SavedProfile, UiPrefs, UserPreset, load_profile, save_profile};
 use media::{CropRect, MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
 use pet::{PetChatReply, PetController, PetEmotion, PetRuntimeState, ask_pet_ai, run_pet_loop};
 use protocol::{
@@ -486,6 +486,152 @@ async fn rgb_apply(
 }
 
 #[tauri::command]
+fn get_saved_lcd(state: State<AppState>) -> Option<SavedLcd> {
+    state.profile.lock().unwrap().lcd.clone()
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PresetsResponse {
+    presets: Vec<UserPreset>,
+    active_id: Option<String>,
+}
+
+#[tauri::command]
+fn presets_list(state: State<AppState>) -> PresetsResponse {
+    let prof = state.profile.lock().unwrap();
+    PresetsResponse {
+        presets: prof.presets.clone(),
+        active_id: prof.active_preset_id.clone(),
+    }
+}
+
+#[tauri::command]
+fn preset_save(state: State<AppState>, name: String) -> Result<UserPreset, String> {
+    let clean = name.trim().to_string();
+    if clean.is_empty() {
+        return Err("Escribe un nombre para el perfil.".into());
+    }
+    let mut prof = state.profile.lock().unwrap();
+    let id = format!(
+        "preset_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let preset = UserPreset {
+        id: id.clone(),
+        name: clean,
+        lcd: prof.lcd.clone(),
+        rgb: prof.rgb.clone(),
+    };
+    prof.presets.push(preset.clone());
+    prof.active_preset_id = Some(id);
+    save_profile(&prof);
+    Ok(preset)
+}
+
+#[tauri::command]
+fn preset_delete(state: State<AppState>, id: String) -> Result<(), String> {
+    let mut prof = state.profile.lock().unwrap();
+    prof.presets.retain(|p| p.id != id);
+    if prof.active_preset_id.as_deref() == Some(&id) {
+        prof.active_preset_id = None;
+    }
+    save_profile(&prof);
+    Ok(())
+}
+
+#[tauri::command]
+async fn preset_apply(state: State<'_, AppState>, id: String) -> Result<UserPreset, String> {
+    let preset = {
+        let mut prof = state.profile.lock().unwrap();
+        let Some(found) = prof.presets.iter().find(|p| p.id == id).cloned() else {
+            return Err("No se encontró el perfil seleccionado.".into());
+        };
+        prof.lcd = found.lcd.clone();
+        if !found.rgb.is_empty() {
+            prof.rgb = found.rgb.clone();
+        }
+        prof.active_preset_id = Some(id.clone());
+        save_profile(&prof);
+        found
+    };
+
+    // Aplicar LCD del perfil
+    if let Some(lcd_cfg) = preset.lcd.clone() {
+        match lcd_cfg {
+            SavedLcd::Image { path, width, height, transform } => {
+                let p = PathBuf::from(path);
+                if p.exists() {
+                    state.spawn_lcd("Imagen", move |running| {
+                        let lcd = ThermalrightLcd::open()?;
+                        let _ = lcd.handshake();
+                        let raw = image::open(&p)?;
+                        let img = prepare_image_for_panel(
+                            &raw,
+                            width,
+                            height,
+                            &transform,
+                            image::imageops::FilterType::Lanczos3,
+                        );
+                        hold_static_image(&lcd, &img, width, height, FrameFormat::Rgb565, running)
+                    });
+                }
+            }
+            SavedLcd::Gif { path, width, height, transform, speed } => {
+                let p = PathBuf::from(path);
+                if p.exists() {
+                    state.spawn_lcd("GIF", move |running| {
+                        let lcd = ThermalrightLcd::open()?;
+                        let _ = lcd.handshake();
+                        play_gif(&lcd, &p, width, height, transform, FrameFormat::Rgb565, speed, running)
+                    });
+                }
+            }
+            SavedLcd::Video { path, width, height, rotate, fps, loop_video } => {
+                let p = PathBuf::from(path);
+                if p.exists() {
+                    state.spawn_lcd("Video", move |running| {
+                        let lcd = ThermalrightLcd::open()?;
+                        let _ = lcd.handshake();
+                        play_video(&lcd, &p, width, height, rotate, fps, loop_video, running)
+                    });
+                }
+            }
+            SavedLcd::Monitor { monitor_index, width, height, rotate, fps, crop } => {
+                state.spawn_lcd("Mini monitor", move |running| {
+                    let lcd = ThermalrightLcd::open()?;
+                    let _ = lcd.handshake();
+                    stream_monitor(&lcd, monitor_index, width, height, rotate, fps, crop, running)
+                });
+            }
+            SavedLcd::Pet { width, height, rotate } => {
+                let controller = state.pet.clone();
+                state.spawn_lcd("Mascota", move |running| {
+                    let lcd = ThermalrightLcd::open()?;
+                    let _ = lcd.handshake();
+                    run_pet_loop(&lcd, controller, width, height, rotate, running)
+                });
+            }
+        }
+    }
+
+    // Aplicar RGB del perfil en hilo worker
+    let rgb_map = preset.rgb.clone();
+    if !rgb_map.is_empty() {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            for (dev_id, params) in rgb_map {
+                let _ = rgb::apply_to_device(&dev_id, &params);
+            }
+        })
+        .await;
+    }
+
+    Ok(preset)
+}
+
+#[tauri::command]
 fn get_ui_prefs(state: State<AppState>) -> UiPrefs {
     state.profile.lock().unwrap().ui.clone()
 }
@@ -804,6 +950,11 @@ fn main() {
             vdd_toggle,
             get_ui_prefs,
             save_ui_prefs,
+            get_saved_lcd,
+            presets_list,
+            preset_save,
+            preset_delete,
+            preset_apply,
             get_autostart,
             set_autostart,
         ])

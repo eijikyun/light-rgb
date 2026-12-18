@@ -201,6 +201,26 @@
               </button>
             </div>
           </div>
+
+          <!-- Franja inferior de perfiles guardados -->
+          <div class="profiles-section">
+            <div class="devices-header">
+              <h2>Perfiles</h2>
+              <div class="profiles-actions">
+                <div class="profile-save-inline hidden" id="profile-save-inline">
+                  <input id="profile-name-input" class="text-input" type="text" placeholder="Nombre del perfil…" maxlength="28" />
+                  <button class="btn-secondary" id="btn-profile-confirm-save" type="button">Guardar</button>
+                </div>
+                <button class="btn-secondary profile-add-btn" id="btn-profile-add" type="button" title="Guardar configuración actual como perfil">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                    <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  </svg>
+                  <span>Guardar perfil</span>
+                </button>
+              </div>
+            </div>
+            <div class="profiles-strip" id="profiles-strip"></div>
+          </div>
         </section>
 
         <!-- Inspector derecho -->

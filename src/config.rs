@@ -229,6 +229,15 @@ impl Default for UiPrefs {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserPreset {
+    pub id: String,
+    pub name: String,
+    pub lcd: Option<SavedLcd>,
+    #[serde(default)]
+    pub rgb: HashMap<String, RgbApplyParams>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SavedProfile {
     pub lcd: Option<SavedLcd>,
@@ -239,6 +248,11 @@ pub struct SavedProfile {
     pub ui: UiPrefs,
     #[serde(default)]
     pub pet: PetConfig,
+    /// Perfiles guardados por el usuario (pantalla + RGB)
+    #[serde(default)]
+    pub presets: Vec<UserPreset>,
+    #[serde(default)]
+    pub active_preset_id: Option<String>,
 }
 
 fn profile_path() -> Option<PathBuf> {

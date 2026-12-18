@@ -49,6 +49,8 @@ const state = {
     app_rules: [],
     layout: { offset_x: 0, offset_y: 0, scale: 1.0 },
   },
+  presets: [],
+  activePresetId: null,
   pendingRuleSprite: null,
   pendingNewPetSprite: null,
 };
@@ -1349,6 +1351,169 @@ setInterval(() => {
   }
 }, 2000);
 
+/* ============================================================================
+ * Perfiles guardados e hidratación de lo que ya está aplicado en pantalla
+ * ========================================================================== */
+
+function hydrateSavedLcd(saved) {
+  if (!saved || !saved.kind) return;
+  const kind = saved.kind;
+  if (typeof saved.rotate === "number") setRotation(saved.rotate, false);
+  if (saved.transform && typeof saved.transform.rotate === "number") {
+    setRotation(saved.transform.rotate, false);
+  }
+
+  if (kind === "image" || kind === "gif") {
+    state.selectedFile = saved.path || "";
+    $("file-path-input").value = state.selectedFile;
+    if (saved.transform) {
+      state.fit = saved.transform.fit || "cover";
+      state.zoom = saved.transform.zoom || 1.0;
+      state.panX = saved.transform.pan_x || 0.0;
+      state.panY = saved.transform.pan_y || 0.0;
+      document.querySelectorAll("#fit-row .seg-btn").forEach((b) =>
+        b.classList.toggle("active", b.dataset.fit === state.fit)
+      );
+    }
+    if (kind === "gif" && typeof saved.speed === "number") {
+      $("gif-speed").value = String(saved.speed);
+      $("gif-speed-val").textContent = `${Number(saved.speed).toFixed(2).replace(/\.00$/, ".0")}×`;
+    }
+    setLcdMode(kind);
+    if (state.selectedFile) {
+      const imgEl = $("lcd-preview-img");
+      imgEl.onload = () => updateImagePreviewTransform();
+      imgEl.src = window.__TAURI__.core.convertFileSrc(state.selectedFile);
+      imgEl.classList.remove("hidden");
+      $("lcd-empty").classList.add("hidden");
+    }
+  } else if (kind === "video") {
+    state.selectedFile = saved.path || "";
+    $("file-path-input").value = state.selectedFile;
+    if (typeof saved.fps === "number") {
+      $("video-fps").value = String(saved.fps);
+      $("video-fps-val").textContent = `${saved.fps} FPS`;
+    }
+    if (typeof saved.loop_video === "boolean") $("video-loop").checked = saved.loop_video;
+    setLcdMode("video");
+    if (state.selectedFile) {
+      $("lcd-empty").querySelector(".lcd-empty-hint").textContent = baseName(state.selectedFile);
+    }
+  } else if (kind === "monitor") {
+    if (typeof saved.monitor_index === "number") $("monitor-select").value = String(saved.monitor_index);
+    if (typeof saved.fps === "number") {
+      $("monitor-fps").value = String(saved.fps);
+      $("monitor-fps-val").textContent = `${saved.fps} FPS`;
+    }
+    if (saved.crop) {
+      $("monitor-crop-enabled").checked = true;
+      $("crop-fields").classList.remove("hidden");
+      $("crop-x").value = saved.crop.x;
+      $("crop-y").value = saved.crop.y;
+      $("crop-w").value = saved.crop.w;
+      $("crop-h").value = saved.crop.h;
+    }
+    setLcdMode("monitor");
+  } else if (kind === "pet") {
+    setLcdMode("pet");
+  }
+}
+
+function renderPresets() {
+  const strip = $("profiles-strip");
+  if (!strip) return;
+  strip.innerHTML = "";
+  if (!state.presets || state.presets.length === 0) {
+    const empty = document.createElement("span");
+    empty.className = "helper-note";
+    empty.textContent = "Aún no tienes perfiles guardados. Usa «Guardar perfil» para guardar tu pantalla y RGB actuales.";
+    strip.appendChild(empty);
+    return;
+  }
+
+  state.presets.forEach((p) => {
+    const chip = document.createElement("div");
+    chip.className = `profile-chip ${state.activePresetId === p.id ? "active" : ""}`;
+    const label = document.createElement("span");
+    label.textContent = p.name;
+    chip.appendChild(label);
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "profile-chip-del";
+    del.title = "Eliminar perfil";
+    del.textContent = "×";
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        await invoke("preset_delete", { id: p.id });
+        await loadPresets();
+        setFeedback(`Perfil "${p.name}" eliminado.`);
+      } catch (err) {
+        setFeedback(String(err), true);
+      }
+    });
+    chip.appendChild(del);
+
+    chip.addEventListener("click", async () => {
+      try {
+        const applied = await invoke("preset_apply", { id: p.id });
+        state.activePresetId = applied.id;
+        renderPresets();
+        if (applied.lcd) {
+          hydrateSavedLcd(applied.lcd);
+          const lblMap = { image: "Imagen", gif: "GIF", video: "Video", monitor: "Mini monitor", pet: "Mascota" };
+          setLiveBadge(true, lblMap[applied.lcd.kind] || "En vivo");
+        }
+        if (applied.rgb && Object.keys(applied.rgb).length > 0) {
+          state.rgbStates = { ...state.rgbStates, ...applied.rgb };
+          applyRgbStateToUi(state.rgbTarget);
+        }
+        setFeedback(`Perfil "${applied.name}" aplicado.`);
+      } catch (err) {
+        setFeedback(String(err), true);
+      }
+    });
+
+    strip.appendChild(chip);
+  });
+}
+
+async function loadPresets() {
+  try {
+    const res = await invoke("presets_list");
+    state.presets = Array.isArray(res.presets) ? res.presets : [];
+    state.activePresetId = res.active_id || null;
+    renderPresets();
+  } catch (_) {}
+}
+
+$("btn-profile-add").addEventListener("click", () => {
+  const box = $("profile-save-inline");
+  box.classList.toggle("hidden");
+  if (!box.classList.contains("hidden")) $("profile-name-input").focus();
+});
+
+async function saveCurrentPreset() {
+  const input = $("profile-name-input");
+  const name = (input.value || "").trim();
+  if (!name) return setFeedback("Escribe un nombre para el perfil.");
+  try {
+    const created = await invoke("preset_save", { name });
+    input.value = "";
+    $("profile-save-inline").classList.add("hidden");
+    await loadPresets();
+    setFeedback(`Perfil "${created.name}" guardado.`);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+}
+
+$("btn-profile-confirm-save").addEventListener("click", saveCurrentPreset);
+$("profile-name-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") saveCurrentPreset();
+});
+
 /* Pausa animaciones en segundo plano / bandeja */
 document.addEventListener("visibilitychange", () => {
   document.body.classList.toggle("is-hidden", document.hidden);
@@ -1396,4 +1561,9 @@ document.addEventListener("visibilitychange", () => {
   }
   setLcdMode("image");
   await refreshStatus();
+  try {
+    const savedLcd = await invoke("get_saved_lcd");
+    if (savedLcd) hydrateSavedLcd(savedLcd);
+  } catch (_) {}
+  await loadPresets();
 })();
