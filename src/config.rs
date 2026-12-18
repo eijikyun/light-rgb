@@ -236,6 +236,8 @@ pub struct PetConfig {
     pub voice_speak: bool,
     #[serde(default)]
     pub mic_device: String,
+    #[serde(default = "default_ptt_key")]
+    pub ptt_key: String,
     #[serde(default)]
     pub calendar: CalendarConfig,
     #[serde(default = "default_pet_id")]
@@ -250,6 +252,10 @@ pub struct PetConfig {
     pub app_rules: Vec<PetAppRule>,
     #[serde(default)]
     pub layout: PetLayout,
+}
+
+fn default_ptt_key() -> String {
+    "F8".to_string()
 }
 
 fn default_pets_list() -> Vec<PetProfile> {
@@ -316,6 +322,7 @@ impl Default for PetConfig {
             voice_wake: false,
             voice_speak: false,
             mic_device: String::new(),
+            ptt_key: default_ptt_key(),
             calendar: CalendarConfig::default(),
             pet_id: default_pet_id(),
             pets: default_pets_list(),

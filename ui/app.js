@@ -1452,6 +1452,7 @@ async function savePetConfigFromUi() {
   state.petConfig.voice_speak = $("pet-voice-speak").checked;
   const micSel = $("pet-mic-device");
   if (micSel) state.petConfig.mic_device = micSel.value || "";
+  if (!state.petConfig.ptt_key) state.petConfig.ptt_key = "F8";
   state.petConfig.calendar = {
     enabled: $("cal-enabled").checked,
     calendar_id: $("cal-id").value.trim() || "primary",
@@ -2043,10 +2044,14 @@ function bindNativeVoiceEvents() {
       const fill = $("pet-voice-meter-fill");
       if (fill) fill.style.width = "0%";
     }
+    const cancelBtn = $("btn-ptt-cancel");
+    if (cancelBtn) cancelBtn.style.display = listening ? "" : "none";
+    const toggleBtn = $("btn-ptt-toggle");
+    if (toggleBtn) toggleBtn.style.color = listening ? "#ec4899" : "";
     wakeListeningActive = listening;
     if (listening) {
-      $("pet-status-label").textContent = "Escuchando…";
-      showPetBubble("Te escucho…", 3000);
+      $("pet-status-label").textContent = "Grabando…";
+      showPetBubble("Te escucho…", 25000);
     } else {
       syncPetState();
     }
@@ -2104,6 +2109,58 @@ $("pet-mic-device")?.addEventListener("change", async () => {
 });
 
 $("btn-refresh-mics")?.addEventListener("click", () => loadMicDevices());
+
+$("btn-ptt-toggle")?.addEventListener("click", () => {
+  bindNativeVoiceEvents();
+  invoke("voice_toggle_record").catch((err) => setFeedback(String(err), true));
+});
+
+$("btn-ptt-cancel")?.addEventListener("click", () => {
+  invoke("voice_cancel_record").catch(() => {});
+});
+
+let bindingPttKey = false;
+function updatePttKeyLabel() {
+  const btn = $("btn-bind-ptt-key");
+  if (btn) btn.textContent = `Tecla: ${state.petConfig.ptt_key || "F8"}`;
+}
+
+$("btn-bind-ptt-key")?.addEventListener("click", () => {
+  const btn = $("btn-bind-ptt-key");
+  if (!btn || bindingPttKey) return;
+  bindingPttKey = true;
+  btn.textContent = "Pulsa una tecla…";
+  const onKey = async (ev) => {
+    if (["Control", "Alt", "Shift", "Meta"].includes(ev.key)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    window.removeEventListener("keydown", onKey, true);
+    bindingPttKey = false;
+    if (ev.key === "Escape") {
+      updatePttKeyLabel();
+      return;
+    }
+    const parts = [];
+    if (ev.ctrlKey) parts.push("CTRL");
+    if (ev.altKey) parts.push("ALT");
+    if (ev.shiftKey) parts.push("SHIFT");
+    let k = ev.key.toUpperCase();
+    if (k === " ") k = "SPACE";
+    parts.push(k);
+    state.petConfig.ptt_key = parts.join("+");
+    updatePttKeyLabel();
+    try {
+      await savePetConfigFromUi();
+      if (state.petConfig.voice_wake) {
+        await invoke("voice_set_enabled", { enabled: false });
+        await invoke("voice_set_enabled", { enabled: true });
+      }
+    } catch (err) {
+      setFeedback(String(err), true);
+    }
+  };
+  window.addEventListener("keydown", onKey, true);
+});
 
 $("pet-voice-wake").addEventListener("change", async (e) => {
   const on = e.target.checked;
@@ -2208,6 +2265,7 @@ document.addEventListener("visibilitychange", () => {
       voice_wake: Boolean(petCfg.voice_wake),
       voice_speak: Boolean(petCfg.voice_speak),
       mic_device: petCfg.mic_device || "",
+      ptt_key: petCfg.ptt_key || "F8",
       calendar: petCfg.calendar || {
         enabled: false,
         calendar_id: "primary",
@@ -2249,6 +2307,7 @@ document.addEventListener("visibilitychange", () => {
       }
     } catch (_) {}
     bindNativeVoiceEvents();
+    updatePttKeyLabel();
     await loadMicDevices();
     if (state.petConfig.voice_wake) startWakeListener();
     renderPetSelector();

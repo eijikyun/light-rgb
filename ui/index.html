@@ -403,6 +403,9 @@
               </div>
               <div class="file-row">
                 <input id="pet-chat-input" class="text-input" type="text" placeholder="Pregúntale al gatito…" />
+                <button class="icon-btn" id="btn-ptt-toggle" type="button" title="Hablar / Detener">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                </button>
                 <button class="btn-secondary" id="btn-pet-send" type="button">Enviar</button>
               </div>
 
@@ -467,10 +470,14 @@
 
               <label class="check-row">
                 <input id="pet-voice-wake" type="checkbox" />
-                <span>Escuchar al decir su nombre</span>
+                <span>Atajo de teclado para hablar</span>
               </label>
 
               <div id="pet-voice-panel" style="display:flex;flex-direction:column;gap:6px;margin:2px 0 8px;">
+                <div class="file-row" style="gap:6px;">
+                  <button class="btn-secondary" id="btn-bind-ptt-key" type="button" style="flex:1;">Tecla: F8</button>
+                  <button class="btn-secondary" id="btn-ptt-cancel" type="button" style="display:none;">Cancelar</button>
+                </div>
                 <div class="file-row" style="gap:6px;">
                   <select id="pet-mic-device" class="select-input" style="flex:1;min-width:0;">
                     <option value="">Micrófono predeterminado</option>

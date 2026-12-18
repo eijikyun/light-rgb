@@ -408,6 +408,24 @@ fn voice_set_enabled(enabled: bool, app: tauri::AppHandle, state: State<'_, AppS
 }
 
 #[tauri::command]
+fn voice_toggle_record(app: tauri::AppHandle, state: State<'_, AppState>) {
+    let app_for_cfg = app.clone();
+    let pet = state.pet.clone();
+    let getter: Arc<dyn Fn() -> PetConfig + Send + Sync> = Arc::new(move || {
+        app_for_cfg
+            .try_state::<AppState>()
+            .map(|s| s.profile.lock().unwrap().pet.clone())
+            .unwrap_or_default()
+    });
+    state.voice.toggle_record(app, pet, getter);
+}
+
+#[tauri::command]
+fn voice_cancel_record(state: State<'_, AppState>) {
+    state.voice.stop_recording(true);
+}
+
+#[tauri::command]
 fn pet_set_listening(state: State<AppState>, listening: bool) -> PetRuntimeState {
     state.pet.set_listening(listening);
     if listening {
@@ -1158,6 +1176,8 @@ fn main() {
             pet_state,
             voice_list_devices,
             voice_set_enabled,
+            voice_toggle_record,
+            voice_cancel_record,
             pet_set_listening,
             calendar_oauth_status,
             calendar_connect_google,
