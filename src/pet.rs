@@ -97,7 +97,7 @@ pub struct PetController {
 }
 
 struct PetInner {
-    reaction: Option<(PetEmotion, Instant, Duration)>,
+    reaction: Option<(PetEmotion, Option<String>, Instant, Duration)>,
     detect_games: bool,
     detected_match: Option<(PetEmotion, String, Option<String>)>,
     custom_sprites: HashMap<String, String>,
@@ -105,16 +105,41 @@ struct PetInner {
     layout: PetLayout,
 }
 
+fn build_maps_from_pet(active: &crate::config::PetProfile) -> (HashMap<String, String>, Vec<PetAppRule>) {
+    let mut sprites = active.custom_sprites.clone();
+    let mut rules = Vec::new();
+    for a in &active.actions {
+        if let Some(ref sp) = a.sprite_path {
+            if !sp.trim().is_empty() && !a.app_only {
+                sprites.insert(a.emotion.to_lowercase(), sp.clone());
+            }
+        }
+        if a.app_only && !a.app_match.trim().is_empty() {
+            rules.push(PetAppRule {
+                id: a.id.clone(),
+                match_text: a.app_match.trim().to_string(),
+                emotion: a.emotion.clone(),
+                sprite_path: a.sprite_path.clone(),
+            });
+        }
+    }
+    if rules.is_empty() && !active.app_rules.is_empty() {
+        rules = active.app_rules.clone();
+    }
+    (sprites, rules)
+}
+
 impl PetController {
     pub fn new(cfg: &PetConfig) -> Self {
         let active = cfg.active_pet();
+        let (custom_sprites, app_rules) = build_maps_from_pet(&active);
         Self {
             inner: Mutex::new(PetInner {
                 reaction: None,
                 detect_games: cfg.detect_games,
                 detected_match: None,
-                custom_sprites: active.custom_sprites,
-                app_rules: active.app_rules,
+                custom_sprites,
+                app_rules,
                 layout: active.layout,
             }),
         }
@@ -122,10 +147,11 @@ impl PetController {
 
     pub fn apply_config(&self, cfg: &PetConfig) {
         let active = cfg.active_pet();
+        let (custom_sprites, app_rules) = build_maps_from_pet(&active);
         if let Ok(mut g) = self.inner.lock() {
             g.detect_games = cfg.detect_games;
-            g.custom_sprites = active.custom_sprites;
-            g.app_rules = active.app_rules;
+            g.custom_sprites = custom_sprites;
+            g.app_rules = app_rules;
             g.layout = active.layout;
             if !cfg.detect_games {
                 g.detected_match = None;
@@ -156,11 +182,20 @@ impl PetController {
 
     /// Activa un movimiento/expresión temporal que luego vuelve orgánicamente a la posición de descanso.
     pub fn trigger_emotion(&self, emotion: PetEmotion, duration: Duration) {
+        self.trigger_emotion_with_sprite(emotion, None, duration);
+    }
+
+    pub fn trigger_emotion_with_sprite(
+        &self,
+        emotion: PetEmotion,
+        sprite_override: Option<String>,
+        duration: Duration,
+    ) {
         if let Ok(mut g) = self.inner.lock() {
-            if emotion == PetEmotion::Sleep {
+            if emotion == PetEmotion::Sleep && sprite_override.is_none() {
                 g.reaction = None;
             } else {
-                g.reaction = Some((emotion, Instant::now(), duration));
+                g.reaction = Some((emotion, sprite_override, Instant::now(), duration));
             }
         }
     }
@@ -173,9 +208,11 @@ impl PetController {
 
     pub fn current_target(&self) -> (PetEmotion, Option<String>, Option<String>) {
         if let Ok(mut g) = self.inner.lock() {
-            if let Some((emo, started, dur)) = g.reaction {
+            if let Some((emo, sprite_override, started, dur)) = g.reaction.clone() {
                 if started.elapsed() < dur {
-                    let sprite = g.custom_sprites.get(emo.key_name()).cloned();
+                    let sprite = sprite_override
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| g.custom_sprites.get(emo.key_name()).cloned());
                     let game_name = g.detected_match.as_ref().map(|x| x.1.clone());
                     return (emo, game_name, sprite);
                 } else {
@@ -215,6 +252,9 @@ impl PetController {
 mod win_detect {
     use super::PetEmotion;
     use crate::config::PetAppRule;
+    use std::ffi::c_void;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -224,6 +264,45 @@ mod win_detect {
         ) -> i32;
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            hproc: *mut c_void,
+            flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+
+    fn process_exe_name(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+            CloseHandle(h);
+            if ok != 0 && len > 0 {
+                let full = String::from_utf16_lossy(&buf[..len as usize]);
+                return full.rsplit(['\\', '/']).next().map(|s| s.to_lowercase());
+            }
+            None
+        }
+    }
+
+    struct WindowEntry {
+        title_lower: String,
+        exe_lower: String,
     }
 
     unsafe extern "system" fn collect_cb(hwnd: isize, lparam: isize) -> i32 {
@@ -234,28 +313,39 @@ mod win_detect {
             let mut buf = [0u16; 256];
             let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
             if len > 0 {
-                let title = String::from_utf16_lossy(&buf[..len as usize]);
-                let list = &mut *(lparam as *mut Vec<String>);
-                list.push(title);
+                let title_lower = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+                let mut pid: u32 = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                let exe_lower = process_exe_name(pid).unwrap_or_default();
+                let list = &mut *(lparam as *mut Vec<WindowEntry>);
+                list.push(WindowEntry {
+                    title_lower,
+                    exe_lower,
+                });
             }
             1
         }
     }
 
     pub fn detect_running_app(rules: &[PetAppRule]) -> Option<(PetEmotion, String, Option<String>)> {
-        let mut titles: Vec<String> = Vec::new();
+        let mut entries: Vec<WindowEntry> = Vec::new();
         unsafe {
-            EnumWindows(collect_cb, (&mut titles as *mut Vec<String>) as isize);
+            EnumWindows(collect_cb, (&mut entries as *mut Vec<WindowEntry>) as isize);
         }
 
-        // Prioridad 1: Reglas personalizadas del usuario
+        // Prioridad 1: Reglas personalizadas del usuario (título de ventana O nombre de .exe)
         for rule in rules {
             let needle = rule.match_text.trim().to_lowercase();
             if needle.is_empty() {
                 continue;
             }
-            for title in &titles {
-                if title.to_lowercase().contains(&needle) {
+            let needle_base = needle.strip_suffix(".exe").unwrap_or(&needle);
+            for entry in &entries {
+                let exe_match = !entry.exe_lower.is_empty()
+                    && (entry.exe_lower == needle || entry.exe_lower.contains(needle));
+                let title_match = entry.title_lower.contains(&needle)
+                    || (!needle_base.is_empty() && entry.title_lower.contains(needle_base));
+                if exe_match || title_match {
                     let emo = PetEmotion::from_str_loose(&rule.emotion);
                     return Some((emo, rule.match_text.trim().to_string(), rule.sprite_path.clone()));
                 }
@@ -263,12 +353,12 @@ mod win_detect {
         }
 
         // Prioridad 2: Minecraft
-        for title in &titles {
-            let lower = title.to_lowercase();
-            if lower.contains("minecraft")
-                || lower.contains("lunar client")
-                || lower.contains("badlion")
-                || lower.contains("feather client")
+        for entry in &entries {
+            if entry.title_lower.contains("minecraft")
+                || entry.title_lower.contains("lunar client")
+                || entry.title_lower.contains("badlion")
+                || entry.title_lower.contains("feather client")
+                || entry.exe_lower.contains("minecraft")
             {
                 return Some((PetEmotion::Minecraft, "Minecraft".to_string(), None));
             }
@@ -295,10 +385,9 @@ mod win_detect {
             ("genshin impact", "Genshin Impact"),
             ("dota 2", "Dota 2"),
         ];
-        for title in &titles {
-            let lower = title.to_lowercase();
+        for entry in &entries {
             for (needle, pretty) in known_games {
-                if lower.contains(needle) {
+                if entry.title_lower.contains(needle) || entry.exe_lower.contains(needle) {
                     return Some((PetEmotion::Gaming, (*pretty).to_string(), None));
                 }
             }
@@ -1275,6 +1364,11 @@ pub fn run_pet_loop(
     let mut last_sent = Instant::now() - keepalive;
     let frame_interval = Duration::from_millis(66); // ~15 FPS fluidos
     let mut sprite_cache: HashMap<String, Option<CachedSprite>> = HashMap::new();
+    let (init_emo, _, init_sp) = controller.current_target();
+    let mut active_emotion = init_emo;
+    let mut active_sprite_path = init_sp;
+    let mut sprite_started_ns: u128 = start.elapsed().as_nanos();
+    let mut prev_cycle_pos: u128 = 0;
 
     while running.load(Ordering::Relaxed) {
         let frame_t0 = Instant::now();
@@ -1291,7 +1385,7 @@ pub fn run_pet_loop(
             last_game_scan = Instant::now();
         }
 
-        let (target_emotion, _, active_sprite_path) = controller.current_target();
+        let (desired_emotion, _, desired_sprite_path) = controller.current_target();
         let layout = controller.get_layout();
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.01, 0.15);
@@ -1299,14 +1393,49 @@ pub fn run_pet_loop(
         let elapsed_ns = start.elapsed().as_nanos();
         let t = start.elapsed().as_secs_f32();
 
-        rig.step(target_emotion, t, dt);
+        // Cambio orgánico: si hay un GIF animado reproduciéndose, espera a que termine su ciclo actual
+        let wants_change = desired_emotion != active_emotion || desired_sprite_path != active_sprite_path;
+        if wants_change {
+            let mut allow_switch = true;
+            if let Some(ref cur_path) = active_sprite_path {
+                let entry = sprite_cache
+                    .entry(cur_path.clone())
+                    .or_insert_with(|| load_sprite_asset(Path::new(cur_path)));
+                if let Some(sprite) = entry.as_ref() {
+                    if sprite.frames.len() > 1 {
+                        let in_sprite = elapsed_ns.saturating_sub(sprite_started_ns);
+                        let cur_pos = in_sprite % sprite.total_nanos;
+                        if cur_pos >= prev_cycle_pos && in_sprite < sprite.total_nanos {
+                            // Aún no termina el ciclo del GIF actual -> seguir hasta el final
+                            allow_switch = false;
+                            prev_cycle_pos = cur_pos;
+                        }
+                    }
+                }
+            }
+            if allow_switch {
+                active_emotion = desired_emotion;
+                active_sprite_path = desired_sprite_path;
+                sprite_started_ns = elapsed_ns;
+                prev_cycle_pos = 0;
+            }
+        } else if let Some(ref cur_path) = active_sprite_path {
+            if let Some(Some(sprite)) = sprite_cache.get(cur_path) {
+                if sprite.frames.len() > 1 {
+                    prev_cycle_pos = elapsed_ns.saturating_sub(sprite_started_ns) % sprite.total_nanos;
+                }
+            }
+        }
+
+        rig.step(active_emotion, t, dt);
 
         let logical = if let Some(ref sp_path) = active_sprite_path {
             let entry = sprite_cache
                 .entry(sp_path.clone())
                 .or_insert_with(|| load_sprite_asset(Path::new(sp_path)));
             if let Some(sprite) = entry.as_ref() {
-                render_sprite_in_container(sprite, layout, elapsed_ns, view_w, view_h)
+                let sprite_elapsed = elapsed_ns.saturating_sub(sprite_started_ns);
+                render_sprite_in_container(sprite, layout, sprite_elapsed, view_w, view_h)
             } else {
                 render_cat_frame(&rig, layout, t, view_w, view_h)
             }

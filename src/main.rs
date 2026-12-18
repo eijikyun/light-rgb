@@ -363,11 +363,12 @@ fn pet_set_layout(state: State<AppState>, layout: PetLayout) -> Result<(), Strin
 fn pet_trigger_emotion(
     state: State<AppState>,
     emotion: String,
+    sprite_path: Option<String>,
     seconds: Option<u64>,
 ) -> PetRuntimeState {
     let emo = PetEmotion::from_str_loose(&emotion);
-    let dur = std::time::Duration::from_secs(seconds.unwrap_or(5).clamp(2, 30));
-    state.pet.trigger_emotion(emo, dur);
+    let dur = std::time::Duration::from_secs(seconds.unwrap_or(6).clamp(2, 30));
+    state.pet.trigger_emotion_with_sprite(emo, sprite_path, dur);
     state.pet.snapshot()
 }
 

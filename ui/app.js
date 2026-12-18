@@ -1100,8 +1100,7 @@ function renderPetSelector() {
   $("btn-pet-delete").disabled = active.id === "cat";
   $("pet-chat-input").placeholder = `Pregúntale a ${active.name}…`;
   applyPetLayout(false);
-  renderPetSpriteNote();
-  renderPetRules();
+  renderPetActions();
   syncPetSpritePreview(state.petCurrentEmotion || "sleep");
 }
 
@@ -1170,46 +1169,161 @@ function baseName(p) {
   return p.split(/[\\/]/).pop() || p;
 }
 
-function renderPetSpriteNote() {
-  const emo = $("pet-sprite-emo").value;
-  const assigned = getActivePet().custom_sprites[emo];
-  $("pet-sprite-note").textContent = assigned
-    ? `Sprite activo: ${baseName(assigned)}`
-    : "Usando animación integrada";
+function ensurePetActions(pet) {
+  if (!Array.isArray(pet.actions) || pet.actions.length === 0) {
+    const base = [
+      ["sleep", "Dormir"],
+      ["happy", "Feliz"],
+      ["curious", "Curioso"],
+      ["surprised", "Sorpresa"],
+      ["love", "Cariño"],
+      ["minecraft", "Minecraft"],
+      ["gaming", "Gaming"],
+      ["angry", "Gruñón"],
+    ];
+    pet.actions = base.map(([emo, label]) => ({
+      id: emo,
+      name: label,
+      emotion: emo,
+      sprite_path: (pet.custom_sprites && pet.custom_sprites[emo]) || null,
+      app_only: false,
+      app_match: "",
+    }));
+    if (Array.isArray(pet.app_rules)) {
+      pet.app_rules.forEach((r) => {
+        pet.actions.push({
+          id: r.id || `rule_${Date.now()}`,
+          name: r.match_text || "App",
+          emotion: r.emotion || "happy",
+          sprite_path: r.sprite_path || null,
+          app_only: true,
+          app_match: r.match_text || "",
+        });
+      });
+    }
+  }
+  return pet.actions;
 }
 
-function renderPetRules() {
-  const list = $("pet-rules-list");
-  if (!list) return;
-  list.innerHTML = "";
+let petActionsDeleteMode = false;
+let editingActionId = null;
+let editingActionSprite = null;
+
+function closeActionEditor() {
+  const ed = $("pet-action-editor");
+  if (ed) ed.classList.add("hidden");
+  editingActionId = null;
+  editingActionSprite = null;
+}
+
+function setActionDeleteMode(enabled) {
+  petActionsDeleteMode = Boolean(enabled);
+  const grid = $("pet-emo-grid");
+  const btn = $("btn-pet-action-del-mode");
+  if (grid) grid.classList.toggle("delete-mode", petActionsDeleteMode);
+  if (btn) btn.classList.toggle("active-danger", petActionsDeleteMode);
+}
+
+function openActionEditor(action = null) {
+  closePetDropdown();
+  setActionDeleteMode(false);
+  const ed = $("pet-action-editor");
+  if (!ed) return;
+  editingActionId = action ? action.id : null;
+  editingActionSprite = action ? action.sprite_path || null : null;
+
+  $("pet-action-editor-title").textContent = action ? "Editar acción" : "Nueva acción";
+  $("pet-action-name").value = action ? action.name || "" : "";
+  $("pet-action-sprite-note").textContent = editingActionSprite
+    ? `Sprite: ${baseName(editingActionSprite)}`
+    : "Opcional: usa la animación integrada.";
+  const appOnly = Boolean(action && action.app_only);
+  $("pet-action-app-only").checked = appOnly;
+  $("pet-action-app-fields").classList.toggle("hidden", !appOnly);
+  $("pet-action-app-match").value = action ? action.app_match || "" : "";
+
+  ed.classList.remove("hidden");
+  $("pet-action-name").focus();
+}
+
+function renderPetActions() {
+  const grid = $("pet-emo-grid");
+  if (!grid) return;
+  grid.innerHTML = "";
   const active = getActivePet();
-  const rules = active.app_rules || [];
-  if (rules.length === 0) {
-    const empty = document.createElement("span");
-    empty.className = "helper-note";
-    empty.textContent = "Sin reglas personalizadas (Minecraft y juegos populares ya están incluidos).";
-    list.appendChild(empty);
-    return;
-  }
-  rules.forEach((r) => {
-    const row = document.createElement("div");
-    row.className = "pet-rule-item";
-    const info = document.createElement("span");
-    const extra = r.sprite_path ? ` · ${baseName(r.sprite_path)}` : ` · ${r.emotion}`;
-    info.textContent = `${r.match_text}${extra}`;
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "pet-rule-del";
-    del.title = "Eliminar regla";
-    del.textContent = "×";
-    del.addEventListener("click", async () => {
-      active.app_rules = active.app_rules.filter((x) => x.id !== r.id);
-      renderPetRules();
-      await savePetConfigFromUi();
+  const actions = ensurePetActions(active);
+  grid.classList.toggle("delete-mode", petActionsDeleteMode);
+
+  actions.forEach((act) => {
+    const item = document.createElement("div");
+    item.className = "pet-action-item";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pet-action-btn";
+    btn.title = act.app_only && act.app_match ? `${act.name} (${act.app_match})` : act.name;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "pet-action-name";
+    nameSpan.textContent = act.name;
+    btn.appendChild(nameSpan);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "pet-action-edit";
+    editBtn.title = "Editar acción";
+    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M11.6 2.2L13.8 4.4L5.2 13H3V10.8L11.6 2.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+    editBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openActionEditor(act);
     });
-    row.appendChild(info);
-    row.appendChild(del);
-    list.appendChild(row);
+    btn.appendChild(editBtn);
+
+    btn.addEventListener("click", async () => {
+      if (petActionsDeleteMode) {
+        active.actions = active.actions.filter((x) => x.id !== act.id);
+        renderPetActions();
+        try {
+          await savePetConfigFromUi();
+          setFeedback(`Acción "${act.name}" eliminada.`);
+        } catch (err) {
+          setFeedback(String(err), true);
+        }
+        return;
+      }
+      try {
+        const st = await invoke("pet_trigger_emotion", {
+          emotion: act.emotion || "happy",
+          spritePath: act.sprite_path || null,
+          seconds: 6,
+        });
+        $("pet-status-label").textContent = act.name || st.label;
+        syncPetSpritePreview(act.emotion || st.emotion, act.sprite_path || st.active_sprite || null);
+      } catch (err) {
+        setFeedback(String(err), true);
+      }
+    });
+
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "pet-action-x";
+    xBtn.title = "Eliminar acción";
+    xBtn.textContent = "×";
+    xBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      active.actions = active.actions.filter((x) => x.id !== act.id);
+      renderPetActions();
+      try {
+        await savePetConfigFromUi();
+        setFeedback(`Acción "${act.name}" eliminada.`);
+      } catch (err) {
+        setFeedback(String(err), true);
+      }
+    });
+
+    item.appendChild(btn);
+    item.appendChild(xBtn);
+    grid.appendChild(item);
   });
 }
 
@@ -1272,17 +1386,107 @@ $("pet-chat-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter") sendPetMessage();
 });
 
-document.querySelectorAll("#pet-emo-grid .seg-btn").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const emo = btn.dataset.emo;
-    try {
-      const st = await invoke("pet_trigger_emotion", { emotion: emo, seconds: 6 });
-      $("pet-status-label").textContent = st.label;
-      syncPetSpritePreview(st.emotion, st.active_sprite || null);
-    } catch (err) {
-      setFeedback(String(err), true);
+$("btn-pet-action-add").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const ed = $("pet-action-editor");
+  if (!ed.classList.contains("hidden") && editingActionId === null) {
+    closeActionEditor();
+  } else {
+    openActionEditor(null);
+  }
+});
+
+$("btn-pet-action-del-mode").addEventListener("click", (e) => {
+  e.stopPropagation();
+  closeActionEditor();
+  setActionDeleteMode(!petActionsDeleteMode);
+});
+
+$("pet-action-app-only").addEventListener("change", (e) => {
+  $("pet-action-app-fields").classList.toggle("hidden", !e.target.checked);
+});
+
+$("btn-pet-action-pick-exe").addEventListener("click", async () => {
+  try {
+    const selected = await dialog.open({
+      multiple: false,
+      filters: [{ name: "Ejecutable de Windows (.exe)", extensions: ["exe"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    $("pet-action-app-match").value = baseName(selected);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-action-sprite").addEventListener("click", async () => {
+  try {
+    const selected = await dialog.open({
+      multiple: false,
+      filters: [{ name: "Imagen o GIF", extensions: ["gif", "png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    editingActionSprite = selected;
+    $("pet-action-sprite-note").textContent = `Sprite: ${baseName(selected)}`;
+    syncPetSpritePreview(state.petCurrentEmotion || "happy", selected);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-action-sprite-clear").addEventListener("click", () => {
+  editingActionSprite = null;
+  $("pet-action-sprite-note").textContent = "Opcional: usa la animación integrada.";
+});
+
+$("btn-pet-action-cancel").addEventListener("click", () => {
+  closeActionEditor();
+  syncPetSpritePreview(state.petCurrentEmotion || "sleep");
+});
+
+$("btn-pet-action-save").addEventListener("click", async () => {
+  const name = ($("pet-action-name").value || "").trim();
+  if (!name) return setFeedback("Escribe un nombre para la acción.");
+  const appOnly = $("pet-action-app-only").checked;
+  const appMatch = appOnly ? ($("pet-action-app-match").value || "").trim() : "";
+  if (appOnly && !appMatch) return setFeedback("Indica el nombre o .exe de la aplicación.");
+
+  const active = getActivePet();
+  const actions = ensurePetActions(active);
+  if (editingActionId) {
+    const target = actions.find((a) => a.id === editingActionId);
+    if (target) {
+      target.name = name;
+      target.sprite_path = editingActionSprite || null;
+      target.app_only = appOnly;
+      target.app_match = appMatch;
+      if (!appOnly && target.emotion && active.custom_sprites) {
+        if (editingActionSprite) {
+          active.custom_sprites[target.emotion] = editingActionSprite;
+        } else {
+          delete active.custom_sprites[target.emotion];
+        }
+      }
     }
-  });
+  } else {
+    actions.push({
+      id: `act_${Date.now()}`,
+      name,
+      emotion: "happy",
+      sprite_path: editingActionSprite || null,
+      app_only: appOnly,
+      app_match: appMatch,
+    });
+  }
+
+  closeActionEditor();
+  renderPetActions();
+  try {
+    await savePetConfigFromUi();
+    setFeedback(`Acción "${name}" guardada.`);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
 });
 
 $("pet-detect-games").addEventListener("change", async () => {
@@ -1312,6 +1516,26 @@ document.addEventListener("click", (e) => {
   if (createBox && !createBox.classList.contains("hidden")) {
     if (!createBox.contains(e.target) && (!newToggle || !newToggle.contains(e.target))) {
       createBox.classList.add("hidden");
+    }
+  }
+
+  const actionEd = $("pet-action-editor");
+  const actionAdd = $("btn-pet-action-add");
+  if (actionEd && !actionEd.classList.contains("hidden")) {
+    if (
+      !actionEd.contains(e.target) &&
+      (!actionAdd || !actionAdd.contains(e.target)) &&
+      !e.target.closest(".pet-action-edit")
+    ) {
+      closeActionEditor();
+    }
+  }
+
+  if (petActionsDeleteMode) {
+    const delBtn = $("btn-pet-action-del-mode");
+    const grid = $("pet-emo-grid");
+    if ((!delBtn || !delBtn.contains(e.target)) && (!grid || !grid.contains(e.target))) {
+      setActionDeleteMode(false);
     }
   }
 });
@@ -1427,78 +1651,6 @@ $("btn-pet-delete").addEventListener("click", async () => {
   try {
     await savePetConfigFromUi();
     setFeedback(`Mascota "${active.name}" eliminada.`);
-  } catch (err) {
-    setFeedback(String(err), true);
-  }
-});
-
-$("pet-sprite-emo").addEventListener("change", () => {
-  renderPetSpriteNote();
-  syncPetSpritePreview($("pet-sprite-emo").value);
-});
-
-$("btn-pet-pick-sprite").addEventListener("click", async () => {
-  try {
-    const selected = await dialog.open({
-      multiple: false,
-      filters: [{ name: "Sprites (GIF / Imagen)", extensions: ["gif", "png", "jpg", "jpeg", "webp"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    const emo = $("pet-sprite-emo").value;
-    getActivePet().custom_sprites[emo] = selected;
-    renderPetSpriteNote();
-    syncPetSpritePreview(emo, selected);
-    await savePetConfigFromUi();
-    setFeedback("Sprite personalizado guardado.");
-  } catch (err) {
-    setFeedback(String(err), true);
-  }
-});
-
-$("btn-pet-clear-sprite").addEventListener("click", async () => {
-  const emo = $("pet-sprite-emo").value;
-  delete getActivePet().custom_sprites[emo];
-  renderPetSpriteNote();
-  syncPetSpritePreview(emo, null);
-  try {
-    await savePetConfigFromUi();
-    setFeedback("Sprite restaurado a la animación integrada.");
-  } catch (err) {
-    setFeedback(String(err), true);
-  }
-});
-
-$("btn-pet-rule-sprite").addEventListener("click", async () => {
-  try {
-    const selected = await dialog.open({
-      multiple: false,
-      filters: [{ name: "Sprites (GIF / Imagen)", extensions: ["gif", "png", "jpg", "jpeg", "webp"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    state.pendingRuleSprite = selected;
-    $("pet-rule-sprite-note").textContent = `Sprite elegido: ${baseName(selected)}`;
-  } catch (err) {
-    setFeedback(String(err), true);
-  }
-});
-
-$("btn-pet-add-rule").addEventListener("click", async () => {
-  const match = ($("pet-rule-match").value || "").trim();
-  if (!match) return setFeedback("Escribe el nombre del programa o ventana primero.");
-  const rule = {
-    id: `rule_${Date.now()}`,
-    match_text: match,
-    emotion: $("pet-rule-emo").value || "happy",
-    sprite_path: state.pendingRuleSprite || null,
-  };
-  getActivePet().app_rules.push(rule);
-  $("pet-rule-match").value = "";
-  state.pendingRuleSprite = null;
-  $("pet-rule-sprite-note").textContent = "";
-  renderPetRules();
-  try {
-    await savePetConfigFromUi();
-    setFeedback(`Regla añadida para "${match}".`);
   } catch (err) {
     setFeedback(String(err), true);
   }

@@ -84,6 +84,20 @@ impl Default for PetLayout {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PetAction {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_rule_emotion")]
+    pub emotion: String,
+    #[serde(default)]
+    pub sprite_path: Option<String>,
+    #[serde(default)]
+    pub app_only: bool,
+    #[serde(default)]
+    pub app_match: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PetProfile {
     pub id: String,
     pub name: String,
@@ -93,6 +107,8 @@ pub struct PetProfile {
     pub builtin_kind: String,
     #[serde(default)]
     pub avatar: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<PetAction>,
     #[serde(default)]
     pub custom_sprites: HashMap<String, String>,
     #[serde(default)]
@@ -105,15 +121,57 @@ fn default_pet_personality() -> String {
     "un gatito tierno, curioso y dormilón".into()
 }
 
+pub fn default_pet_actions(
+    sprites: &HashMap<String, String>,
+    rules: &[PetAppRule],
+) -> Vec<PetAction> {
+    let base: &[(&str, &str)] = &[
+        ("sleep", "Dormir"),
+        ("happy", "Feliz"),
+        ("curious", "Curioso"),
+        ("surprised", "Sorpresa"),
+        ("love", "Cariño"),
+        ("minecraft", "Minecraft"),
+        ("gaming", "Gaming"),
+        ("angry", "Gruñón"),
+    ];
+    let mut actions: Vec<PetAction> = base
+        .iter()
+        .map(|(emo, label)| PetAction {
+            id: (*emo).to_string(),
+            name: (*label).to_string(),
+            emotion: (*emo).to_string(),
+            sprite_path: sprites.get(*emo).cloned(),
+            app_only: false,
+            app_match: String::new(),
+        })
+        .collect();
+
+    for r in rules {
+        actions.push(PetAction {
+            id: r.id.clone(),
+            name: r.match_text.clone(),
+            emotion: r.emotion.clone(),
+            sprite_path: r.sprite_path.clone(),
+            app_only: true,
+            app_match: r.match_text.clone(),
+        });
+    }
+    actions
+}
+
 pub fn default_cat_profile() -> PetProfile {
+    let empty_sprites = HashMap::new();
+    let empty_rules: Vec<PetAppRule> = Vec::new();
     PetProfile {
         id: "cat".into(),
         name: "Gatito".into(),
         personality: default_pet_personality(),
         builtin_kind: "cat".into(),
         avatar: None,
-        custom_sprites: HashMap::new(),
-        app_rules: Vec::new(),
+        actions: default_pet_actions(&empty_sprites, &empty_rules),
+        custom_sprites: empty_sprites,
+        app_rules: empty_rules,
         layout: PetLayout::default(),
     }
 }
@@ -156,6 +214,11 @@ impl PetConfig {
             cat.app_rules = self.app_rules.clone();
             cat.layout = self.layout;
             self.pets.push(cat);
+        }
+        for p in &mut self.pets {
+            if p.actions.is_empty() {
+                p.actions = default_pet_actions(&p.custom_sprites, &p.app_rules);
+            }
         }
         if !self.pets.iter().any(|p| p.id == self.pet_id) {
             self.pet_id = self.pets[0].id.clone();

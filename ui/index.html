@@ -405,16 +405,52 @@
                 <button class="btn-secondary" id="btn-pet-send" type="button">Enviar</button>
               </div>
 
-              <label class="field-label spaced-top">Expresiones y movimientos</label>
-              <div class="pet-emo-grid" id="pet-emo-grid">
-                <button class="seg-btn" data-emo="sleep" type="button">Dormir</button>
-                <button class="seg-btn" data-emo="happy" type="button">Feliz</button>
-                <button class="seg-btn" data-emo="curious" type="button">Curioso</button>
-                <button class="seg-btn" data-emo="surprised" type="button">Sorpresa</button>
-                <button class="seg-btn" data-emo="love" type="button">Cariño</button>
-                <button class="seg-btn" data-emo="minecraft" type="button">Minecraft</button>
-                <button class="seg-btn" data-emo="gaming" type="button">Gaming</button>
-                <button class="seg-btn" data-emo="angry" type="button">Gruñón</button>
+              <div class="slider-header spaced-top">
+                <label class="field-label">Acciones y expresiones</label>
+                <div class="pet-action-tools">
+                  <button class="icon-btn icon-btn-sm" id="btn-pet-action-add" type="button" title="Añadir nueva acción">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                      <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    </svg>
+                  </button>
+                  <button class="icon-btn icon-btn-sm" id="btn-pet-action-del-mode" type="button" title="Eliminar acciones">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                      <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="pet-emo-grid" id="pet-emo-grid"></div>
+
+              <!-- Panel inline para crear o editar una acción -->
+              <div class="pet-create-box hidden" id="pet-action-editor">
+                <span class="field-label" id="pet-action-editor-title">Nueva acción</span>
+                <input id="pet-action-name" class="text-input" type="text" placeholder="Nombre de la acción (ej. Bailar, Spotify)" />
+                <div class="file-row">
+                  <button class="btn-secondary full-width" id="btn-pet-action-sprite" type="button">Elegir imagen / GIF</button>
+                  <button class="icon-btn" id="btn-pet-action-sprite-clear" type="button" title="Quitar imagen / GIF">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+                <span class="helper-note" id="pet-action-sprite-note">Opcional: usa la animación integrada.</span>
+
+                <label class="check-row">
+                  <input id="pet-action-app-only" type="checkbox" />
+                  <span>Activar solo con una aplicación</span>
+                </label>
+
+                <div class="pet-action-app-fields hidden" id="pet-action-app-fields">
+                  <div class="file-row">
+                    <input id="pet-action-app-match" class="text-input" type="text" placeholder="Ej. Spotify.exe o minecraft" />
+                    <button class="btn-secondary" id="btn-pet-action-pick-exe" type="button">Elegir .exe</button>
+                  </div>
+                </div>
+
+                <div class="pet-action-editor-btns">
+                  <button class="btn-secondary" id="btn-pet-action-cancel" type="button">Cancelar</button>
+                  <button class="btn-primary" id="btn-pet-action-save" type="button">Guardar</button>
+                </div>
               </div>
 
               <label class="check-row">
@@ -422,60 +458,12 @@
                 <span>Detectar programas y juegos abiertos</span>
               </label>
 
-              <!-- Sprites personalizados por situación -->
-              <details class="pet-details">
-                <summary>Sprites propios (GIF / PNG)</summary>
-                <div class="pet-details-body">
-                  <div class="pet-avatar-row">
-                    <button class="btn-secondary" id="btn-pet-pick-avatar" type="button">Foto de perfil</button>
-                    <button class="icon-btn" id="btn-pet-clear-avatar" type="button" title="Quitar foto de perfil">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                    </button>
-                  </div>
-                  <select id="pet-sprite-emo" class="select-input">
-                    <option value="sleep">Dormir (descanso)</option>
-                    <option value="happy">Feliz</option>
-                    <option value="curious">Curioso</option>
-                    <option value="surprised">Sorpresa</option>
-                    <option value="thinking">Pensando</option>
-                    <option value="love">Cariño</option>
-                    <option value="minecraft">Minecraft</option>
-                    <option value="gaming">Gaming</option>
-                    <option value="angry">Gruñón</option>
-                  </select>
-                  <div class="file-row">
-                    <button class="btn-secondary full-width" id="btn-pet-pick-sprite" type="button">Elegir GIF / PNG</button>
-                    <button class="icon-btn" id="btn-pet-clear-sprite" type="button" title="Restaurar gatito por defecto">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                    </button>
-                  </div>
-                  <span class="helper-note" id="pet-sprite-note">Usando gatito integrado</span>
-                </div>
-              </details>
-
-              <!-- Reglas de detección por programa -->
-              <details class="pet-details">
-                <summary>Animación por programa activo</summary>
-                <div class="pet-details-body">
-                  <div class="pet-rules-list" id="pet-rules-list"></div>
-                  <input id="pet-rule-match" class="text-input" type="text" placeholder="Programa o ventana (ej. spotify, code)" />
-                  <div class="pet-rule-row">
-                    <select id="pet-rule-emo" class="select-input">
-                      <option value="happy">Feliz</option>
-                      <option value="minecraft">Minecraft</option>
-                      <option value="gaming">Gaming</option>
-                      <option value="thinking">Pensando</option>
-                      <option value="curious">Curioso</option>
-                      <option value="love">Cariño</option>
-                      <option value="surprised">Sorpresa</option>
-                      <option value="angry">Gruñón</option>
-                    </select>
-                    <button class="btn-secondary" id="btn-pet-rule-sprite" type="button" title="Opcional: asignar GIF/PNG propio">Sprite</button>
-                    <button class="btn-secondary" id="btn-pet-add-rule" type="button">Añadir</button>
-                  </div>
-                  <span class="helper-note" id="pet-rule-sprite-note"></span>
-                </div>
-              </details>
+              <div class="pet-avatar-row">
+                <button class="btn-secondary" id="btn-pet-pick-avatar" type="button">Foto de perfil</button>
+                <button class="icon-btn" id="btn-pet-clear-avatar" type="button" title="Quitar foto de perfil">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                </button>
+              </div>
 
               <p class="helper-note">
                 Usa <strong>Editar</strong> arriba para mover y escalar la mascota en la pantalla.
