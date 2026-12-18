@@ -232,12 +232,17 @@ pub fn read_current_state() -> Option<RgbApplyParams> {
             bus.rescan_slots();
         }
         let &addr = bus.cached_slots.first().context("sin módulos")?;
-        let mode = bus.read_byte_data(addr, FURY_REG_MODE).unwrap_or(0);
-        let brightness = bus.read_byte_data(addr, FURY_REG_BRIGHTNESS).unwrap_or(0);
-        let r = bus.read_byte_data(addr, FURY_REG_MODE_BASE_RED).unwrap_or(0);
-        let g = bus.read_byte_data(addr, FURY_REG_MODE_BASE_GREEN).unwrap_or(0);
-        let b = bus.read_byte_data(addr, FURY_REG_MODE_BASE_BLUE).unwrap_or(0);
-        let speed_raw = bus.read_byte_data(addr, FURY_REG_SPEED).unwrap_or(0x28);
+        let mode = bus.read_byte_data(addr, FURY_REG_MODE).unwrap_or(0xFF);
+        let brightness = bus.read_byte_data(addr, FURY_REG_BRIGHTNESS).unwrap_or(0xFF);
+        let r = bus.read_byte_data(addr, FURY_REG_MODE_BASE_RED).unwrap_or(0xFF);
+        let g = bus.read_byte_data(addr, FURY_REG_MODE_BASE_GREEN).unwrap_or(0xFF);
+        let b = bus.read_byte_data(addr, FURY_REG_MODE_BASE_BLUE).unwrap_or(0xFF);
+        let speed_raw = bus.read_byte_data(addr, FURY_REG_SPEED).unwrap_or(0xFF);
+
+        // Si el controlador responde 0xFF (registros de solo escritura), no inventar #FFFFFF al 100%
+        if brightness > 100 || (mode == 0xFF && r == 0xFF && g == 0xFF && b == 0xFF) {
+            bail!("registros de solo escritura");
+        }
 
         let effect = if brightness == 0 || (mode == 0x00 && r == 0 && g == 0 && b == 0) {
             RgbEffect::Off

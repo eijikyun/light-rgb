@@ -660,20 +660,22 @@ async function applyPrimaryAction() {
     if (deviceIds.length === 0) return setFeedback("No hay dispositivos RGB seleccionados.");
 
     const zone = target === "all" ? null : $("rgb-zone-select").value || null;
+    const payload = {
+      zone,
+      effect: state.rgbMode,
+      r: rgb.r,
+      g: rgb.g,
+      b: rgb.b,
+      brightness: state.rgbBrightness,
+      speed: state.rgbSpeed,
+    };
     try {
       const msg = await invoke("rgb_apply", {
         deviceIds,
-        params: {
-          zone,
-          effect: state.rgbMode,
-          r: rgb.r,
-          g: rgb.g,
-          b: rgb.b,
-          brightness: state.rgbBrightness,
-          speed: state.rgbSpeed,
-        },
+        params: payload,
       });
-      setFeedback(`${msg} (${state.rgbHex}).`);
+      deviceIds.forEach((id) => { state.rgbStates[id] = { ...payload }; });
+      setFeedback(state.rgbMode === "off" ? `${msg} (Apagado).` : `${msg} (${state.rgbHex}).`);
     } catch (err) {
       setFeedback(String(err), true);
     }

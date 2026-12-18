@@ -425,6 +425,19 @@ async fn rgb_get_state(
     let mut map = state.profile.lock().unwrap().rgb.clone();
     if let Ok(Some(live_fury)) = tauri::async_runtime::spawn_blocking(rgb::fury::read_current_state).await {
         map.insert("fury:smbus".into(), live_fury);
+    } else if !map.contains_key("fury:smbus") {
+        map.insert(
+            "fury:smbus".into(),
+            RgbApplyParams {
+                zone: None,
+                effect: rgb::RgbEffect::Off,
+                r: 0,
+                g: 229,
+                b: 255,
+                brightness: 80,
+                speed: 1,
+            },
+        );
     }
     Ok(map)
 }
