@@ -382,6 +382,11 @@ fn pet_state(state: State<AppState>) -> PetRuntimeState {
 }
 
 #[tauri::command]
+fn voice_list_devices() -> Vec<String> {
+    voice::list_input_devices()
+}
+
+#[tauri::command]
 fn voice_set_enabled(enabled: bool, app: tauri::AppHandle, state: State<'_, AppState>) {
     if enabled {
         let app_for_cfg = app.clone();
@@ -1147,6 +1152,7 @@ fn main() {
             pet_set_layout,
             pet_trigger_emotion,
             pet_state,
+            voice_list_devices,
             voice_set_enabled,
             pet_set_listening,
             calendar_oauth_status,

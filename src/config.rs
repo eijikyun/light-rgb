@@ -235,6 +235,8 @@ pub struct PetConfig {
     #[serde(default)]
     pub voice_speak: bool,
     #[serde(default)]
+    pub mic_device: String,
+    #[serde(default)]
     pub calendar: CalendarConfig,
     #[serde(default = "default_pet_id")]
     pub pet_id: String,
@@ -313,6 +315,7 @@ impl Default for PetConfig {
             random_moods: true,
             voice_wake: false,
             voice_speak: false,
+            mic_device: String::new(),
             calendar: CalendarConfig::default(),
             pet_id: default_pet_id(),
             pets: default_pets_list(),

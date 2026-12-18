@@ -30,15 +30,6 @@ impl VoiceController {
         }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.task
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|t| t.stop_flag.load(Ordering::SeqCst) && !t.handle.is_finished())
-            .unwrap_or(false)
-    }
-
     pub fn start(
         &self,
         app: AppHandle,
@@ -71,6 +62,28 @@ impl VoiceController {
     }
 }
 
+/// Lista los nombres de todos los micrófonos disponibles en Windows (WASAPI).
+pub fn list_input_devices() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let host = cpal::default_host();
+        let mut names = Vec::new();
+        if let Ok(devs) = host.input_devices() {
+            for d in devs {
+                if let Ok(name) = d.name() {
+                    if !name.trim().is_empty() && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        return names;
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
 #[cfg(windows)]
 fn run_capture_loop(
     app: AppHandle,
@@ -82,9 +95,19 @@ fn run_capture_loop(
     use cpal::SampleFormat;
 
     let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| anyhow::anyhow!("No se encontró micrófono predeterminado"))?;
+    let desired = cfg_getter().mic_device.trim().to_string();
+    let device = if !desired.is_empty() {
+        host.input_devices()
+            .ok()
+            .and_then(|mut it| {
+                it.find(|d| d.name().map(|n| n == desired).unwrap_or(false))
+            })
+            .or_else(|| host.default_input_device())
+    } else {
+        host.default_input_device()
+    }
+    .ok_or_else(|| anyhow::anyhow!("No se encontró micrófono"))?;
+    let active_dev_name = device.name().unwrap_or_else(|_| "Predeterminado".to_string());
     let supported = device.default_input_config()?;
     let src_rate = supported.sample_rate().0;
     let channels = supported.channels() as usize;
@@ -135,7 +158,11 @@ fn run_capture_loop(
     };
 
     stream.play()?;
-    eprintln!("[Voice] Captura nativa iniciada ({src_rate} Hz, {channels} ch)");
+    eprintln!("[Voice] Captura nativa iniciada: {active_dev_name} ({src_rate} Hz, {channels} ch)");
+    let _ = app.emit(
+        "voice-state",
+        serde_json::json!({ "listening": false, "active": true, "status": "Escuchando nombre…" }),
+    );
 
     let pre_roll_cap = (TARGET_SAMPLE_RATE as usize) / 4; // 250ms
     let min_samples = (TARGET_SAMPLE_RATE as usize * MIN_SPEECH_MS) / 1000;
@@ -150,6 +177,7 @@ fn run_capture_loop(
 
     let mut active_listening = false;
     let mut listen_deadline: Option<Instant> = None;
+    let mut last_level_emit = Instant::now();
 
     while running.load(Ordering::SeqCst) {
         // Expirar modo escucha tras 3s de silencio
@@ -187,6 +215,18 @@ fn run_capture_loop(
                 }
 
                 let is_voice = rms >= VAD_RMS_THRESHOLD;
+                if last_level_emit.elapsed() >= Duration::from_millis(120) {
+                    last_level_emit = Instant::now();
+                    let level = ((rms / 0.08).clamp(0.0, 1.0) * 100.0).round() as u32;
+                    let _ = app.emit(
+                        "voice-level",
+                        serde_json::json!({
+                            "level": level,
+                            "speaking": is_voice || in_speech,
+                            "listening": active_listening,
+                        }),
+                    );
+                }
                 if is_voice {
                     last_voice_at = Instant::now();
                     if active_listening {
@@ -208,6 +248,18 @@ fn run_capture_loop(
                         if clip.len() >= min_samples {
                             let wav = encode_wav_16k_mono(&clip);
                             let cfg = cfg_getter();
+                            if cfg.api_key.trim().is_empty() {
+                                let _ = app.emit(
+                                    "voice-state",
+                                    serde_json::json!({ "listening": false, "active": true, "status": "Falta API Key en Ajustes" }),
+                                );
+                                clip.clear();
+                                continue;
+                            }
+                            let _ = app.emit(
+                                "voice-state",
+                                serde_json::json!({ "listening": active_listening, "active": true, "status": "Transcribiendo…" }),
+                            );
                             let active_pet_name = cfg
                                 .pets
                                 .iter()
@@ -219,6 +271,10 @@ fn run_capture_loop(
                                 Ok(raw_text) => {
                                     let text = raw_text.trim();
                                     if !text.is_empty() {
+                                        let _ = app.emit(
+                                            "voice-heard",
+                                            serde_json::json!({ "text": text }),
+                                        );
                                         let lower = text.to_lowercase();
                                         let wake = active_pet_name.trim().to_lowercase();
                                         if active_listening {
@@ -227,7 +283,7 @@ fn run_capture_loop(
                                             pet.set_listening(false);
                                             let _ = app.emit(
                                                 "voice-state",
-                                                serde_json::json!({ "listening": false }),
+                                                serde_json::json!({ "listening": false, "active": true, "status": "Enviado" }),
                                             );
                                             let _ = app.emit(
                                                 "voice-transcript",
@@ -237,6 +293,10 @@ fn run_capture_loop(
                                             let after = extract_after_wake(text, &active_pet_name);
                                             if !after.is_empty() {
                                                 pet.set_listening(false);
+                                                let _ = app.emit(
+                                                    "voice-state",
+                                                    serde_json::json!({ "listening": false, "active": true, "status": "Enviado" }),
+                                                );
                                                 let _ = app.emit(
                                                     "voice-transcript",
                                                     serde_json::json!({ "text": after }),
@@ -248,9 +308,14 @@ fn run_capture_loop(
                                                 pet.set_listening(true);
                                                 let _ = app.emit(
                                                     "voice-state",
-                                                    serde_json::json!({ "listening": true }),
+                                                    serde_json::json!({ "listening": true, "active": true, "status": "Te escucho…" }),
                                                 );
                                             }
+                                        } else {
+                                            let _ = app.emit(
+                                                "voice-state",
+                                                serde_json::json!({ "listening": false, "active": true, "status": "Escuchando nombre…" }),
+                                            );
                                         }
                                     } else if active_listening {
                                         active_listening = false;
@@ -258,12 +323,21 @@ fn run_capture_loop(
                                         pet.set_listening(false);
                                         let _ = app.emit(
                                             "voice-state",
-                                            serde_json::json!({ "listening": false }),
+                                            serde_json::json!({ "listening": false, "active": true, "status": "Escuchando nombre…" }),
+                                        );
+                                    } else {
+                                        let _ = app.emit(
+                                            "voice-state",
+                                            serde_json::json!({ "listening": false, "active": true, "status": "Escuchando nombre…" }),
                                         );
                                     }
                                 }
                                 Err(err) => {
                                     eprintln!("[Voice transcribe error] {err:#}");
+                                    let _ = app.emit(
+                                        "voice-state",
+                                        serde_json::json!({ "listening": active_listening, "active": true, "status": "Error al transcribir (ver logs)" }),
+                                    );
                                 }
                             }
                         }
@@ -285,7 +359,10 @@ fn run_capture_loop(
 
     drop(stream);
     pet.set_listening(false);
-    let _ = app.emit("voice-state", serde_json::json!({ "listening": false }));
+    let _ = app.emit(
+        "voice-state",
+        serde_json::json!({ "listening": false, "active": false, "status": "Inactivo" }),
+    );
     eprintln!("[Voice] Captura nativa detenida");
     Ok(())
 }

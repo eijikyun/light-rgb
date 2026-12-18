@@ -1450,6 +1450,8 @@ async function savePetConfigFromUi() {
   state.petConfig.random_moods = $("pet-random-moods").checked;
   state.petConfig.voice_wake = $("pet-voice-wake").checked;
   state.petConfig.voice_speak = $("pet-voice-speak").checked;
+  const micSel = $("pet-mic-device");
+  if (micSel) state.petConfig.mic_device = micSel.value || "";
   state.petConfig.calendar = {
     enabled: $("cal-enabled").checked,
     calendar_id: $("cal-id").value.trim() || "primary",
@@ -1490,7 +1492,7 @@ async function sendPetMessage(overrideText = null) {
   }
 }
 
-$("btn-pet-send").addEventListener("click", sendPetMessage);
+$("btn-pet-send").addEventListener("click", () => sendPetMessage());
 $("pet-chat-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter") sendPetMessage();
 });
@@ -1997,27 +1999,71 @@ function exitWakeListening(sendCaptured) {
   }
 }
 
+async function loadMicDevices() {
+  const sel = $("pet-mic-device");
+  if (!sel) return;
+  try {
+    const devices = await invoke("voice_list_devices");
+    const saved = state.petConfig.mic_device || "";
+    sel.innerHTML = `<option value="">Micrófono predeterminado</option>`;
+    for (const name of (devices || [])) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      sel.appendChild(opt);
+    }
+    sel.value = saved && Array.from(sel.options).some((o) => o.value === saved) ? saved : "";
+  } catch (_) {}
+}
+
 let voiceEventsBound = false;
 function bindNativeVoiceEvents() {
   if (voiceEventsBound || !window.__TAURI__?.event?.listen) return;
   voiceEventsBound = true;
+  window.__TAURI__.event.listen("voice-level", (e) => {
+    const fill = $("pet-voice-meter-fill");
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(e?.payload?.level) || 0))}%`;
+  });
   window.__TAURI__.event.listen("voice-state", (e) => {
     const listening = Boolean(e?.payload?.listening);
+    const statusText = e?.payload?.status;
+    const statusEl = $("pet-voice-status");
+    if (statusEl && statusText) statusEl.textContent = statusText;
+    if (statusText === "Inactivo") {
+      const fill = $("pet-voice-meter-fill");
+      if (fill) fill.style.width = "0%";
+    }
     wakeListeningActive = listening;
     if (listening) {
       $("pet-status-label").textContent = "Escuchando…";
+      showPetBubble("Te escucho…", 3000);
     } else {
       syncPetState();
     }
   });
+  window.__TAURI__.event.listen("voice-heard", (e) => {
+    const txt = (e?.payload?.text || "").trim();
+    const statusEl = $("pet-voice-status");
+    if (statusEl && txt) {
+      statusEl.textContent = `Oído: "${txt.slice(0, 26)}${txt.length > 26 ? "…" : ""}"`;
+    }
+  });
   window.__TAURI__.event.listen("voice-transcript", (e) => {
     const text = (e?.payload?.text || "").trim();
-    if (text) sendPetMessage(text);
+    if (!text) return;
+    const input = $("pet-chat-input");
+    if (input) input.value = text;
+    setTimeout(() => {
+      if (input && input.value === text) input.value = "";
+      sendPetMessage(text);
+    }, 280);
   });
 }
 
 function startWakeListener() {
   bindNativeVoiceEvents();
+  const statusEl = $("pet-voice-status");
+  if (statusEl) statusEl.textContent = "Iniciando…";
   invoke("voice_set_enabled", { enabled: true }).catch((err) => {
     setFeedback(String(err), true);
   });
@@ -2027,9 +2073,26 @@ function stopWakeListener() {
   clearTimeout(wakeSilenceTimer);
   wakeListeningActive = false;
   wakeCapturedText = "";
+  const statusEl = $("pet-voice-status");
+  if (statusEl) statusEl.textContent = "Inactivo";
+  const fill = $("pet-voice-meter-fill");
+  if (fill) fill.style.width = "0%";
   invoke("voice_set_enabled", { enabled: false }).catch(() => {});
   invoke("pet_set_listening", { listening: false }).catch(() => {});
 }
+
+$("pet-mic-device")?.addEventListener("change", async () => {
+  try {
+    await savePetConfigFromUi();
+    if (state.petConfig.voice_wake) {
+      await invoke("voice_set_enabled", { enabled: true });
+    }
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-refresh-mics")?.addEventListener("click", () => loadMicDevices());
 
 $("pet-voice-wake").addEventListener("change", async (e) => {
   const on = e.target.checked;
@@ -2133,6 +2196,7 @@ document.addEventListener("visibilitychange", () => {
       random_moods: petCfg.random_moods !== false,
       voice_wake: Boolean(petCfg.voice_wake),
       voice_speak: Boolean(petCfg.voice_speak),
+      mic_device: petCfg.mic_device || "",
       calendar: petCfg.calendar || {
         enabled: false,
         calendar_id: "primary",
@@ -2173,6 +2237,8 @@ document.addEventListener("visibilitychange", () => {
         $("cal-dev-details").style.display = "none";
       }
     } catch (_) {}
+    bindNativeVoiceEvents();
+    await loadMicDevices();
     if (state.petConfig.voice_wake) startWakeListener();
     renderPetSelector();
   } catch (_) {}
