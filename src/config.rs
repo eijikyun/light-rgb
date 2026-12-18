@@ -225,6 +225,8 @@ pub struct PetConfig {
     pub base_url: String,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default)]
+    pub chat_provider_only: String,
     #[serde(default = "default_pet_model")]
     pub model: String,
     #[serde(default = "default_true")]
@@ -343,6 +345,7 @@ impl Default for PetConfig {
             provider: default_pet_provider(),
             base_url: default_pet_base_url(),
             api_key: String::new(),
+            chat_provider_only: String::new(),
             model: default_pet_model(),
             detect_games: true,
             random_moods: true,

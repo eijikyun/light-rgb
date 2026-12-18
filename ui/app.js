@@ -1485,6 +1485,7 @@ async function savePetConfigFromUi() {
   state.petConfig.provider = $("pet-api-provider").value || "openrouter";
   state.petConfig.base_url = $("pet-api-baseurl").value.trim();
   state.petConfig.api_key = $("pet-api-key").value.trim();
+  if ($("pet-chat-provider-only")) state.petConfig.chat_provider_only = $("pet-chat-provider-only").value.trim();
   state.petConfig.model = $("pet-api-model").value.trim() || "google/gemini-2.0-flash-001";
   state.petConfig.detect_games = $("pet-detect-games").checked;
   state.petConfig.random_moods = $("pet-random-moods").checked;
@@ -1851,7 +1852,7 @@ $("btn-save-pet-api").addEventListener("click", async () => {
   }
 });
 
-["pet-api-model", "pet-api-baseurl", "pet-api-key", "pet-stt-model", "pet-stt-provider-only", "pet-tts-model"].forEach((id) => {
+["pet-api-model", "pet-api-baseurl", "pet-api-key", "pet-chat-provider-only", "pet-stt-model", "pet-stt-provider-only", "pet-tts-model"].forEach((id) => {
   $(id)?.addEventListener("change", () => {
     savePetConfigFromUi().catch(() => {});
   });
@@ -2360,6 +2361,7 @@ document.addEventListener("visibilitychange", () => {
       provider: petCfg.provider || "openrouter",
       base_url: petCfg.base_url || "https://openrouter.ai/api/v1/chat/completions",
       api_key: petCfg.api_key || "",
+      chat_provider_only: petCfg.chat_provider_only || "",
       model: petCfg.model || "google/gemini-2.0-flash-001",
       detect_games: petCfg.detect_games !== false,
       random_moods: petCfg.random_moods !== false,
@@ -2393,6 +2395,7 @@ document.addEventListener("visibilitychange", () => {
     syncPetEndpointVisibility();
     $("pet-api-baseurl").value = state.petConfig.base_url;
     $("pet-api-key").value = state.petConfig.api_key;
+    if ($("pet-chat-provider-only")) $("pet-chat-provider-only").value = state.petConfig.chat_provider_only || "";
     $("pet-api-model").value = state.petConfig.model;
     $("pet-detect-games").checked = state.petConfig.detect_games;
     $("pet-random-moods").checked = state.petConfig.random_moods;

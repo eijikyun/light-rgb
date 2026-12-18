@@ -544,7 +544,7 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
             prof.pet.base_url.clone(),
             prof.pet.api_key.clone(),
             prof.pet.model.clone(),
-            prof.pet.stt_provider_only.clone(),
+            prof.pet.chat_provider_only.clone(),
             active.name,
             active.personality,
             prof.pet.calendar.clone(),
