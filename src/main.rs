@@ -7,6 +7,7 @@ mod pet;
 mod protocol;
 mod rgb;
 mod vdd;
+mod voice;
 
 use config::{PetConfig, PetLayout, SavedLcd, SavedProfile, UiPrefs, UserPreset, load_profile, save_profile};
 use media::{CropRect, MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
@@ -17,6 +18,7 @@ use protocol::{
 };
 use rgb::{RgbApplyParams, RgbDeviceInfo};
 use vdd::VddStatus;
+use voice::VoiceController;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +38,7 @@ struct AppState {
     lcd_task: Mutex<Option<ActiveLcdTask>>,
     profile: Mutex<SavedProfile>,
     pet: Arc<PetController>,
+    voice: Arc<VoiceController>,
 }
 
 impl AppState {
@@ -376,6 +379,23 @@ fn pet_trigger_emotion(
 #[tauri::command]
 fn pet_state(state: State<AppState>) -> PetRuntimeState {
     state.pet.snapshot()
+}
+
+#[tauri::command]
+fn voice_set_enabled(enabled: bool, app: tauri::AppHandle, state: State<'_, AppState>) {
+    if enabled {
+        let app_for_cfg = app.clone();
+        let pet = state.pet.clone();
+        let getter: Arc<dyn Fn() -> PetConfig + Send + Sync> = Arc::new(move || {
+            app_for_cfg
+                .try_state::<AppState>()
+                .map(|s| s.profile.lock().unwrap().pet.clone())
+                .unwrap_or_default()
+        });
+        state.voice.start(app, pet, getter);
+    } else {
+        state.voice.stop();
+    }
 }
 
 #[tauri::command]
@@ -966,6 +986,7 @@ fn main() {
             lcd_task: Mutex::new(None),
             profile: Mutex::new(initial_profile.clone()),
             pet: pet_ctrl,
+            voice: Arc::new(VoiceController::new()),
         })
         .setup(move |app| {
             // Restaurar perfil guardado al iniciar
@@ -1036,36 +1057,19 @@ fn main() {
                         }
                     });
                 }
-            }
 
-            // Conceder permiso de micrófono de forma nativa en WebView2 para evitar el aviso de "http://tauri.localhost"
-            #[cfg(windows)]
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.with_webview(|webview| unsafe {
-                    use webview2_com::Microsoft::Web::WebView2::Win32::{
-                        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-                        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-                    };
-                    use webview2_com::PermissionRequestedEventHandler;
-
-                    if let Ok(core) = webview.controller().CoreWebView2() {
-                        let mut token: i64 = 0;
-                        let handler = PermissionRequestedEventHandler::create(Box::new(
-                            move |_sender, args| {
-                                if let Some(args) = args {
-                                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-                                    if args.PermissionKind(&mut kind).is_ok()
-                                        && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-                                    {
-                                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
-                                    }
-                                }
-                                Ok(())
-                            },
-                        ));
-                        let _ = core.add_PermissionRequested(&handler, &mut token);
-                    }
-                });
+                if initial_profile.pet.voice_wake {
+                    let app_h = app.handle().clone();
+                    let app_for_cfg = app_h.clone();
+                    let pet = state.pet.clone();
+                    let getter: Arc<dyn Fn() -> PetConfig + Send + Sync> = Arc::new(move || {
+                        app_for_cfg
+                            .try_state::<AppState>()
+                            .map(|s| s.profile.lock().unwrap().pet.clone())
+                            .unwrap_or_default()
+                    });
+                    state.voice.start(app_h, pet, getter);
+                }
             }
 
             // Bandeja del sistema
@@ -1086,6 +1090,7 @@ fn main() {
                     }
                     "quit" => {
                         if let Some(state) = app.try_state::<AppState>() {
+                            state.voice.stop();
                             state.stop_current();
                         }
                         app.exit(0);
@@ -1142,6 +1147,7 @@ fn main() {
             pet_set_layout,
             pet_trigger_emotion,
             pet_state,
+            voice_set_enabled,
             pet_set_listening,
             calendar_oauth_status,
             calendar_connect_google,

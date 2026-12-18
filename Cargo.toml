@@ -21,4 +21,4 @@ ureq = { version = "2", features = ["json"] }
 xcap = "0.8"
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.39.1"
+cpal = "0.15"

@@ -1997,65 +1997,37 @@ function exitWakeListening(sendCaptured) {
   }
 }
 
-function startWakeListener() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    setFeedback("El reconocimiento de voz no está disponible en este sistema.");
-    return;
-  }
-  if (wakeRec) return;
-  wakeRec = new SR();
-  wakeRec.lang = "es-ES";
-  wakeRec.continuous = true;
-  wakeRec.interimResults = true;
-
-  wakeRec.onresult = (event) => {
-    let chunk = "";
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      chunk += event.results[i][0].transcript + " ";
-    }
-    const lower = chunk.toLowerCase();
-    const wakeName = (getActivePet().name || "gatito").trim().toLowerCase();
-
-    if (!wakeListeningActive) {
-      const idx = lower.indexOf(wakeName);
-      if (idx !== -1) {
-        wakeListeningActive = true;
-        wakeCapturedText = chunk.slice(idx + wakeName.length).trim();
-        $("pet-status-label").textContent = "Escuchando…";
-        invoke("pet_set_listening", { listening: true }).catch(() => {});
-        clearTimeout(wakeSilenceTimer);
-        wakeSilenceTimer = setTimeout(() => exitWakeListening(true), 3000);
-      }
+let voiceEventsBound = false;
+function bindNativeVoiceEvents() {
+  if (voiceEventsBound || !window.__TAURI__?.event?.listen) return;
+  voiceEventsBound = true;
+  window.__TAURI__.event.listen("voice-state", (e) => {
+    const listening = Boolean(e?.payload?.listening);
+    wakeListeningActive = listening;
+    if (listening) {
+      $("pet-status-label").textContent = "Escuchando…";
     } else {
-      const trimmed = chunk.trim();
-      if (trimmed) {
-        wakeCapturedText = trimmed;
-        clearTimeout(wakeSilenceTimer);
-        wakeSilenceTimer = setTimeout(() => exitWakeListening(true), 3000);
-      }
+      syncPetState();
     }
-  };
+  });
+  window.__TAURI__.event.listen("voice-transcript", (e) => {
+    const text = (e?.payload?.text || "").trim();
+    if (text) sendPetMessage(text);
+  });
+}
 
-  wakeRec.onend = () => {
-    if (state.petConfig.voice_wake && wakeRec) {
-      try { wakeRec.start(); } catch (_) {}
-    }
-  };
-
-  wakeRec.onerror = () => {};
-  try { wakeRec.start(); } catch (_) {}
+function startWakeListener() {
+  bindNativeVoiceEvents();
+  invoke("voice_set_enabled", { enabled: true }).catch((err) => {
+    setFeedback(String(err), true);
+  });
 }
 
 function stopWakeListener() {
   clearTimeout(wakeSilenceTimer);
   wakeListeningActive = false;
   wakeCapturedText = "";
-  if (wakeRec) {
-    const r = wakeRec;
-    wakeRec = null;
-    try { r.stop(); } catch (_) {}
-  }
+  invoke("voice_set_enabled", { enabled: false }).catch(() => {});
   invoke("pet_set_listening", { listening: false }).catch(() => {});
 }
 
