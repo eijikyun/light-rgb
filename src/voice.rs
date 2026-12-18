@@ -196,6 +196,18 @@ fn parse_hotkey(spec: &str) -> (bool, bool, bool, i32) {
             "END" => vk = 0x23,
             "PAGEUP" => vk = 0x21,
             "PAGEDOWN" => vk = 0x22,
+            "K56" | "INTLRO" => vk = 0xC1,
+            "INTLBACKSLASH" | "OEM102" => vk = 0xE2,
+            s if s.starts_with("VK:0X") => {
+                if let Ok(v) = i32::from_str_radix(&s[5..], 16) {
+                    vk = v;
+                }
+            }
+            s if s.starts_with("VK:") => {
+                if let Ok(v) = s[3..].parse::<i32>() {
+                    vk = v;
+                }
+            }
             s if s.len() == 1 => {
                 let b = s.as_bytes()[0];
                 if b.is_ascii_alphanumeric() {

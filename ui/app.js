@@ -2200,9 +2200,21 @@ $("btn-ptt-cancel")?.addEventListener("click", () => {
 });
 
 let bindingPttKey = false;
+function formatPttKeyLabel(spec) {
+  if (!spec) return "F8";
+  return spec
+    .split("+")
+    .map((p) => {
+      if (p === "VK:0XC1" || p === "INTLRO" || p === "K56") return "K56";
+      if (p === "VK:0XE2" || p === "INTLBACKSLASH") return "OEM102";
+      return p;
+    })
+    .join("+");
+}
+
 function updatePttKeyLabel() {
   const btn = $("btn-bind-ptt-key");
-  if (btn) btn.textContent = `Tecla: ${state.petConfig.ptt_key || "F8"}`;
+  if (btn) btn.textContent = `Tecla: ${formatPttKeyLabel(state.petConfig.ptt_key)}`;
 }
 
 $("btn-bind-ptt-key")?.addEventListener("click", () => {
@@ -2224,8 +2236,16 @@ $("btn-bind-ptt-key")?.addEventListener("click", () => {
     if (ev.ctrlKey) parts.push("CTRL");
     if (ev.altKey) parts.push("ALT");
     if (ev.shiftKey) parts.push("SHIFT");
-    let k = ev.key.toUpperCase();
+    let k = (ev.key || "").toUpperCase();
+    const code = (ev.code || "").toUpperCase();
+    const vk = ev.keyCode || ev.which || 0;
     if (k === " ") k = "SPACE";
+    else if (code === "INTLRO" || vk === 0xC1) k = "K56";
+    else if (code === "INTLBACKSLASH" || vk === 0xE2) k = "OEM102";
+    else if (!k || k === "UNIDENTIFIED" || k === "DEAD" || k === "PROCESS") {
+      if (vk > 0) k = `VK:0X${vk.toString(16).toUpperCase()}`;
+      else if (code) k = code;
+    }
     parts.push(k);
     state.petConfig.ptt_key = parts.join("+");
     updatePttKeyLabel();
