@@ -490,7 +490,7 @@ fn get_saved_lcd(state: State<AppState>) -> Option<SavedLcd> {
     state.profile.lock().unwrap().lcd.clone()
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 struct PresetsResponse {
     presets: Vec<UserPreset>,
     active_id: Option<String>,
