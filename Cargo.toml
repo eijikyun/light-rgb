@@ -22,3 +22,10 @@ xcap = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.15"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Media_SpeechRecognition",
+    "Win32_System_Com",
+] }
