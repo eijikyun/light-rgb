@@ -244,6 +244,18 @@ impl PetController {
         }
     }
 
+    pub fn is_listening(&self) -> bool {
+        self.inner.lock().map(|g| g.listening).unwrap_or(false)
+    }
+
+    pub fn rest_sprite(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.custom_sprites.get("sleep").cloned())
+            .filter(|s| !s.trim().is_empty())
+    }
+
     pub fn set_speaking(&self, text: Option<String>, duration: Duration) {
         if let Ok(mut g) = self.inner.lock() {
             if let Some(t) = text.filter(|s| !s.trim().is_empty()) {
@@ -1572,6 +1584,44 @@ fn normalize_for_bitmap(s: &str) -> String {
         .join(" ")
 }
 
+fn draw_listening_dot(img: &mut RgbaImage, t: f32) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    if w < 32 || h < 32 {
+        return;
+    }
+    let cx = w - 16;
+    let cy = 16;
+    let pulse = 0.65 + 0.35 * (t * 6.0).sin().abs();
+    let halo_r = 10.5f32;
+    let dot_r = 6.0f32;
+    for dy in -12..=12 {
+        for dx in -12..=12 {
+            let px = cx + dx;
+            let py = cy + dy;
+            if px < 0 || py < 0 || px >= w || py >= h {
+                continue;
+            }
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if d <= dot_r {
+                let edge = (dot_r - d + 0.5).clamp(0.0, 1.0);
+                let dst = img.get_pixel_mut(px as u32, py as u32);
+                let a = edge;
+                dst[0] = (239.0 * a + dst[0] as f32 * (1.0 - a)) as u8;
+                dst[1] = (68.0 * a + dst[1] as f32 * (1.0 - a)) as u8;
+                dst[2] = (68.0 * a + dst[2] as f32 * (1.0 - a)) as u8;
+                dst[3] = 255;
+            } else if d <= halo_r {
+                let glow = ((1.0 - (d - dot_r) / (halo_r - dot_r)) * 0.45 * pulse).clamp(0.0, 1.0);
+                let dst = img.get_pixel_mut(px as u32, py as u32);
+                dst[0] = (239.0 * glow + dst[0] as f32 * (1.0 - glow)) as u8;
+                dst[1] = (68.0 * glow + dst[1] as f32 * (1.0 - glow)) as u8;
+                dst[2] = (68.0 * glow + dst[2] as f32 * (1.0 - glow)) as u8;
+            }
+        }
+    }
+}
+
 fn draw_speech_bubble(img: &mut RgbaImage, text: &str, t: f32) {
     let clean = normalize_for_bitmap(text);
     if clean.is_empty() {
@@ -1741,9 +1791,19 @@ pub fn run_pet_loop(
             }
             if allow_switch {
                 active_emotion = desired_emotion;
-                active_sprite_path = desired_sprite_path;
-                sprite_started_ns = elapsed_ns;
-                prev_cycle_pos = 0;
+                if let Some(sp) = desired_sprite_path {
+                    active_sprite_path = Some(sp);
+                    sprite_started_ns = elapsed_ns;
+                    prev_cycle_pos = 0;
+                } else if controller.is_builtin_cat() {
+                    active_sprite_path = None;
+                    sprite_started_ns = elapsed_ns;
+                    prev_cycle_pos = 0;
+                } else if active_sprite_path.is_none() {
+                    active_sprite_path = controller.rest_sprite();
+                    sprite_started_ns = elapsed_ns;
+                    prev_cycle_pos = 0;
+                }
             }
         } else if let Some(ref cur_path) = active_sprite_path {
             if let Some(Some(sprite)) = sprite_cache.get(cur_path) {
@@ -1785,6 +1845,11 @@ pub fn run_pet_loop(
         // Burbuja de texto visible encima de CUALQUIER mascota cuando habla
         if let Some(ref msg) = speaking_text {
             draw_speech_bubble(&mut logical, msg, t);
+        }
+
+        // Puntito rojo en la esquina superior derecha cuando está escuchando
+        if controller.is_listening() {
+            draw_listening_dot(&mut logical, t);
         }
 
         let final_rgba = if rotate != 0 {

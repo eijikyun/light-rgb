@@ -1111,7 +1111,7 @@ function syncPetSpritePreview(emotion = "sleep", explicitPath = null) {
   const spritePath =
     explicitPath ||
     active.custom_sprites[state.petCurrentEmotion] ||
-    (state.petCurrentEmotion === "sleep" ? active.custom_sprites.sleep : null) ||
+    (active.builtin_kind !== "cat" && active.id !== "cat" ? active.custom_sprites.sleep : null) ||
     null;
 
   const canvasEl = $("lcd-preview-pet");
@@ -2128,10 +2128,11 @@ function bindNativeVoiceEvents() {
     if (cancelBtn) cancelBtn.style.display = listening ? "" : "none";
     const toggleBtn = $("btn-ptt-toggle");
     if (toggleBtn) toggleBtn.style.color = listening ? "#ec4899" : "";
+    const recDot = $("lcd-listening-dot");
+    if (recDot) recDot.classList.toggle("hidden", !listening);
     wakeListeningActive = listening;
     if (listening) {
       $("pet-status-label").textContent = "Grabando…";
-      showPetBubble("Te escucho…", 25000);
     } else {
       syncPetState();
     }
