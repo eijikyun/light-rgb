@@ -1,0 +1,16 @@
+[package]
+name = "light-rgb-voice"
+version = "0.1.0"
+edition = "2024"
+description = "Light RGB: reconocimiento de voz local sin privilegios"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Globalization",
+    "Media_SpeechRecognition",
+    "Win32_System_Com",
+] }
+
+[build-dependencies]
+winresource = "0.1"

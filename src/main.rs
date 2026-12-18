@@ -389,6 +389,9 @@ fn voice_list_devices() -> Vec<String> {
 #[tauri::command]
 fn voice_set_enabled(enabled: bool, app: tauri::AppHandle, state: State<'_, AppState>) {
     if enabled {
+        if state.voice.is_running() {
+            return;
+        }
         let app_for_cfg = app.clone();
         let pet = state.pet.clone();
         let getter: Arc<dyn Fn() -> PetConfig + Send + Sync> = Arc::new(move || {

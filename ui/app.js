@@ -2095,6 +2095,7 @@ $("pet-mic-device")?.addEventListener("change", async () => {
   try {
     await savePetConfigFromUi();
     if (state.petConfig.voice_wake) {
+      await invoke("voice_set_enabled", { enabled: false });
       await invoke("voice_set_enabled", { enabled: true });
     }
   } catch (err) {

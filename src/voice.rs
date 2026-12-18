@@ -1,4 +1,4 @@
-use crate::config::PetConfig;
+﻿use crate::config::PetConfig;
 use crate::pet::PetController;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,15 @@ impl VoiceController {
         }
     }
 
+    pub fn is_running(&self) -> bool {
+        self.task
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|t| !t.stt_handle.is_finished())
+            .unwrap_or(false)
+    }
+
     pub fn start(
         &self,
         app: AppHandle,
@@ -49,8 +58,8 @@ impl VoiceController {
         let flag_s = flag.clone();
         let stt_handle = std::thread::spawn(move || {
             #[cfg(windows)]
-            if let Err(err) = run_winrt_speech_loop(app.clone(), pet, cfg_getter, flag_s) {
-                eprintln!("[Voice WinRT error] {err:#}");
+            if let Err(err) = run_helper_speech_loop(app.clone(), pet, cfg_getter, flag_s) {
+                eprintln!("[Voice helper error] {err:#}");
                 let _ = app.emit(
                     "voice-log",
                     serde_json::json!({
@@ -238,191 +247,263 @@ fn run_meter_loop(
     Ok(())
 }
 
-/// Reconocimiento de voz nativo de Windows (WinRT SpeechRecognizer) dentro de `lcd-rgb-ctl.exe`.
-/// - 0 tokens de API para detectar el nombre de la mascota y transcribir la pregunta.
-/// - Solo envía el texto final al modelo de IA elegido por el usuario (sin fallback a Gemini).
+
+/// Lanza `light-rgb-voice.exe` SIN privilegios de administrador usando el token del
+/// explorador de Windows (el reconocedor de voz de Windows falla en procesos elevados).
 #[cfg(windows)]
-fn run_winrt_speech_loop(
+fn spawn_unelevated(exe: &std::path::Path, args: &str) -> anyhow::Result<()> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+    };
+    use windows::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_PROCESS_LOGON_FLAGS, CreateProcessWithTokenW, OpenProcess,
+        OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    use windows::core::{PCWSTR, PWSTR};
+
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.0.is_null() {
+            anyhow::bail!("No se encontró el escritorio de Windows");
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(shell, Some(&mut pid));
+        if pid == 0 {
+            anyhow::bail!("No se pudo obtener el proceso del escritorio");
+        }
+
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let mut shell_token = HANDLE::default();
+        let r = OpenProcessToken(hproc, TOKEN_DUPLICATE, &mut shell_token);
+        let _ = CloseHandle(hproc);
+        r?;
+
+        let mut primary = HANDLE::default();
+        let access = TOKEN_ACCESS_MASK(
+            TOKEN_QUERY.0
+                | TOKEN_ASSIGN_PRIMARY.0
+                | TOKEN_DUPLICATE.0
+                | TOKEN_ADJUST_DEFAULT.0
+                | TOKEN_ADJUST_SESSIONID.0,
+        );
+        let r = DuplicateTokenEx(
+            shell_token,
+            access,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        );
+        let _ = CloseHandle(shell_token);
+        r?;
+
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        let cmd = format!("\"{}\" {}", exe.display(), args);
+        let mut wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+
+        let r = CreateProcessWithTokenW(
+            primary,
+            CREATE_PROCESS_LOGON_FLAGS(0),
+            PCWSTR::null(),
+            Some(PWSTR(wide.as_mut_ptr())),
+            CREATE_NO_WINDOW,
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        );
+        let _ = CloseHandle(primary);
+        r?;
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+    }
+    Ok(())
+}
+
+fn emit_state(app: &AppHandle, listening: bool, active: bool, status: &str) {
+    let _ = app.emit(
+        "voice-state",
+        serde_json::json!({ "listening": listening, "active": active, "status": status }),
+    );
+}
+
+/// Reconocimiento de voz local de Windows a través del proceso auxiliar sin privilegios.
+/// - 0 tokens de API para detectar el nombre de la mascota y transcribir la pregunta.
+/// - Solo se envía el texto final al modelo de IA elegido por el usuario.
+#[cfg(windows)]
+fn run_helper_speech_loop(
     app: AppHandle,
     pet: Arc<PetController>,
     cfg_getter: Arc<dyn Fn() -> PetConfig + Send + Sync>,
     running: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
-    use windows::core::HSTRING;
-    use windows::Globalization::Language;
-    use windows::Media::SpeechRecognition::{
-        SpeechRecognitionResultStatus, SpeechRecognizer, SpeechRecognizerTimeouts,
-    };
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use std::io::{BufRead, BufReader, ErrorKind};
+    use std::net::{Shutdown, TcpListener};
+    use std::os::windows::process::CommandExt;
 
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    const IDLE_STATUS: &str = "Escuchando nombre (0 tokens)…";
+
+    let exe = std::env::current_exe()?.with_file_name("light-rgb-voice.exe");
+    if !exe.exists() {
+        anyhow::bail!("Falta light-rgb-voice.exe junto a la aplicación");
     }
 
-    let result = (|| -> anyhow::Result<()> {
-        let lang = Language::CreateLanguage(&HSTRING::from("es-MX")).ok();
-        let recognizer = match lang {
-            Some(ref l) => SpeechRecognizer::Create(l)
-                .or_else(|_| SpeechRecognizer::new())?,
-            None => SpeechRecognizer::new()?,
-        };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    listener.set_nonblocking(true)?;
+    let args = format!("{port} es-MX");
 
-        // Timeouts cortos para respuesta rápida y cierre a los 3s de silencio
-        if let Ok(timeouts) = recognizer.Timeouts() {
-            let _ = timeouts.SetInitialSilenceTimeout(Duration::from_secs(3).into());
-            let _ = timeouts.SetEndSilenceTimeout(Duration::from_millis(1100).into());
-            let _ = timeouts.SetBabbleTimeout(Duration::from_secs(8).into());
-            let _: SpeechRecognizerTimeouts = timeouts;
-        }
-
-        let compile_op = recognizer.CompileConstraintsAsync()?;
-        let _ = compile_op.join()?;
-
+    if let Err(err) = spawn_unelevated(&exe, &args) {
         let _ = app.emit(
-            "voice-state",
+            "voice-log",
             serde_json::json!({
-                "listening": false,
-                "active": true,
-                "status": "Escuchando nombre (0 tokens)…"
+                "message": format!("No se pudo iniciar la voz sin privilegios ({err:#}), probando modo directo"),
+                "isError": true
             }),
         );
+        std::process::Command::new(&exe)
+            .args([port.to_string(), "es-MX".to_string()])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()?;
+    }
 
-        let mut active_listening = false;
-        let mut listen_deadline: Option<Instant> = None;
+    // Esperar a que el helper se conecte
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        if !running.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if Instant::now() > deadline {
+                    anyhow::bail!("El proceso de voz no respondió");
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
 
-        while running.load(Ordering::SeqCst) {
-            if active_listening {
-                if let Some(dl) = listen_deadline {
-                    if Instant::now() >= dl {
-                        active_listening = false;
-                        listen_deadline = None;
-                        pet.set_listening(false);
-                        let _ = app.emit(
-                            "voice-state",
-                            serde_json::json!({
-                                "listening": false,
-                                "active": true,
-                                "status": "Escuchando nombre (0 tokens)…"
-                            }),
-                        );
-                    }
+    let mut line = String::new();
+    let mut active_listening = false;
+    let mut listen_deadline: Option<Instant> = None;
+    let mut outcome: anyhow::Result<()> = Ok(());
+
+    while running.load(Ordering::SeqCst) {
+        if active_listening {
+            if let Some(dl) = listen_deadline {
+                if Instant::now() >= dl {
+                    active_listening = false;
+                    listen_deadline = None;
+                    pet.set_listening(false);
+                    emit_state(&app, false, true, IDLE_STATUS);
                 }
             }
+        }
 
-            let op = match recognizer.RecognizeAsync() {
-                Ok(o) => o,
-                Err(err) => {
-                    return Err(anyhow::anyhow!("RecognizeAsync error: {err}"));
-                }
-            };
-
-            let rec = match op.join() {
-                Ok(r) => r,
-                Err(_) => {
-                    std::thread::sleep(Duration::from_millis(150));
-                    continue;
-                }
-            };
-
-            if !running.load(Ordering::SeqCst) {
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                outcome = Err(anyhow::anyhow!("El proceso de voz se cerró"));
                 break;
             }
-
-            let status = rec.Status().unwrap_or(SpeechRecognitionResultStatus::Unknown);
-            if status != SpeechRecognitionResultStatus::Success {
-                continue;
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+            Err(e) => {
+                outcome = Err(e.into());
+                break;
             }
+        }
 
-            let text = rec.Text().map(|h| h.to_string()).unwrap_or_default();
-            let text = text.trim();
-            if text.is_empty() {
+        let msg = std::mem::take(&mut line);
+        let msg = msg.trim_end_matches(['\r', '\n']);
+        let (kind, text) = msg.split_once('\t').unwrap_or((msg, ""));
+        let text = text.trim();
+
+        match kind {
+            "READY" => {
+                let _ = app.emit(
+                    "voice-log",
+                    serde_json::json!({
+                        "message": "Reconocimiento de voz local listo (es-MX, 0 tokens)",
+                        "isError": false
+                    }),
+                );
+                emit_state(&app, false, true, IDLE_STATUS);
+            }
+            "ERR" => {
+                outcome = Err(anyhow::anyhow!("{text}"));
+                break;
+            }
+            "TEXT" if !text.is_empty() => {
+                let _ = app.emit("voice-heard", serde_json::json!({ "text": text }));
+
+                let cfg = cfg_getter();
+                let pet_name = cfg
+                    .pets
+                    .iter()
+                    .find(|p| p.id == cfg.pet_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Gatito".to_string());
+                let wake = normalize(&pet_name);
+                let heard = normalize(text);
+
                 if active_listening {
                     active_listening = false;
                     listen_deadline = None;
                     pet.set_listening(false);
-                    let _ = app.emit(
-                        "voice-state",
-                        serde_json::json!({
-                            "listening": false,
-                            "active": true,
-                            "status": "Escuchando nombre (0 tokens)…"
-                        }),
-                    );
-                }
-                continue;
-            }
-
-            let _ = app.emit("voice-heard", serde_json::json!({ "text": text }));
-
-            let cfg = cfg_getter();
-            let active_pet_name = cfg
-                .pets
-                .iter()
-                .find(|p| p.id == cfg.pet_id)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| "Gatito".to_string());
-            let wake = active_pet_name.trim().to_lowercase();
-            let lower = text.to_lowercase();
-
-            if active_listening {
-                active_listening = false;
-                listen_deadline = None;
-                pet.set_listening(false);
-                let _ = app.emit(
-                    "voice-state",
-                    serde_json::json!({
-                        "listening": false,
-                        "active": true,
-                        "status": "Enviado"
-                    }),
-                );
-                let _ = app.emit("voice-transcript", serde_json::json!({ "text": text }));
-            } else if !wake.is_empty() && lower.contains(&wake) {
-                let after = extract_after_wake(text, &active_pet_name);
-                if !after.is_empty() {
-                    pet.set_listening(false);
-                    let _ = app.emit(
-                        "voice-state",
-                        serde_json::json!({
-                            "listening": false,
-                            "active": true,
-                            "status": "Enviado"
-                        }),
-                    );
-                    let _ = app.emit("voice-transcript", serde_json::json!({ "text": after }));
-                } else {
-                    active_listening = true;
-                    listen_deadline = Some(Instant::now() + LISTEN_SILENCE_TIMEOUT);
-                    pet.set_listening(true);
-                    let _ = app.emit(
-                        "voice-state",
-                        serde_json::json!({
-                            "listening": true,
-                            "active": true,
-                            "status": "Te escucho…"
-                        }),
-                    );
+                    emit_state(&app, false, true, "Enviado");
+                    let _ = app.emit("voice-transcript", serde_json::json!({ "text": text }));
+                } else if !wake.is_empty() && heard.contains(&wake) {
+                    let after = extract_after_wake(text, &pet_name);
+                    if !after.is_empty() {
+                        pet.set_listening(false);
+                        emit_state(&app, false, true, "Enviado");
+                        let _ = app.emit("voice-transcript", serde_json::json!({ "text": after }));
+                    } else {
+                        active_listening = true;
+                        listen_deadline = Some(Instant::now() + LISTEN_SILENCE_TIMEOUT);
+                        pet.set_listening(true);
+                        emit_state(&app, true, true, "Te escucho…");
+                    }
                 }
             }
+            _ => {}
         }
-
-        let _ = recognizer.Close();
-        pet.set_listening(false);
-        let _ = app.emit(
-            "voice-state",
-            serde_json::json!({
-                "listening": false,
-                "active": false,
-                "status": "Inactivo"
-            }),
-        );
-        Ok(())
-    })();
-
-    unsafe {
-        CoUninitialize();
     }
-    result
+
+    // Cerrar la conexión hace que el helper termine solo
+    let _ = stream.shutdown(Shutdown::Both);
+    pet.set_listening(false);
+    emit_state(&app, false, false, "Inactivo");
+    outcome
+}
+
+/// Minúsculas y sin tildes para comparar el nombre de la mascota de forma tolerante.
+fn normalize(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ë' => 'e',
+            'í' | 'ì' | 'ï' => 'i',
+            'ó' | 'ò' | 'ö' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            other => other,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn extract_after_wake(text: &str, wake: &str) -> String {
