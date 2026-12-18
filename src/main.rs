@@ -390,6 +390,7 @@ fn voice_list_devices() -> Vec<String> {
 fn voice_set_enabled(enabled: bool, app: tauri::AppHandle, state: State<'_, AppState>) {
     if enabled {
         if state.voice.is_running() {
+            state.voice.emit_current_state(&app);
             return;
         }
         let app_for_cfg = app.clone();

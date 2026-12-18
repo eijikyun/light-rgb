@@ -16,13 +16,20 @@ struct VoiceTask {
 
 pub struct VoiceController {
     task: Mutex<Option<VoiceTask>>,
+    last_state: Arc<Mutex<(bool, String)>>,
 }
 
 impl VoiceController {
     pub fn new() -> Self {
         Self {
             task: Mutex::new(None),
+            last_state: Arc::new(Mutex::new((false, "Inactivo".to_string()))),
         }
+    }
+
+    pub fn emit_current_state(&self, app: &AppHandle) {
+        let (listening, status) = self.last_state.lock().unwrap().clone();
+        emit_state(app, listening, self.is_running(), &status);
     }
 
     pub fn is_running(&self) -> bool {
@@ -56,10 +63,13 @@ impl VoiceController {
         });
 
         let flag_s = flag.clone();
+        let last_state = self.last_state.clone();
+        *last_state.lock().unwrap() = (false, "Iniciando…".to_string());
         let stt_handle = std::thread::spawn(move || {
             #[cfg(windows)]
-            if let Err(err) = run_helper_speech_loop(app.clone(), pet, cfg_getter, flag_s) {
+            if let Err(err) = run_helper_speech_loop(app.clone(), pet, cfg_getter, flag_s, last_state.clone()) {
                 eprintln!("[Voice helper error] {err:#}");
+                *last_state.lock().unwrap() = (false, "Error de voz (ver logs)".to_string());
                 let _ = app.emit(
                     "voice-log",
                     serde_json::json!({
@@ -343,6 +353,7 @@ fn run_helper_speech_loop(
     pet: Arc<PetController>,
     cfg_getter: Arc<dyn Fn() -> PetConfig + Send + Sync>,
     running: Arc<AtomicBool>,
+    last_state: Arc<Mutex<(bool, String)>>,
 ) -> anyhow::Result<()> {
     use std::io::{BufRead, BufReader, ErrorKind};
     use std::net::{Shutdown, TcpListener};
@@ -407,6 +418,7 @@ fn run_helper_speech_loop(
                     active_listening = false;
                     listen_deadline = None;
                     pet.set_listening(false);
+                    *last_state.lock().unwrap() = (false, IDLE_STATUS.to_string());
                     emit_state(&app, false, true, IDLE_STATUS);
                 }
             }
@@ -439,6 +451,7 @@ fn run_helper_speech_loop(
                         "isError": false
                     }),
                 );
+                *last_state.lock().unwrap() = (false, IDLE_STATUS.to_string());
                 emit_state(&app, false, true, IDLE_STATUS);
             }
             "ERR" => {
@@ -474,6 +487,7 @@ fn run_helper_speech_loop(
                         active_listening = true;
                         listen_deadline = Some(Instant::now() + LISTEN_SILENCE_TIMEOUT);
                         pet.set_listening(true);
+                        *last_state.lock().unwrap() = (true, "Te escucho…".to_string());
                         emit_state(&app, true, true, "Te escucho…");
                     }
                 }
