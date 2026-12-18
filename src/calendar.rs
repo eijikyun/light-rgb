@@ -47,6 +47,75 @@ pub fn now_rfc3339_utc() -> String {
     unix_to_rfc3339_utc(now_unix())
 }
 
+/// Offset de la zona horaria local respecto a UTC en segundos (ej. Colombia/Perú/EST = -18000).
+pub fn local_offset_secs() -> i64 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            millis: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(st: *mut SystemTimeWin);
+        }
+        let mut lt = SystemTimeWin {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            millis: 0,
+        };
+        unsafe { GetLocalTime(&mut lt) };
+        let local_iso = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            lt.year, lt.month, lt.day, lt.hour, lt.minute, lt.second
+        );
+        if let Some(local_as_utc) = parse_rfc3339_to_unix(&local_iso) {
+            let diff = local_as_utc - now_unix();
+            // Redondear al múltiplo de 15 minutos más cercano
+            return ((diff + if diff >= 0 { 450 } else { -450 }) / 900) * 900;
+        }
+    }
+    0
+}
+
+pub fn format_offset(off_secs: i64) -> String {
+    let sign = if off_secs >= 0 { '+' } else { '-' };
+    let abs = off_secs.abs();
+    format!("{sign}{:02}:{:02}", abs / 3600, (abs % 3600) / 60)
+}
+
+/// Fecha/hora local en ISO-8601 con offset (ej. `2026-12-18T17:00:30-05:00`).
+pub fn now_rfc3339_local() -> String {
+    let off = local_offset_secs();
+    let local_secs = now_unix() + off;
+    let base = unix_to_rfc3339_utc(local_secs);
+    let trimmed = base.trim_end_matches('Z');
+    format!("{trimmed}{}", format_offset(off))
+}
+
+/// Convierte un timestamp RFC3339 (UTC o con offset) a texto legible en hora local (ej. `2026-12-18 17:05`).
+pub fn format_event_time_local(iso: &str) -> String {
+    if let Some(unix) = parse_rfc3339_to_unix(iso) {
+        let off = local_offset_secs();
+        let local_iso = unix_to_rfc3339_utc(unix + off);
+        if local_iso.len() >= 16 {
+            return format!("{} {}", &local_iso[0..10], &local_iso[11..16]);
+        }
+    }
+    iso.to_string()
+}
+
 /// Parsea un ISO-8601 básico (`YYYY-MM-DDTHH:MM:SSZ` o con offset `±HH:MM`) a segundos Unix.
 pub fn parse_rfc3339_to_unix(s: &str) -> Option<i64> {
     let bytes = s.trim();
@@ -414,14 +483,17 @@ pub fn create_event(
 
     let dur_secs = (duration_minutes.max(5) as i64) * 60;
     let start_trimmed = start_iso.trim();
-    let start_rfc = if start_trimmed.ends_with('Z') || start_trimmed.contains('+') {
+    let local_off = format_offset(local_offset_secs());
+    let has_tz = start_trimmed.ends_with('Z')
+        || start_trimmed.get(19..).is_some_and(|r| r.starts_with('+') || r.starts_with('-'));
+    let start_rfc = if has_tz {
         start_trimmed.to_string()
     } else if start_trimmed.len() == 16 {
-        format!("{start_trimmed}:00Z")
+        format!("{start_trimmed}:00{local_off}")
     } else if start_trimmed.len() == 19 {
-        format!("{start_trimmed}Z")
+        format!("{start_trimmed}{local_off}")
     } else {
-        now_rfc3339_utc()
+        now_rfc3339_local()
     };
 
     let start_unix = parse_rfc3339_to_unix(&start_rfc).unwrap_or_else(now_unix);

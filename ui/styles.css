@@ -821,6 +821,16 @@ body.is-hidden::before {
   cursor: grabbing;
 }
 
+/* Scrollbars oscuros coherentes con la interfaz */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) rgba(10, 14, 24, 0.6);
+}
+*::-webkit-scrollbar { width: 7px; height: 7px; }
+*::-webkit-scrollbar-track { background: rgba(10, 14, 24, 0.6); border-radius: 999px; }
+*::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; }
+*::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.55); }
+
 .lcd-listening-dot {
   position: absolute;
   top: 10px;

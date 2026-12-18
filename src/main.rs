@@ -565,12 +565,22 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
 
     let res = tauri::async_runtime::spawn_blocking(move || {
         let cal_context = if cal_cfg.enabled {
-            calendar::list_upcoming_events(&mut cal_cfg, 5)
+            calendar::list_upcoming_events(&mut cal_cfg, 8)
                 .map(|evts| {
-                    evts.iter()
-                        .map(|e| format!("- {} ({})", e.summary, e.start))
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                    if evts.is_empty() {
+                        "SIN_EVENTOS".to_string()
+                    } else {
+                        evts.iter()
+                            .map(|e| {
+                                format!(
+                                    "- {} ({})",
+                                    e.summary,
+                                    calendar::format_event_time_local(&e.start)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
                 })
                 .unwrap_or_default()
         } else {
@@ -601,7 +611,8 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
                             &action.description,
                         ) {
                             Ok(ev) => {
-                                reply.reply = format!("{} (Agendado: {})", reply.reply, ev.summary);
+                                let local_t = calendar::format_event_time_local(&ev.start);
+                                reply.reply = format!("{} (Agendado: {} · {})", reply.reply, ev.summary, local_t);
                             }
                             Err(e) => {
                                 reply.reply = format!("No pude agendarlo: {e}");
@@ -609,7 +620,7 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
                         }
                     }
                     "list" => {
-                        if !cal_context.is_empty() {
+                        if !cal_context.is_empty() && cal_context != "SIN_EVENTOS" {
                             reply.reply = format!("{}\n{}", reply.reply, cal_context);
                         }
                     }

@@ -254,7 +254,26 @@ impl PetController {
         if let Ok(mut g) = self.inner.lock() {
             g.listening = listening;
             if listening {
+                // Despertar inmediatamente a la mascota al pulsar escuchar
+                let wake_sp = g
+                    .custom_sprites
+                    .get("curious")
+                    .or_else(|| g.custom_sprites.get("happy"))
+                    .or_else(|| g.custom_sprites.get("surprised"))
+                    .cloned();
+                g.reaction = Some((
+                    PetEmotion::Curious,
+                    wake_sp,
+                    Instant::now(),
+                    Duration::from_secs(30),
+                ));
                 g.next_mood_at = Instant::now() + next_random_mood_interval();
+            } else if g
+                .reaction
+                .as_ref()
+                .is_some_and(|(emo, _, _, dur)| *emo == PetEmotion::Curious && dur.as_secs() == 30)
+            {
+                g.reaction = None;
             }
         }
     }
@@ -636,22 +655,24 @@ pub fn ask_pet_ai(
         pet_name.trim()
     };
 
-    let now_utc = crate::calendar::now_rfc3339_utc();
-    let cal_block = if calendar_context.trim().is_empty() {
-        "Sin conexión a Google Calendar por ahora.".to_string()
-    } else {
-        format!("Eventos próximos en Google Calendar:\n{calendar_context}")
+    let now_local = crate::calendar::now_rfc3339_local();
+    let local_off = crate::calendar::format_offset(crate::calendar::local_offset_secs());
+    let cal_block = match calendar_context.trim() {
+        "" => "Sin conexión a Google Calendar por ahora.".to_string(),
+        "SIN_EVENTOS" => "Google Calendar está CONECTADO, pero no hay eventos próximos agendados.".to_string(),
+        evts => format!("Google Calendar está CONECTADO. Eventos próximos (en hora LOCAL del usuario):\n{evts}"),
     };
 
     let system_prompt = format!(
         "Eres {name}, una mascota digital ({persona}) que vive en la pequeña pantalla LCD del PC del usuario. \
-Fecha/hora actual (UTC): {now_utc}. {cal_block} \
+Fecha/hora LOCAL actual del usuario: {now_local} (zona horaria {local_off}). {cal_block} \
 Responde siempre en español, con tono acorde a tu personalidad y MUY breve (máximo 1 frase corta, ideal para burbuja de texto en pantalla pequeña). \
+IMPORTANTE: Si el usuario pregunta por alarmas, recordatorios, citas o qué tiene agendado, consulta SIEMPRE la lista de eventos anterior y di el título y hora EXACTA en hora local (no inventes ni digas que no tienes alarmas si hay un evento). \
 DEBES responder EXCLUSIVAMENTE con un objeto JSON válido sin texto extra: \
 {{\"reply\": \"tu respuesta corta\", \"emotion\": \"una_de_estas\", \"calendar_action\": null}} \
 donde \"emotion\" SOLO puede ser: happy, curious, surprised, love, sad, angry, sleep, minecraft, gaming. \
-Si el usuario pide AGENDAR/CREAR un evento o recordatorio en el calendario, pon: \
-\"calendar_action\": {{\"type\": \"create\", \"title\": \"título\", \"start\": \"YYYY-MM-DDTHH:MM:SSZ\", \"duration_minutes\": 60, \"description\": \"\"}}. \
+Si el usuario pide AGENDAR/CREAR un evento, alarma o recordatorio en el calendario, pon: \
+\"calendar_action\": {{\"type\": \"create\", \"title\": \"título\", \"start\": \"YYYY-MM-DDTHH:MM:SS{local_off}\", \"duration_minutes\": 30, \"description\": \"\"}} usando SIEMPRE el offset local {local_off}. \
 Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
 \"calendar_action\": {{\"type\": \"list\"}}."
     );
@@ -1791,6 +1812,7 @@ pub fn run_pet_loop(
         let wants_change = desired_emotion != active_emotion || desired_sprite_path != active_sprite_path;
         if wants_change {
             let mut allow_switch = true;
+            if !controller.is_listening() {
             if let Some(ref cur_path) = active_sprite_path {
                 let entry = sprite_cache
                     .entry(cur_path.clone())
@@ -1805,6 +1827,7 @@ pub fn run_pet_loop(
                         }
                     }
                 }
+            }
             }
             if allow_switch {
                 active_emotion = desired_emotion;
