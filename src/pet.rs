@@ -342,7 +342,7 @@ mod win_detect {
             let needle_base = needle.strip_suffix(".exe").unwrap_or(&needle);
             for entry in &entries {
                 let exe_match = !entry.exe_lower.is_empty()
-                    && (entry.exe_lower == needle || entry.exe_lower.contains(needle));
+                    && (entry.exe_lower == needle || entry.exe_lower.contains(&needle));
                 let title_match = entry.title_lower.contains(&needle)
                     || (!needle_base.is_empty() && entry.title_lower.contains(needle_base));
                 if exe_match || title_match {
