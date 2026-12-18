@@ -90,7 +90,7 @@ fn run(stream: &mut TcpStream, lang_tag: &str) -> windows::core::Result<()> {
 
     let compile_res = recognizer.CompileConstraintsAsync()?.join()?;
     let compile_status = compile_res.Status()?;
-    if compile_status != windows::Media::SpeechRecognition::SpeechRecognitionCompilationResultStatus::Success {
+    if compile_status != SpeechRecognitionResultStatus::Success {
         send(stream, "STATUS", &format!("COMPILE: {compile_status:?}"));
     }
 
