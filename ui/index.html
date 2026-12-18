@@ -402,12 +402,12 @@
               <div class="pet-chat-box" id="pet-chat-box">
                 <div class="pet-msg pet-msg-bot">Miau… pregúntame algo o abre un juego para verme reaccionar.</div>
               </div>
-              <div class="file-row">
-                <input id="pet-chat-input" class="text-input" type="text" placeholder="Pregúntale al gatito…" />
-                <button class="icon-btn" id="btn-ptt-toggle" type="button" title="Hablar / Detener">
+              <div class="file-row" style="flex-wrap:nowrap;gap:6px;">
+                <input id="pet-chat-input" class="text-input" type="text" placeholder="Pregúntale al gatito…" style="flex:1;min-width:0;" />
+                <button class="icon-btn" id="btn-ptt-toggle" type="button" title="Hablar / Detener" style="flex-shrink:0;">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
                 </button>
-                <button class="btn-secondary" id="btn-pet-send" type="button">Enviar</button>
+                <button class="btn-secondary" id="btn-pet-send" type="button" style="flex-shrink:0;width:auto;padding:0 12px;">Enviar</button>
               </div>
 
               <div class="slider-header spaced-top">

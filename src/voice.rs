@@ -499,6 +499,19 @@ fn run_record_once(
         return;
     }
 
+    // Descartar si el clip fue prácticamente silencio (ahorra tokens y evita alucinaciones 00:01...)
+    let sum_sq: f64 = raw.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    let clip_rms = (sum_sq / raw.len() as f64).sqrt();
+    if clip_rms < 0.004 {
+        let _ = app.emit(
+            "voice-log",
+            serde_json::json!({ "message": "Audio en silencio descartado (0 tokens).", "isError": false }),
+        );
+        *last_state.lock().unwrap() = (false, idle_status.clone());
+        emit_state(&app, false, true, &idle_status);
+        return;
+    }
+
     // Remuestrear a 16 kHz mono PCM16
     let step = (src_rate as f64) / (TARGET_SAMPLE_RATE as f64);
     let mut pcm16 = Vec::with_capacity((raw.len() as f64 / step) as usize + 4);
@@ -518,12 +531,17 @@ fn run_record_once(
     match transcribe_via_api(&cfg, &wav) {
         Ok(text) => {
             let trimmed = text.trim();
-            if !trimmed.is_empty() {
+            if is_valid_transcript(trimmed) {
                 let _ = app.emit(
                     "voice-log",
                     serde_json::json!({ "message": format!("Voz oída: \"{trimmed}\""), "isError": false }),
                 );
                 let _ = app.emit("voice-transcript", serde_json::json!({ "text": trimmed }));
+            } else if !trimmed.is_empty() {
+                let _ = app.emit(
+                    "voice-log",
+                    serde_json::json!({ "message": "Sin habla clara detectada.", "isError": false }),
+                );
             }
             *last_state.lock().unwrap() = (false, idle_status.clone());
             emit_state(&app, false, true, &idle_status);
@@ -540,6 +558,27 @@ fn run_record_once(
             emit_state(&app, false, true, "Error al transcribir (ver logs)");
         }
     }
+}
+
+fn is_valid_transcript(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let up = t.to_uppercase();
+    if matches!(up.as_str(), "VACIO" | "VACÍO" | "SILENCIO" | "NADA" | "EMPTY") {
+        return false;
+    }
+    // Filtrar alucinaciones de marcas de tiempo de Gemini (ej. "00:01 00:02 00:03...")
+    let tokens: Vec<&str> = t.split_whitespace().collect();
+    if !tokens.is_empty()
+        && tokens
+            .iter()
+            .all(|tok| tok.contains(':') && tok.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.' || c == ','))
+    {
+        return false;
+    }
+    true
 }
 
 fn encode_wav_16k_mono(samples: &[i16]) -> Vec<u8> {
@@ -644,7 +683,7 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
         "messages": [{
             "role": "user",
             "content": [
-                { "type": "text", "text": "Transcribe literalmente este audio en español. Devuelve solo el texto transcrito, sin comillas ni explicaciones." },
+                { "type": "text", "text": "Transcribe literalmente el habla humana en español de este audio. Devuelve solo las palabras habladas, sin comillas ni marcas de tiempo. Si solo hay silencio o ruido sin palabras claras, responde exactamente: VACIO" },
                 { "type": "input_audio", "input_audio": { "data": b64, "format": "wav" } }
             ]
         }],
