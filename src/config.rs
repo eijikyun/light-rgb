@@ -1,0 +1,216 @@
+use crate::media::CropRect;
+use crate::protocol::ImageTransform;
+use crate::rgb::RgbApplyParams;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SavedLcd {
+    Image {
+        path: String,
+        width: u16,
+        height: u16,
+        transform: ImageTransform,
+    },
+    Gif {
+        path: String,
+        width: u16,
+        height: u16,
+        transform: ImageTransform,
+        speed: f32,
+    },
+    Video {
+        path: String,
+        width: u16,
+        height: u16,
+        rotate: u16,
+        fps: u32,
+        loop_video: bool,
+    },
+    Monitor {
+        monitor_index: usize,
+        width: u16,
+        height: u16,
+        rotate: u16,
+        fps: u32,
+        crop: Option<CropRect>,
+    },
+    Pet {
+        width: u16,
+        height: u16,
+        rotate: u16,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PetAppRule {
+    pub id: String,
+    pub match_text: String,
+    #[serde(default = "default_rule_emotion")]
+    pub emotion: String,
+    #[serde(default)]
+    pub sprite_path: Option<String>,
+}
+
+fn default_rule_emotion() -> String {
+    "happy".into()
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PetLayout {
+    #[serde(default)]
+    pub offset_x: f32,
+    #[serde(default)]
+    pub offset_y: f32,
+    #[serde(default = "default_pet_scale")]
+    pub scale: f32,
+}
+
+fn default_pet_scale() -> f32 {
+    1.0
+}
+
+impl Default for PetLayout {
+    fn default() -> Self {
+        Self {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PetConfig {
+    #[serde(default = "default_pet_provider")]
+    pub provider: String,
+    #[serde(default = "default_pet_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_pet_model")]
+    pub model: String,
+    #[serde(default = "default_true")]
+    pub detect_games: bool,
+    #[serde(default = "default_pet_id")]
+    pub pet_id: String,
+    /// Sprites personalizados (GIF/PNG) por emoción: "sleep", "happy", "minecraft", etc.
+    #[serde(default)]
+    pub custom_sprites: HashMap<String, String>,
+    /// Reglas personalizadas por programa activo
+    #[serde(default)]
+    pub app_rules: Vec<PetAppRule>,
+    /// Posición y escala del contenedor de la mascota en la pantalla
+    #[serde(default)]
+    pub layout: PetLayout,
+}
+
+fn default_pet_provider() -> String {
+    "openrouter".into()
+}
+
+fn default_pet_base_url() -> String {
+    "https://openrouter.ai/api/v1/chat/completions".into()
+}
+
+fn default_pet_model() -> String {
+    "google/gemini-2.0-flash-001".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_pet_id() -> String {
+    "cat".into()
+}
+
+impl Default for PetConfig {
+    fn default() -> Self {
+        Self {
+            provider: default_pet_provider(),
+            base_url: default_pet_base_url(),
+            api_key: String::new(),
+            model: default_pet_model(),
+            detect_games: true,
+            pet_id: default_pet_id(),
+            custom_sprites: HashMap::new(),
+            app_rules: Vec::new(),
+            layout: PetLayout::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiPrefs {
+    #[serde(default)]
+    pub rotate: u16,
+    #[serde(default = "default_fit")]
+    pub fit: String,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+}
+
+fn default_fit() -> String {
+    "cover".into()
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            rotate: 0,
+            fit: default_fit(),
+            sidebar_collapsed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SavedProfile {
+    pub lcd: Option<SavedLcd>,
+    /// Estado RGB guardado por ID de dispositivo (ej. "fury:smbus", "msi:0db0:0076", "asus:...")
+    #[serde(default)]
+    pub rgb: HashMap<String, RgbApplyParams>,
+    #[serde(default)]
+    pub ui: UiPrefs,
+    #[serde(default)]
+    pub pet: PetConfig,
+}
+
+fn profile_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(base).join("LightRGB").join("profile.json"))
+}
+
+fn legacy_profile_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(base).join("LightVoltio").join("profile.json"))
+}
+
+pub fn load_profile() -> SavedProfile {
+    let path = profile_path()
+        .filter(|p| p.exists())
+        .or_else(legacy_profile_path);
+    let Some(path) = path else {
+        return SavedProfile::default();
+    };
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_profile(profile: &SavedProfile) {
+    let Some(path) = profile_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(profile) {
+        let _ = fs::write(path, json);
+    }
+}

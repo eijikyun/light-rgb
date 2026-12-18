@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Light Voltio — Manual de Marca</title>
+  <style>
+    @font-face {
+      font-family: 'Audiowide';
+      src: url('fonts/Audiowide-Regular.ttf') format('truetype');
+      font-display: block;
+    }
+
+    :root {
+      --obsidiana: #0C0E10;
+      --voltio: #B7F34D;
+      --aluminio: #ECEFF1;
+      --panel: #14181D;
+      --borde-oscuro: #252B33;
+      --borde-claro: #CFD6DC;
+      --muted-dark: #8B95A1;
+      --muted-light: #4A545E;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: #1C2026;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+      font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+      color: var(--aluminio);
+    }
+
+    /* Hoja A4 horizontal exacta (mismo sistema editorial que Café Santana) */
+    .page {
+      position: relative;
+      width: 297mm;
+      height: 210mm;
+      margin: 10mm auto;
+      overflow: hidden;
+      box-shadow: 0 8mm 22mm rgba(0, 0, 0, 0.42);
+      page-break-after: always;
+    }
+
+    .dark { background: var(--obsidiana); color: var(--aluminio); }
+    .light { background: var(--aluminio); color: var(--obsidiana); }
+
+    .num {
+      position: absolute;
+      top: 14mm;
+      right: 18mm;
+      font-family: 'Audiowide', sans-serif;
+      font-size: 16mm;
+      line-height: 1;
+      letter-spacing: -0.02em;
+    }
+    .dark .num { color: var(--voltio); }
+    .light .num { color: var(--obsidiana); }
+
+    .display {
+      font-family: 'Audiowide', sans-serif;
+      font-weight: 400;
+      line-height: 1.02;
+    }
+
+    .h1 { font-size: 20mm; }
+    .h2 { font-size: 12mm; }
+    .h3 { font-size: 6mm; }
+
+    .body {
+      font-size: 4mm;
+      line-height: 1.55;
+    }
+
+    .small {
+      font-size: 3.3mm;
+      line-height: 1.5;
+    }
+
+    .dark .muted { color: var(--muted-dark); }
+    .light .muted { color: var(--muted-light); }
+
+    .pad {
+      padding: 18mm 20mm;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    /* 01 PORTADA */
+    .cover {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      height: 100%;
+    }
+    .cover-left {
+      padding: 22mm 20mm 18mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .cover-right {
+      background: var(--voltio);
+      display: grid;
+      place-items: center;
+      position: relative;
+    }
+    .cover-title {
+      font-family: 'Audiowide', sans-serif;
+      font-size: 22mm;
+      line-height: 0.96;
+      letter-spacing: -0.02em;
+    }
+    .cover-title span { color: var(--voltio); display: block; }
+    .cover-meta {
+      display: flex;
+      justify-content: space-between;
+      border-top: 1px solid var(--borde-oscuro);
+      padding-top: 5mm;
+      font-size: 3.3mm;
+      color: var(--muted-dark);
+    }
+
+    /* 02 CONSTRUCCIÓN DEL ISOTIPO */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14mm;
+      align-items: center;
+      flex: 1;
+      margin-top: 6mm;
+    }
+    .blueprint {
+      background: var(--obsidiana);
+      border-radius: 4mm;
+      padding: 12mm;
+      display: grid;
+      place-items: center;
+      position: relative;
+    }
+    .spec-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6mm;
+    }
+    .spec-item {
+      border-top: 1px solid var(--borde-claro);
+      padding-top: 4mm;
+    }
+    .spec-item h3 {
+      font-family: 'Audiowide', sans-serif;
+      font-size: 4.5mm;
+      margin-bottom: 1.5mm;
+    }
+
+    /* 03 PALETA DE 3 COLORES DOMINANTES */
+    .palette-bars {
+      display: grid;
+      grid-template-columns: 1.8fr 1fr 1fr;
+      gap: 6mm;
+      flex: 1;
+      margin-top: 10mm;
+      margin-bottom: 6mm;
+    }
+    .swatch-col {
+      border-radius: 3mm;
+      padding: 8mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .swatch-obsidiana {
+      background: var(--panel);
+      border: 1px solid var(--borde-oscuro);
+      color: var(--aluminio);
+    }
+    .swatch-voltio {
+      background: var(--voltio);
+      color: var(--obsidiana);
+    }
+    .swatch-aluminio {
+      background: var(--aluminio);
+      color: var(--obsidiana);
+    }
+    .swatch-pct {
+      font-family: 'Audiowide', sans-serif;
+      font-size: 13mm;
+      line-height: 1;
+    }
+    .swatch-name {
+      font-family: 'Audiowide', sans-serif;
+      font-size: 6mm;
+      margin-bottom: 2mm;
+    }
+    .swatch-codes {
+      font-size: 3.3mm;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.85;
+      line-height: 1.55;
+    }
+
+    /* 04 TIPOGRAFÍA */
+    .type-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 14mm;
+      flex: 1;
+      margin-top: 8mm;
+      align-items: start;
+    }
+    .specimen-big {
+      font-family: 'Audiowide', sans-serif;
+      font-size: 28mm;
+      line-height: 0.95;
+      margin-bottom: 5mm;
+    }
+    .glyph-row {
+      font-family: 'Audiowide', sans-serif;
+      font-size: 5.5mm;
+      line-height: 1.6;
+      letter-spacing: 0.04em;
+      border-top: 1px solid var(--borde-claro);
+      padding-top: 4mm;
+    }
+    .type-scale {
+      display: flex;
+      flex-direction: column;
+      gap: 5mm;
+    }
+    .scale-row {
+      border-top: 1px solid var(--borde-claro);
+      padding-top: 3mm;
+    }
+
+    /* 05 VERSIONES Y USOS INCORRECTOS */
+    .versions-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6mm;
+      margin-top: 8mm;
+    }
+    .ver-box {
+      border-radius: 3mm;
+      height: 54mm;
+      display: grid;
+      place-items: center;
+      padding: 6mm;
+    }
+    .rules-cols {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12mm;
+      margin-top: 8mm;
+      border-top: 1px solid var(--borde-oscuro);
+      padding-top: 6mm;
+    }
+    .rules-cols h3 {
+      font-family: 'Audiowide', sans-serif;
+      font-size: 4.5mm;
+      margin-bottom: 3mm;
+    }
+    .rules-cols ul {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 2.2mm;
+      font-size: 3.5mm;
+      color: var(--muted-dark);
+    }
+
+    /* 06 APLICACIONES */
+    .apps-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 10mm;
+      flex: 1;
+      margin-top: 8mm;
+      align-items: stretch;
+    }
+    .mock-window {
+      background: var(--obsidiana);
+      border-radius: 3.5mm;
+      padding: 7mm;
+      color: var(--aluminio);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .mock-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--borde-oscuro);
+      padding-bottom: 4mm;
+    }
+    .mock-lcd {
+      width: 44mm;
+      height: 58mm;
+      border: 2px solid #2B313A;
+      border-radius: 4mm;
+      background: #060708;
+      margin: auto;
+      display: grid;
+      place-items: center;
+    }
+    .mock-tray {
+      background: var(--obsidiana);
+      border-radius: 3.5mm;
+      padding: 8mm;
+      color: var(--aluminio);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .sizes-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 6mm;
+      margin-top: 4mm;
+    }
+
+    @media print {
+      body { background: none; }
+      .page { margin: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- PÁGINA 01 — PORTADA -->
+  <section class="page dark">
+    <div class="cover">
+      <div class="cover-left">
+        <div>
+          <svg width="46" height="46" viewBox="0 0 128 128" fill="none">
+            <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+            <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="cover-title">LIGHT<span>VOLTIO</span></h1>
+          <p class="body muted" style="margin-top: 6mm; max-width: 118mm;">
+            Manual de identidad visual. Control nativo de pantallas USB e iluminación de hardware diseñado para velocidad, silencio visual y cero bloatware.
+          </p>
+        </div>
+        <div class="cover-meta">
+          <span>Manual de marca v1.0</span>
+          <span>Obsidiana · Voltio · Aluminio</span>
+        </div>
+      </div>
+      <div class="cover-right">
+        <svg width="168" height="168" viewBox="0 0 128 128" fill="none">
+          <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#0C0E10"/>
+          <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#0C0E10"/>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- PÁGINA 02 — CONSTRUCCIÓN DEL ISOTIPO -->
+  <section class="page light">
+    <div class="num">02</div>
+    <div class="pad">
+      <div>
+        <h2 class="display h2">Construcción del isotipo</h2>
+        <p class="body muted" style="margin-top: 2mm;">Dos módulos desplazados en eje vertical que tallan un rayo en espacio negativo.</p>
+      </div>
+
+      <div class="grid-2">
+        <div class="blueprint">
+          <svg width="210" height="210" viewBox="0 0 128 128" fill="none">
+            <!-- Retícula constructiva -->
+            <rect x="10" y="10" width="108" height="108" stroke="#252B33" stroke-width="0.8" stroke-dasharray="3 3"/>
+            <line x1="64" y1="4" x2="64" y2="124" stroke="#252B33" stroke-width="0.8"/>
+            <line x1="4" y1="64" x2="124" y2="64" stroke="#252B33" stroke-width="0.8"/>
+            <line x1="10" y1="20" x2="118" y2="20" stroke="#B7F34D" stroke-opacity="0.35" stroke-width="0.6"/>
+            <line x1="10" y1="108" x2="118" y2="108" stroke="#B7F34D" stroke-opacity="0.35" stroke-width="0.6"/>
+            <!-- Isotipo -->
+            <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+            <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+          </svg>
+        </div>
+
+        <div class="spec-list">
+          <div class="spec-item">
+            <h3>Desfase estructural (+10u)</h3>
+            <p class="small muted">La mitad derecha desciende 10 unidades respecto a la izquierda sobre una cuadrícula de 128×128, generando tensión dinámica sin necesidad de sombras ni 3D.</p>
+          </div>
+          <div class="spec-item">
+            <h3>Espacio negativo funcional</h3>
+            <p class="small muted">El rayo no es un trazo agregado: nace del corte exacto entre ambos bloques. Eso garantiza lectura instantánea incluso a 16×16 píxeles en la bandeja de Windows.</p>
+          </div>
+          <div class="spec-item">
+            <h3>Área de seguridad y tamaño mínimo</h3>
+            <p class="small muted">Mantener un margen libre mínimo equivalente al 15 % del ancho del isotipo alrededor. Tamaño mínimo digital: 16 px. Impreso: 8 mm.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PÁGINA 03 — PALETA DE 3 COLORES DOMINANTES -->
+  <section class="page dark">
+    <div class="num">03</div>
+    <div class="pad">
+      <div>
+        <h2 class="display h2">Paleta de 3 colores dominantes</h2>
+        <p class="body muted" style="margin-top: 2mm;">Proporción disciplinada 70 / 15 / 15. Sin degradados decorativos ni cuartos acentos.</p>
+      </div>
+
+      <div class="palette-bars">
+        <div class="swatch-col swatch-obsidiana">
+          <div class="swatch-pct">70%</div>
+          <div>
+            <div class="swatch-name">Obsidiana</div>
+            <div class="swatch-codes">
+              HEX #0C0E10<br/>
+              RGB 12, 14, 16<br/>
+              Base de interfaz, chasis mate y silencio visual.
+            </div>
+          </div>
+        </div>
+
+        <div class="swatch-col swatch-voltio">
+          <div class="swatch-pct">15%</div>
+          <div>
+            <div class="swatch-name">Voltio</div>
+            <div class="swatch-codes">
+              HEX #B7F34D<br/>
+              RGB 183, 243, 77<br/>
+              Isotipo, acción primaria y señal en vivo.
+            </div>
+          </div>
+        </div>
+
+        <div class="swatch-col swatch-aluminio">
+          <div class="swatch-pct">15%</div>
+          <div>
+            <div class="swatch-name">Aluminio</div>
+            <div class="swatch-codes">
+              HEX #ECEFF1<br/>
+              RGB 236, 239, 241<br/>
+              Tipografía principal y superficies claras.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p class="small muted">Los tonos estructurales (#121518, #181C21, #252B33, #8B95A1) se derivan únicamente de Obsidiana y Aluminio para separar paneles y bordes de 1 px.</p>
+    </div>
+  </section>
+
+  <!-- PÁGINA 04 — TIPOGRAFÍA -->
+  <section class="page light">
+    <div class="num">04</div>
+    <div class="pad">
+      <div>
+        <h2 class="display h2">Sistema tipográfico</h2>
+        <p class="body muted" style="margin-top: 2mm;">Carácter tecnológico de <strong>Audiowide</strong> para identidad y titulares; <strong>Segoe UI Variable</strong> para controles y lectura limpia.</p>
+      </div>
+
+      <div class="type-grid">
+        <div>
+          <div class="specimen-big">Aa Bb</div>
+          <p class="small muted" style="margin-bottom: 4mm;"><strong>Audiowide Regular</strong> — Titulares, nombre de marca, numerales de pantalla y encabezados de sección.</p>
+          <div class="glyph-row">
+            ABCDEFGHIJKLMNÑOPQRSTUVWXYZ<br/>
+            abcdefghijklmnñopqrstuvwxyz<br/>
+            0123456789 · 240×320 · #B7F34D
+          </div>
+        </div>
+
+        <div class="type-scale">
+          <div class="scale-row">
+            <div class="display" style="font-size: 7.5mm;">LIGHT VOLTIO</div>
+            <p class="small muted">Marca y portada · Audiowide 22–38 px</p>
+          </div>
+          <div class="scale-row">
+            <div class="display" style="font-size: 5.5mm;">Pantalla CPU</div>
+            <p class="small muted">Encabezado de vista · Audiowide 20–22 px</p>
+          </div>
+          <div class="scale-row">
+            <div style="font-size: 4.2mm; font-weight: 600;">Control directo por USB para panel 240×320</div>
+            <p class="small muted">Interfaz y controles · Segoe UI Variable 13–14 px</p>
+          </div>
+          <div class="scale-row">
+            <div style="font-size: 3.6mm; font-variant-numeric: tabular-nums;">15 FPS · 80% · 0x61 · 0x63</div>
+            <p class="small muted">Lecturas numéricas · tabular-nums alineados</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PÁGINA 05 — VERSIONES Y USOS INCORRECTOS -->
+  <section class="page dark">
+    <div class="num">05</div>
+    <div class="pad">
+      <div>
+        <h2 class="display h2">Versiones y normas de uso</h2>
+        <p class="body muted" style="margin-top: 2mm;">Aplicaciones aprobadas sobre los tres colores dominantes.</p>
+      </div>
+
+      <div class="versions-grid">
+        <div class="ver-box" style="background: #14181D; border: 1px solid #252B33;">
+          <svg width="190" height="44" viewBox="0 0 460 96" fill="none">
+            <g transform="translate(8 8) scale(0.625)">
+              <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+              <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+            </g>
+            <text x="108" y="61" fill="#ECEFF1" font-family="'Audiowide', sans-serif" font-size="38">LIGHT</text>
+            <text x="248" y="61" fill="#B7F34D" font-family="'Audiowide', sans-serif" font-size="38">VOLTIO</text>
+          </svg>
+        </div>
+
+        <div class="ver-box" style="background: var(--aluminio);">
+          <svg width="190" height="44" viewBox="0 0 460 96" fill="none">
+            <g transform="translate(8 8) scale(0.625)">
+              <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#0C0E10"/>
+              <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#0C0E10"/>
+            </g>
+            <text x="108" y="61" fill="#0C0E10" font-family="'Audiowide', sans-serif" font-size="38">LIGHT</text>
+            <text x="248" y="61" fill="#0C0E10" font-family="'Audiowide', sans-serif" font-size="38">VOLTIO</text>
+          </svg>
+        </div>
+
+        <div class="ver-box" style="background: var(--voltio);">
+          <svg width="78" height="78" viewBox="0 0 128 128" fill="none">
+            <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#0C0E10"/>
+            <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#0C0E10"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="rules-cols">
+        <div>
+          <h3 style="color: var(--voltio);">Usos permitidos</h3>
+          <ul>
+            <li>— Usar el isotipo en Voltio (#B7F34D) sobre Obsidiana (#0C0E10).</li>
+            <li>— Usar versión monocromática en Obsidiana sobre Aluminio o Voltio.</li>
+            <li>— Reservar el color Voltio para foco activo, señal en vivo y CTA principal.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Usos prohibidos</h3>
+          <ul>
+            <li>— No aplicar resplandores neón, sombras difusas ni degradados morados.</li>
+            <li>— No unir ni alinear las dos mitades del isotipo: el desfase es parte del signo.</li>
+            <li>— No sustituir Audiowide por tipografías genéricas en el logotipo.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PÁGINA 06 — APLICACIÓN EN ESCRITORIO Y BANDEJA -->
+  <section class="page light">
+    <div class="num">06</div>
+    <div class="pad">
+      <div>
+        <h2 class="display h2">Aplicación en producto</h2>
+        <p class="body muted" style="margin-top: 2mm;">Coherencia entre la app de escritorio nativa en Rust, la bandeja del sistema y el hardware físico.</p>
+      </div>
+
+      <div class="apps-grid">
+        <div class="mock-window">
+          <div class="mock-bar">
+            <div style="display:flex; align-items:center; gap:3mm;">
+              <svg width="20" height="20" viewBox="0 0 128 128" fill="none">
+                <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+                <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+              </svg>
+              <span class="display" style="font-size: 3.6mm;">LIGHT VOLTIO</span>
+            </div>
+            <span style="background:#B7F34D; color:#0C0E10; padding:1.5mm 4mm; border-radius:1.5mm; font-size:2.8mm; font-weight:700;">Aplicar</span>
+          </div>
+          <div class="mock-lcd">
+            <svg width="42" height="42" viewBox="0 0 128 128" fill="none">
+              <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+              <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+            </svg>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:2.8mm; color:#8B95A1;">
+            <span>Panel LCD 240×320</span>
+            <span style="color:#B7F34D;">En vivo · 15 FPS</span>
+          </div>
+        </div>
+
+        <div class="mock-tray">
+          <div>
+            <h3 class="display" style="font-size: 4.5mm; margin-bottom: 2mm;">Escala de ícono</h3>
+            <p class="small muted">Verificación de nitidez desde 64 px (escritorio) hasta 16 px (bandeja de Windows).</p>
+            <div class="sizes-row">
+              <svg width="64" height="64" viewBox="0 0 128 128" fill="none">
+                <rect width="128" height="128" rx="26" fill="#181C21"/>
+                <g transform="translate(14 14) scale(0.78125)">
+                  <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+                  <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+                </g>
+              </svg>
+              <svg width="36" height="36" viewBox="0 0 128 128" fill="none">
+                <rect width="128" height="128" rx="26" fill="#181C21"/>
+                <g transform="translate(14 14) scale(0.78125)">
+                  <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+                  <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+                </g>
+              </svg>
+              <svg width="16" height="16" viewBox="0 0 128 128" fill="none">
+                <rect width="128" height="128" rx="26" fill="#181C21"/>
+                <g transform="translate(14 14) scale(0.78125)">
+                  <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="#B7F34D"/>
+                  <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="#B7F34D"/>
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <div style="border-top: 1px solid #252B33; padding-top: 4mm; font-size: 3mm; color: #8B95A1;">
+            Light Voltio · Proyecto independiente en Rust<br/>
+            branding/light-voltio-mark.svg · tokens/light-voltio.css
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</body>
+</html>

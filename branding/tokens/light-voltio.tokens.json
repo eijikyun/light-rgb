@@ -1,0 +1,21 @@
+{
+  "brand": "Light Voltio",
+  "version": "1.0.0",
+  "colors": {
+    "dominant": {
+      "obsidiana": { "hex": "#0C0E10", "rgb": "12, 14, 16", "role": "Fondo principal y chasis mate (70%)" },
+      "voltio": { "hex": "#B7F34D", "rgb": "183, 243, 77", "role": "Acento eléctrico, isotipo y estado activo (15%)" },
+      "aluminio": { "hex": "#ECEFF1", "rgb": "236, 239, 241", "role": "Contraste editorial claro y tipografía principal (15%)" }
+    },
+    "structural": {
+      "panel": "#121518",
+      "surface": "#181C21",
+      "borderDark": "#252B33",
+      "mutedText": "#8B95A1"
+    }
+  },
+  "typography": {
+    "display": "Audiowide",
+    "ui": "Segoe UI Variable, Segoe UI, system-ui, sans-serif"
+  }
+}

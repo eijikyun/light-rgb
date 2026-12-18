@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <radialGradient id="rgbBg" cx="25%" cy="20%" r="90%">
+      <stop offset="0%" stop-color="#15192B"/>
+      <stop offset="55%" stop-color="#0B0E17"/>
+      <stop offset="100%" stop-color="#07090F"/>
+    </radialGradient>
+    <linearGradient id="rgbBorder" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#8B5CF6" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#FF2A85" stop-opacity="0.7"/>
+    </linearGradient>
+    <linearGradient id="rgbBoltA" x1="36" y1="36" x2="220" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF"/>
+      <stop offset="50%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#FF2A85"/>
+    </linearGradient>
+    <linearGradient id="rgbBoltB" x1="220" y1="48" x2="60" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00FFA3"/>
+      <stop offset="48%" stop-color="#00E5FF"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="54" fill="url(#rgbBg)" stroke="url(#rgbBorder)" stroke-width="4"/>
+  <g transform="translate(32, 32) scale(1.5)">
+    <path d="M32 10 H72 L35 72 H61 L51 108 H32 C19.85 108 10 98.15 10 86 V32 C10 19.85 19.85 10 32 10 Z" fill="url(#rgbBoltA)"/>
+    <path d="M71 20 H96 C108.15 20 118 29.85 118 42 V96 C118 108.15 108.15 118 96 118 H52 L91 55 H63 L71 20 Z" fill="url(#rgbBoltB)"/>
+  </g>
+</svg>

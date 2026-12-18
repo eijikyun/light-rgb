@@ -1,0 +1,1209 @@
+const { invoke } = window.__TAURI__.core;
+const dialog = window.__TAURI__.dialog;
+
+const state = {
+  view: "lcd", // "lcd" | "rgb" | "settings"
+  lastMainView: "lcd",
+  sidebarCollapsed: true,
+  canvasMode: false,
+  lcdConnected: false,
+  lcdActive: false,
+  lcdActiveLabel: "",
+  lcdMode: "image", // "image" | "gif" | "video" | "monitor" | "pet"
+  lcdWidth: 240,
+  lcdHeight: 320,
+  rotate: 0,
+  fit: "cover",
+  zoom: 1.0,
+  panX: 0.0,
+  panY: 0.0,
+  selectedFile: "",
+  monitors: [],
+  vdd: { installed: false, enabled: false },
+  rgbDevices: [],
+  rgbStates: {},
+  rgbTarget: "all",
+  rgbMode: "static",
+  rgbHex: "#00E5FF",
+  rgbBrightness: 80,
+  rgbSpeed: 1,
+  petConfig: {
+    provider: "openrouter",
+    base_url: "https://openrouter.ai/api/v1/chat/completions",
+    api_key: "",
+    model: "google/gemini-2.0-flash-001",
+    detect_games: true,
+    pet_id: "cat",
+    custom_sprites: {},
+    app_rules: [],
+    layout: { offset_x: 0, offset_y: 0, scale: 1.0 },
+  },
+  pendingRuleSprite: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function pushLog(msg, isError = false) {
+  const consoleEl = $("log-console");
+  if (!consoleEl) return;
+  const now = new Date().toLocaleTimeString("es-ES", { hour12: false });
+  const row = document.createElement("div");
+  row.className = `log-entry ${isError ? "err" : ""}`;
+  const timeEl = document.createElement("span");
+  timeEl.className = "log-time";
+  timeEl.textContent = `[${now}]`;
+  const msgEl = document.createElement("span");
+  msgEl.textContent = String(msg);
+  row.appendChild(timeEl);
+  row.appendChild(msgEl);
+  consoleEl.prepend(row);
+}
+
+function setFeedback(msg, isError = false) {
+  const el = $("feedback-line");
+  el.textContent = isError
+    ? "Algo ha salido mal, para ver más información revisa los logs."
+    : msg;
+  el.classList.toggle("error", isError);
+  pushLog(msg, isError);
+}
+
+function setLiveBadge(active, label = "En vivo") {
+  state.lcdActive = Boolean(active);
+  state.lcdActiveLabel = label;
+  const showBadge = state.lcdActive && state.view === "lcd";
+  $("live-badge").classList.toggle("hidden", !showBadge);
+  $("live-badge-text").textContent = label;
+  $("btn-stop").classList.toggle("hidden", !showBadge);
+}
+
+async function persistUiPrefs() {
+  try {
+    await invoke("save_ui_prefs", {
+      prefs: {
+        rotate: state.rotate,
+        fit: state.fit,
+        sidebar_collapsed: state.sidebarCollapsed,
+      },
+    });
+  } catch (_) {}
+}
+
+function switchView(view) {
+  if (view === "lcd" || view === "rgb") state.lastMainView = view;
+  state.view = view;
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === view);
+  });
+
+  const isMain = view === "lcd" || view === "rgb";
+  $("main-content-grid").classList.toggle("hidden", !isMain);
+  $("view-settings").classList.toggle("hidden", view !== "settings");
+  $("topbar-actions").classList.toggle("hidden", !isMain);
+  if (window.RamScene3D && window.RamScene3D.setActive) {
+    window.RamScene3D.setActive(view === "rgb");
+  }
+  if (window.PetPreview) {
+    window.PetPreview.setActive(view === "lcd" && state.lcdMode === "pet");
+  }
+
+  if (view === "lcd") {
+    $("inspector-lcd").classList.remove("hidden");
+    $("inspector-rgb").classList.add("hidden");
+    $("preview-lcd").classList.remove("hidden");
+    $("preview-rgb").classList.add("hidden");
+    $("btn-test-pattern").classList.remove("hidden");
+    $("btn-canvas-mode").classList.toggle("hidden", state.lcdMode !== "image" && state.lcdMode !== "gif" && state.lcdMode !== "pet");
+    $("live-badge").classList.toggle("hidden", !state.lcdActive);
+    $("btn-stop").classList.toggle("hidden", !state.lcdActive);
+    $("btn-primary-label").textContent = "Aplicar en pantalla";
+    $("stage-meta").textContent = `Panel LCD USB · ${state.lcdWidth}×${state.lcdHeight}`;
+  } else if (view === "rgb") {
+    $("inspector-lcd").classList.add("hidden");
+    $("inspector-rgb").classList.remove("hidden");
+    $("preview-lcd").classList.add("hidden");
+    $("preview-rgb").classList.remove("hidden");
+    $("btn-test-pattern").classList.add("hidden");
+    $("btn-canvas-mode").classList.add("hidden");
+    $("live-badge").classList.add("hidden");
+    $("btn-stop").classList.add("hidden");
+    $("btn-primary-label").textContent = "Aplicar RGB";
+    const activeDev = state.rgbDevices.find((d) => d.id === state.rgbTarget);
+    $("stage-meta").textContent = activeDev
+      ? activeDev.name
+      : `Todos los dispositivos RGB (${state.rgbDevices.length})`;
+    setTimeout(() => {
+      if (window.RamScene3D) {
+        window.RamScene3D.resize();
+        syncRam3D();
+      }
+    }, 30);
+  } else if (view === "settings") {
+    renderLogsHardware();
+  }
+}
+
+function setLcdMode(mode) {
+  state.lcdMode = mode;
+  document.querySelectorAll("#lcd-mode-grid .mode-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === mode);
+  });
+
+  const supportsCanvas = mode === "image" || mode === "gif" || mode === "pet";
+  $("section-file").classList.toggle("hidden", mode === "monitor" || mode === "pet");
+  $("section-gif").classList.toggle("hidden", mode !== "gif");
+  $("section-video").classList.toggle("hidden", mode !== "video");
+  $("section-monitor").classList.toggle("hidden", mode !== "monitor");
+  $("section-pet").classList.toggle("hidden", mode !== "pet");
+  $("section-crop-fit").classList.toggle("hidden", mode !== "image" && mode !== "gif");
+  $("btn-canvas-mode").classList.toggle("hidden", !supportsCanvas || state.view !== "lcd");
+  if (!supportsCanvas) setCanvasMode(false);
+
+  if (mode === "monitor") {
+    $("lcd-empty").classList.add("hidden");
+    $("lcd-preview-img").classList.add("hidden");
+    $("lcd-preview-pet").classList.add("hidden");
+    $("lcd-preview-monitor").classList.remove("hidden");
+    if (window.PetPreview) window.PetPreview.setActive(false);
+    updateMonitorPreviewText();
+  } else if (mode === "pet") {
+    $("lcd-empty").classList.add("hidden");
+    $("lcd-preview-img").classList.add("hidden");
+    $("lcd-preview-monitor").classList.add("hidden");
+    $("lcd-preview-pet").classList.remove("hidden");
+    if (window.PetPreview) window.PetPreview.setActive(state.view === "lcd");
+    syncPetState();
+  } else {
+    $("lcd-preview-monitor").classList.add("hidden");
+    $("lcd-preview-pet").classList.add("hidden");
+    if (window.PetPreview) window.PetPreview.setActive(false);
+    if (!state.selectedFile) $("lcd-empty").classList.remove("hidden");
+    else if (mode === "image" || mode === "gif") $("lcd-preview-img").classList.remove("hidden");
+  }
+}
+
+function setCanvasMode(enabled) {
+  state.canvasMode = enabled;
+  $("btn-canvas-mode").classList.toggle("active", enabled);
+  $("btn-canvas-label").textContent = enabled ? "Salir" : "Editar";
+  $("lcd-bezel").classList.toggle("canvas-active", enabled);
+  $("canvas-grid-overlay").classList.toggle("hidden", !enabled);
+  $("canvas-toolbar").classList.toggle("hidden", !enabled);
+}
+
+function updateMonitorPreviewText() {
+  const idx = Number($("monitor-select").value || 0);
+  const mon = state.monitors[idx];
+  if (mon) {
+    $("monitor-preview-name").textContent = `${mon.name} (${mon.width}×${mon.height})`;
+    $("monitor-preview-sub").textContent = `Captura a ${$("monitor-fps").value} FPS`;
+  }
+}
+
+function setRotation(deg, save = true) {
+  const norm = ((deg % 360) + 360) % 360;
+  state.rotate = norm;
+  $("rotate-select").value = String(norm);
+  const isLandscape = norm === 90 || norm === 270;
+  $("lcd-bezel").classList.toggle("landscape", isLandscape);
+  updateImagePreviewTransform();
+  if (save) persistUiPrefs();
+}
+
+function updateImagePreviewTransform() {
+  const img = $("lcd-preview-img");
+  $("canvas-zoom-label").textContent = `${state.zoom.toFixed(2).replace(/\.00$/, ".0")}×`;
+  if (img.classList.contains("hidden") || !img.naturalWidth || !img.naturalHeight) return;
+
+  const screen = $("lcd-screen");
+  const dw = screen.clientWidth || (state.rotate === 90 || state.rotate === 270 ? 280 : 210);
+  const dh = screen.clientHeight || (state.rotate === 90 || state.rotate === 270 ? 210 : 280);
+  const sw = img.naturalWidth;
+  const sh = img.naturalHeight;
+
+  let scaledW = dw * state.zoom;
+  let scaledH = dh * state.zoom;
+  if (state.fit === "cover") {
+    const scale = Math.max(dw / sw, dh / sh) * state.zoom;
+    scaledW = sw * scale;
+    scaledH = sh * scale;
+  } else if (state.fit === "contain") {
+    const scale = Math.min(dw / sw, dh / sh) * state.zoom;
+    scaledW = sw * scale;
+    scaledH = sh * scale;
+  }
+
+  const maxShiftX = Math.abs(scaledW - dw) / 2;
+  const maxShiftY = Math.abs(scaledH - dh) / 2;
+  const tx = state.panX * maxShiftX;
+  const ty = state.panY * maxShiftY;
+
+  img.style.width = `${scaledW}px`;
+  img.style.height = `${scaledH}px`;
+  img.style.transform = `translate(-50%, -50%) translate(${tx}px, ${ty}px)`;
+}
+
+function getTransformPayload() {
+  return {
+    fit: state.fit,
+    zoom: state.zoom,
+    pan_x: state.panX,
+    pan_y: state.panY,
+    rotate: state.rotate,
+  };
+}
+
+function hexToRgb(hex) {
+  const clean = hex.replace("#", "").trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+function syncRam3D() {
+  if (!window.RamScene3D) return;
+  const fury = state.rgbDevices.find((d) => d.id === "fury:smbus");
+  const count = fury ? Math.max(1, fury.zones.length - 1) : 2;
+  const isFans = state.rgbTarget !== "fury:smbus" && state.rgbTarget !== "all";
+
+  // Determinar si estamos editando RAM 1, RAM 2 o Ambas
+  let activeIndex = -1;
+  if (state.rgbTarget === "fury:smbus") {
+    const zVal = $("rgb-zone-select").value || "";
+    const m = zVal.match(/^RAM\s+(\d+)/i);
+    if (m) activeIndex = Math.max(0, Number(m[1]) - 1);
+  }
+
+  window.RamScene3D.update({
+    kind: isFans ? "fans" : "ram",
+    count,
+    activeIndex,
+    hex: state.rgbHex,
+    brightness: state.rgbBrightness,
+    mode: state.rgbMode,
+    speed: state.rgbSpeed,
+  });
+
+  if (isFans) {
+    const dev = state.rgbDevices.find((d) => d.id === state.rgbTarget);
+    const zVal = $("rgb-zone-select").value || "Todas las zonas";
+    $("rgb-rig-caption").textContent = `${dev ? dev.name : "Ventiladores ARGB"} · ${zVal}`;
+  } else if (activeIndex === -1) {
+    $("rgb-rig-caption").textContent = `${count}× Memoria RAM DDR5 RGB · Aplicando a todas`;
+  } else {
+    $("rgb-rig-caption").textContent = `Editando RAM ${activeIndex + 1} de ${count}`;
+  }
+}
+
+function rgbToHex(r, g, b) {
+  const h = (n) => Math.max(0, Math.min(255, Number(n) || 0)).toString(16).padStart(2, "0");
+  return `#${h(r)}${h(g)}${h(b)}`.toUpperCase();
+}
+
+function applyRgbStateToUi(devId) {
+  const st = state.rgbStates[devId] || (devId === "all" ? state.rgbStates["fury:smbus"] : null);
+  if (!st) {
+    syncRam3D();
+    return;
+  }
+  state.rgbMode = st.effect || "static";
+  if (st.effect !== "off" && (st.r || st.g || st.b)) {
+    state.rgbHex = rgbToHex(st.r, st.g, st.b);
+  }
+  state.rgbBrightness = typeof st.brightness === "number" ? st.brightness : 80;
+  state.rgbSpeed = typeof st.speed === "number" ? st.speed : 1;
+
+  document.querySelectorAll("#rgb-mode-grid .mode-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.rgbMode === state.rgbMode)
+  );
+  $("rgb-hex").value = state.rgbHex;
+  $("rgb-picker").value = state.rgbHex;
+  document.querySelectorAll("#rgb-swatches .swatch").forEach((b) =>
+    b.classList.toggle("active", (b.dataset.hex || "").toUpperCase() === state.rgbHex)
+  );
+  $("rgb-brightness").value = String(state.rgbBrightness);
+  $("rgb-brightness-val").textContent = `${state.rgbBrightness}%`;
+  $("rgb-speed").value = String(state.rgbSpeed);
+  $("rgb-speed-val").textContent = ["Baja", "Media", "Alta"][state.rgbSpeed] || "Media";
+  syncRam3D();
+}
+
+function populateZoneSelect() {
+  const zSel = $("rgb-zone-select");
+  const zSec = $("section-rgb-zone");
+  const dev = state.rgbDevices.find((d) => d.id === state.rgbTarget);
+  if (!dev || !dev.zones || dev.zones.length === 0) {
+    zSec.classList.add("hidden");
+    zSel.innerHTML = "";
+    syncRam3D();
+    return;
+  }
+  zSec.classList.remove("hidden");
+  zSel.innerHTML = "";
+  dev.zones.forEach((z) => {
+    const opt = document.createElement("option");
+    opt.value = z;
+    opt.textContent = z;
+    zSel.appendChild(opt);
+  });
+  syncRam3D();
+}
+
+function renderDevicesStrip() {
+  const strip = $("devices-strip");
+  strip.innerHTML = "";
+
+  const lcdBtn = document.createElement("button");
+  lcdBtn.type = "button";
+  lcdBtn.className = `device-item ${state.view === "lcd" ? "active" : ""}`;
+  lcdBtn.innerHTML = `
+    <span class="device-name">Pantalla LCD USB</span>
+    <span class="device-sub">${state.lcdWidth}×${state.lcdHeight} · ${state.lcdConnected ? "Conectada" : "Sin señal"}</span>
+  `;
+  lcdBtn.addEventListener("click", () => {
+    switchView("lcd");
+    renderDevicesStrip();
+  });
+  strip.appendChild(lcdBtn);
+
+  for (const dev of state.rgbDevices) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isActive = state.view === "rgb" && state.rgbTarget === dev.id;
+    btn.className = `device-item ${isActive ? "active" : ""}`;
+    btn.innerHTML = `
+      <span class="device-name">${dev.name}</span>
+      <span class="device-sub">${dev.protocol} · ${dev.bus}</span>
+    `;
+    btn.addEventListener("click", () => {
+      state.rgbTarget = dev.id;
+      $("rgb-target-select").value = dev.id;
+      populateZoneSelect();
+      applyRgbStateToUi(dev.id);
+      switchView("rgb");
+      renderDevicesStrip();
+    });
+    strip.appendChild(btn);
+  }
+}
+
+function renderLogsHardware() {
+  const list = $("logs-hw-list");
+  if (!list) return;
+  list.innerHTML = "";
+
+  const items = [
+    {
+      ok: state.lcdConnected,
+      name: "Pantalla LCD USB",
+      meta: state.lcdConnected ? `${state.lcdWidth}×${state.lcdHeight} · USB HID` : "Desconectada",
+    },
+    ...state.rgbDevices.map((d) => ({
+      ok: true,
+      name: d.name,
+      meta: `${d.protocol} · ${d.bus}`,
+    })),
+    {
+      ok: state.vdd.enabled,
+      name: "Monitor secundario virtual",
+      meta: !state.vdd.installed ? "No instalado" : state.vdd.enabled ? "Activo" : "Desactivado",
+    },
+  ];
+
+  items.forEach((it) => {
+    const card = document.createElement("div");
+    card.className = "hw-item";
+    card.innerHTML = `
+      <span class="dot ${it.ok ? "ok" : ""}"></span>
+      <div class="hw-item-info">
+        <span class="hw-item-name">${it.name}</span>
+        <span class="hw-item-meta">${it.meta}</span>
+      </div>
+    `;
+    list.appendChild(card);
+  });
+}
+
+async function refreshVddAndMonitors(selectSecondary = false) {
+  try {
+    state.vdd = await invoke("vdd_status");
+    const lbl = $("vdd-state-label");
+    const btn = $("btn-vdd-action");
+    if (!state.vdd.installed) {
+      lbl.textContent = "No instalado";
+      btn.textContent = "Crear monitor virtual";
+    } else if (state.vdd.enabled) {
+      lbl.textContent = "Activo";
+      btn.textContent = "Desactivar monitor virtual";
+    } else {
+      lbl.textContent = "Desactivado";
+      btn.textContent = "Activar monitor virtual";
+    }
+  } catch (_) {}
+
+  try {
+    state.monitors = await invoke("list_monitors");
+    const sel = $("monitor-select");
+    sel.innerHTML = "";
+    let secondaryIdx = null;
+    state.monitors.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m.index;
+      opt.textContent = `[${m.index}] ${m.name} (${m.width}×${m.height})${m.is_primary ? " · Principal" : ""}`;
+      sel.appendChild(opt);
+      if (!m.is_primary && secondaryIdx === null) secondaryIdx = m.index;
+    });
+    if (selectSecondary && secondaryIdx !== null) sel.value = String(secondaryIdx);
+    updateMonitorPreviewText();
+  } catch (_) {}
+}
+
+async function refreshStatus() {
+  const refBtn = $("btn-refresh-devices");
+  const refBtn2 = $("btn-refresh-logs");
+  refBtn.classList.add("spinning");
+  if (refBtn2) refBtn2.classList.add("spinning");
+
+  try {
+    const status = await invoke("get_lcd_status");
+    state.lcdConnected = status.connected;
+    if (status.connected) {
+      if (status.device) {
+        state.lcdWidth = status.device.width;
+        state.lcdHeight = status.device.height;
+      }
+      setLiveBadge(Boolean(status.active_mode), status.active_mode || "En vivo");
+      pushLog("Pantalla LCD USB conectada.");
+    } else {
+      setLiveBadge(false);
+      pushLog(status.error || "Pantalla LCD no detectada.", true);
+    }
+  } catch (err) {
+    state.lcdConnected = false;
+    pushLog(String(err), true);
+  }
+
+  await refreshVddAndMonitors(false);
+
+  try {
+    state.rgbDevices = await invoke("rgb_discover");
+    const tSel = $("rgb-target-select");
+    tSel.innerHTML = `<option value="all">Todos los dispositivos RGB (${state.rgbDevices.length})</option>`;
+    state.rgbDevices.forEach((dev) => {
+      const opt = document.createElement("option");
+      opt.value = dev.id;
+      opt.textContent = `${dev.name} (${dev.protocol})`;
+      tSel.appendChild(opt);
+    });
+
+    const def = state.rgbDevices.find((d) => d.default_selected) || state.rgbDevices[0];
+    if (def && !state.rgbDevices.some((d) => d.id === state.rgbTarget)) {
+      state.rgbTarget = def.id;
+    }
+    tSel.value = state.rgbTarget;
+    populateZoneSelect();
+    try {
+      state.rgbStates = await invoke("rgb_get_state");
+    } catch (_) {}
+    applyRgbStateToUi(state.rgbTarget);
+    pushLog(`Detectados ${state.rgbDevices.length} dispositivos RGB nativos.`);
+  } catch (err) {
+    state.rgbDevices = [];
+    pushLog(String(err), true);
+  }
+
+  try {
+    const enabled = await invoke("get_autostart");
+    $("chk-autostart").checked = Boolean(enabled);
+  } catch (_) {}
+
+  renderDevicesStrip();
+  renderLogsHardware();
+  refBtn.classList.remove("spinning");
+  if (refBtn2) refBtn2.classList.remove("spinning");
+}
+
+async function browseFile() {
+  const filters =
+    state.lcdMode === "gif"
+      ? [{ name: "GIF animado", extensions: ["gif"] }]
+      : state.lcdMode === "video"
+        ? [{ name: "Video", extensions: ["mp4", "webm", "mkv", "mov", "avi"] }]
+        : [{ name: "Imagen", extensions: ["png", "jpg", "jpeg", "webp"] }];
+
+  const selected = await dialog.open({ multiple: false, filters });
+  if (typeof selected === "string" && selected.length > 0) {
+    state.selectedFile = selected;
+    $("file-path-input").value = selected;
+    if (state.lcdMode === "image" || state.lcdMode === "gif") {
+      const imgEl = $("lcd-preview-img");
+      imgEl.onload = () => updateImagePreviewTransform();
+      imgEl.src = window.__TAURI__.core.convertFileSrc(selected);
+      imgEl.classList.remove("hidden");
+      $("lcd-empty").classList.add("hidden");
+    } else {
+      $("lcd-preview-img").classList.add("hidden");
+      $("lcd-empty").classList.remove("hidden");
+      $("lcd-empty").querySelector(".lcd-empty-hint").textContent = selected.split("\\").pop();
+    }
+  }
+}
+
+async function applyPrimaryAction() {
+  if (state.view === "lcd") {
+    try {
+      if (state.lcdMode === "image") {
+        if (!state.selectedFile) return setFeedback("Selecciona una imagen primero.");
+        await invoke("lcd_show_image", {
+          path: state.selectedFile,
+          width: state.lcdWidth,
+          height: state.lcdHeight,
+          transform: getTransformPayload(),
+        });
+        setLiveBadge(true, "Imagen");
+        setFeedback("Imagen aplicada en la pantalla.");
+      } else if (state.lcdMode === "gif") {
+        if (!state.selectedFile) return setFeedback("Selecciona un GIF primero.");
+        await invoke("lcd_play_gif", {
+          path: state.selectedFile,
+          width: state.lcdWidth,
+          height: state.lcdHeight,
+          transform: getTransformPayload(),
+          speed: Number($("gif-speed").value),
+        });
+        setLiveBadge(true, "GIF");
+        setFeedback("Reproduciendo GIF en bucle.");
+      } else if (state.lcdMode === "video") {
+        if (!state.selectedFile) return setFeedback("Selecciona un video primero.");
+        await invoke("lcd_play_video", {
+          path: state.selectedFile,
+          width: state.lcdWidth,
+          height: state.lcdHeight,
+          rotate: state.rotate,
+          fps: Number($("video-fps").value),
+          loopVideo: $("video-loop").checked,
+        });
+        setLiveBadge(true, "Video");
+        setFeedback("Reproduciendo video en la pantalla.");
+      } else if (state.lcdMode === "monitor") {
+        const cropEnabled = $("monitor-crop-enabled").checked;
+        const crop = cropEnabled
+          ? {
+              x: Number($("crop-x").value) || 0,
+              y: Number($("crop-y").value) || 0,
+              w: Number($("crop-w").value) || 640,
+              h: Number($("crop-h").value) || 480,
+            }
+          : null;
+        await invoke("lcd_start_monitor", {
+          monitorIndex: Number($("monitor-select").value) || 0,
+          width: state.lcdWidth,
+          height: state.lcdHeight,
+          rotate: state.rotate,
+          fps: Number($("monitor-fps").value),
+          crop,
+        });
+        setLiveBadge(true, "Mini monitor");
+        setFeedback("Proyectando monitor en vivo.");
+      } else if (state.lcdMode === "pet") {
+        await invoke("lcd_start_pet", {
+          width: state.lcdWidth,
+          height: state.lcdHeight,
+          rotate: state.rotate,
+        });
+        setLiveBadge(true, "Mascota");
+        setFeedback("Mascota activa en la pantalla.");
+      }
+    } catch (err) {
+      setFeedback(String(err), true);
+    }
+  } else if (state.view === "rgb") {
+    const rgb = hexToRgb(state.rgbHex);
+    if (!rgb) return setFeedback("Código HEX inválido (usa formato #RRGGBB).");
+
+    const target = $("rgb-target-select").value || "all";
+    const deviceIds = target === "all" ? state.rgbDevices.map((d) => d.id) : [target];
+    if (deviceIds.length === 0) return setFeedback("No hay dispositivos RGB seleccionados.");
+
+    const zone = target === "all" ? null : $("rgb-zone-select").value || null;
+    try {
+      const msg = await invoke("rgb_apply", {
+        deviceIds,
+        params: {
+          zone,
+          effect: state.rgbMode,
+          r: rgb.r,
+          g: rgb.g,
+          b: rgb.b,
+          brightness: state.rgbBrightness,
+          speed: state.rgbSpeed,
+        },
+      });
+      setFeedback(`${msg} (${state.rgbHex}).`);
+    } catch (err) {
+      setFeedback(String(err), true);
+    }
+  }
+}
+
+/* Eventos */
+let sidebarAutoCloseTimer = null;
+function setSidebarCollapsed(collapsed) {
+  clearTimeout(sidebarAutoCloseTimer);
+  state.sidebarCollapsed = Boolean(collapsed);
+  $("app-shell").classList.toggle("collapsed", state.sidebarCollapsed);
+  if (!state.sidebarCollapsed) {
+    sidebarAutoCloseTimer = setTimeout(() => {
+      setSidebarCollapsed(true);
+    }, 6000);
+  }
+}
+
+$("btn-toggle-sidebar").addEventListener("click", () => {
+  setSidebarCollapsed(!state.sidebarCollapsed);
+});
+
+$("btn-close-settings").addEventListener("click", () => {
+  switchView(state.lastMainView || "lcd");
+});
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    switchView(btn.dataset.view);
+    renderDevicesStrip();
+  });
+});
+
+document.querySelectorAll("#lcd-mode-grid .mode-btn").forEach((btn) => {
+  btn.addEventListener("click", () => setLcdMode(btn.dataset.mode));
+});
+
+$("btn-rot-left").addEventListener("click", () => setRotation(state.rotate - 90));
+$("btn-rot-right").addEventListener("click", () => setRotation(state.rotate + 90));
+$("rotate-select").addEventListener("change", (e) => setRotation(Number(e.target.value)));
+
+document.querySelectorAll("#fit-row .seg-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.fit = btn.dataset.fit;
+    document.querySelectorAll("#fit-row .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    updateImagePreviewTransform();
+    persistUiPrefs();
+  });
+});
+
+$("btn-canvas-mode").addEventListener("click", () => setCanvasMode(!state.canvasMode));
+
+$("btn-zoom-in").addEventListener("click", () => {
+  if (state.lcdMode === "pet") {
+    state.petConfig.layout.scale = Math.min(1.8, +(state.petConfig.layout.scale + 0.1).toFixed(2));
+    applyPetLayout(true);
+    return;
+  }
+  state.zoom = Math.min(3.0, +(state.zoom + 0.15).toFixed(2));
+  updateImagePreviewTransform();
+});
+$("btn-zoom-out").addEventListener("click", () => {
+  if (state.lcdMode === "pet") {
+    state.petConfig.layout.scale = Math.max(0.4, +(state.petConfig.layout.scale - 0.1).toFixed(2));
+    applyPetLayout(true);
+    return;
+  }
+  state.zoom = Math.max(1.0, +(state.zoom - 0.15).toFixed(2));
+  updateImagePreviewTransform();
+});
+$("btn-reset-crop").addEventListener("click", () => {
+  if (state.lcdMode === "pet") {
+    state.petConfig.layout = { offset_x: 0, offset_y: 0, scale: 1.0 };
+    applyPetLayout(true);
+    return;
+  }
+  state.zoom = 1.0;
+  state.panX = 0.0;
+  state.panY = 0.0;
+  updateImagePreviewTransform();
+});
+
+// Edición interactiva directa sobre el lienzo en Modo canvas (arrastre + rueda de zoom)
+let dragState = null;
+$("lcd-screen").addEventListener("wheel", (e) => {
+  if (!state.canvasMode) return;
+  e.preventDefault();
+  const delta = e.deltaY < 0 ? 0.08 : -0.08;
+  if (state.lcdMode === "pet") {
+    state.petConfig.layout.scale = Math.max(0.4, Math.min(1.8, +(state.petConfig.layout.scale + delta).toFixed(2)));
+    applyPetLayout(true);
+    return;
+  }
+  state.zoom = Math.max(1.0, Math.min(3.0, +(state.zoom + delta).toFixed(2)));
+  updateImagePreviewTransform();
+}, { passive: false });
+
+$("lcd-preview-img").addEventListener("pointerdown", (e) => {
+  if (!state.canvasMode) return;
+  dragState = { mode: "img", x: e.clientX, y: e.clientY, panX: state.panX, panY: state.panY };
+  e.currentTarget.setPointerCapture(e.pointerId);
+});
+$("lcd-preview-img").addEventListener("pointermove", (e) => {
+  if (!dragState || dragState.mode !== "img") return;
+  const dx = (e.clientX - dragState.x) / 100;
+  const dy = (e.clientY - dragState.y) / 100;
+  state.panX = Math.max(-1, Math.min(1, dragState.panX + dx));
+  state.panY = Math.max(-1, Math.min(1, dragState.panY + dy));
+  updateImagePreviewTransform();
+});
+$("lcd-preview-img").addEventListener("pointerup", () => { dragState = null; });
+
+$("lcd-preview-pet").addEventListener("pointerdown", (e) => {
+  if (!state.canvasMode) return;
+  dragState = {
+    mode: "pet",
+    x: e.clientX,
+    y: e.clientY,
+    ox: state.petConfig.layout.offset_x,
+    oy: state.petConfig.layout.offset_y,
+  };
+  e.currentTarget.setPointerCapture(e.pointerId);
+});
+$("lcd-preview-pet").addEventListener("pointermove", (e) => {
+  if (!dragState || dragState.mode !== "pet") return;
+  const dx = (e.clientX - dragState.x) / 105;
+  const dy = (e.clientY - dragState.y) / 105;
+  state.petConfig.layout.offset_x = Math.max(-1, Math.min(1, +(dragState.ox + dx).toFixed(3)));
+  state.petConfig.layout.offset_y = Math.max(-1, Math.min(1, +(dragState.oy + dy).toFixed(3)));
+  applyPetLayout(true);
+});
+$("lcd-preview-pet").addEventListener("pointerup", () => { dragState = null; });
+
+document.querySelectorAll("#rgb-mode-grid .mode-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.rgbMode = btn.dataset.rgbMode;
+    document.querySelectorAll("#rgb-mode-grid .mode-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    syncRam3D();
+  });
+});
+
+document.querySelectorAll("#rgb-swatches .swatch").forEach((sw) => {
+  sw.addEventListener("click", () => {
+    state.rgbHex = sw.dataset.hex;
+    $("rgb-hex").value = state.rgbHex;
+    $("rgb-picker").value = state.rgbHex;
+    document.querySelectorAll("#rgb-swatches .swatch").forEach((b) => b.classList.toggle("active", b === sw));
+    syncRam3D();
+  });
+});
+
+$("rgb-picker").addEventListener("input", (e) => {
+  state.rgbHex = e.target.value.toUpperCase();
+  $("rgb-hex").value = state.rgbHex;
+  syncRam3D();
+});
+$("rgb-hex").addEventListener("input", (e) => {
+  const val = e.target.value.toUpperCase();
+  if (hexToRgb(val)) {
+    state.rgbHex = val;
+    $("rgb-picker").value = val;
+    syncRam3D();
+  }
+});
+$("rgb-brightness").addEventListener("input", (e) => {
+  state.rgbBrightness = Number(e.target.value);
+  $("rgb-brightness-val").textContent = `${state.rgbBrightness}%`;
+  syncRam3D();
+});
+$("rgb-speed").addEventListener("input", (e) => {
+  state.rgbSpeed = Number(e.target.value);
+  $("rgb-speed-val").textContent = ["Baja", "Media", "Alta"][state.rgbSpeed] || "Media";
+  syncRam3D();
+});
+$("rgb-target-select").addEventListener("change", (e) => {
+  state.rgbTarget = e.target.value;
+  populateZoneSelect();
+  applyRgbStateToUi(state.rgbTarget);
+  renderDevicesStrip();
+});
+$("rgb-zone-select").addEventListener("change", syncRam3D);
+
+$("gif-speed").addEventListener("input", (e) => {
+  $("gif-speed-val").textContent = `${Number(e.target.value).toFixed(2).replace(/\.00$/, ".0")}×`;
+});
+$("video-fps").addEventListener("input", (e) => {
+  $("video-fps-val").textContent = `${e.target.value} FPS`;
+});
+$("monitor-fps").addEventListener("input", (e) => {
+  $("monitor-fps-val").textContent = `${e.target.value} FPS`;
+  updateMonitorPreviewText();
+});
+$("monitor-select").addEventListener("change", updateMonitorPreviewText);
+$("monitor-crop-enabled").addEventListener("change", (e) => {
+  $("crop-fields").classList.toggle("hidden", !e.target.checked);
+});
+
+$("btn-browse").addEventListener("click", browseFile);
+$("btn-primary-action").addEventListener("click", applyPrimaryAction);
+$("btn-refresh-devices").addEventListener("click", refreshStatus);
+$("btn-refresh-logs").addEventListener("click", refreshStatus);
+$("btn-clear-logs").addEventListener("click", () => { $("log-console").innerHTML = ""; });
+
+$("btn-stop").addEventListener("click", async () => {
+  await invoke("stop_lcd");
+  setLiveBadge(false);
+  setFeedback("Transmisión detenida.");
+});
+
+$("btn-test-pattern").addEventListener("click", async () => {
+  try {
+    await invoke("lcd_test_pattern", { width: state.lcdWidth, height: state.lcdHeight });
+    setLiveBadge(true, "Patrón de prueba");
+    setFeedback("Patrón de prueba enviado.");
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("chk-autostart").addEventListener("change", async (e) => {
+  const wanted = e.target.checked;
+  try {
+    const res = await invoke("set_autostart", { enabled: wanted });
+    e.target.checked = Boolean(res);
+    setFeedback(res ? "Inicio automático activado." : "Inicio automático desactivado.");
+  } catch (err) {
+    e.target.checked = !wanted;
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-vdd-action").addEventListener("click", async () => {
+  const btn = $("btn-vdd-action");
+  btn.disabled = true;
+  try {
+    if (!state.vdd.installed) {
+      btn.textContent = "Configurando monitor…";
+      setFeedback("Configurando monitor secundario virtual…");
+      await invoke("vdd_install");
+      await refreshVddAndMonitors(true);
+      setFeedback("Monitor secundario virtual instalado y listo.");
+    } else if (state.vdd.enabled) {
+      btn.textContent = "Desactivando…";
+      await invoke("vdd_toggle", { enable: false });
+      await refreshVddAndMonitors(false);
+      setFeedback("Monitor secundario virtual desactivado.");
+    } else {
+      btn.textContent = "Activando…";
+      await invoke("vdd_toggle", { enable: true });
+      await refreshVddAndMonitors(true);
+      setFeedback("Monitor secundario virtual activado y seleccionado.");
+    }
+  } catch (err) {
+    setFeedback(String(err), true);
+    await refreshVddAndMonitors(false);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ============================================================================
+ * Mascotas (Multi-proveedor IA, sprites propios, reglas por programa y layout)
+ * ========================================================================== */
+
+const AI_PROVIDERS = {
+  openrouter: { url: "https://openrouter.ai/api/v1/chat/completions", model: "google/gemini-2.0-flash-001" },
+  nanogpt:    { url: "https://nano-gpt.com/api/v1/chat/completions", model: "gpt-4o-mini" },
+  openai:     { url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" },
+  gemini:     { url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-2.0-flash" },
+  groq:       { url: "https://api.groq.com/openai/v1/chat/completions", model: "llama-3.3-70b-versatile" },
+  deepseek:   { url: "https://api.deepseek.com/chat/completions", model: "deepseek-chat" },
+  xai:        { url: "https://api.x.ai/v1/chat/completions", model: "grok-2-latest" },
+  ollama:     { url: "http://localhost:11434/v1/chat/completions", model: "llama3.2" },
+  custom:     { url: "", model: "" },
+};
+
+let petLayoutTimer = null;
+function applyPetLayout(saveToBackend = false) {
+  const lay = state.petConfig.layout;
+  if (window.PetPreview) window.PetPreview.setLayout(lay);
+  if (state.lcdMode === "pet") {
+    $("canvas-zoom-label").textContent = `${lay.scale.toFixed(1)}×`;
+  }
+  if (saveToBackend) {
+    clearTimeout(petLayoutTimer);
+    petLayoutTimer = setTimeout(() => {
+      invoke("pet_set_layout", { layout: lay }).catch(() => {});
+    }, 80);
+  }
+}
+
+function baseName(p) {
+  if (!p) return "";
+  return p.split(/[\\/]/).pop() || p;
+}
+
+function renderPetSpriteNote() {
+  const emo = $("pet-sprite-emo").value;
+  const assigned = state.petConfig.custom_sprites[emo];
+  $("pet-sprite-note").textContent = assigned
+    ? `Sprite activo: ${baseName(assigned)}`
+    : "Usando gatito integrado";
+}
+
+function renderPetRules() {
+  const list = $("pet-rules-list");
+  if (!list) return;
+  list.innerHTML = "";
+  const rules = state.petConfig.app_rules || [];
+  if (rules.length === 0) {
+    const empty = document.createElement("span");
+    empty.className = "helper-note";
+    empty.textContent = "Sin reglas personalizadas (Minecraft y juegos populares ya están incluidos).";
+    list.appendChild(empty);
+    return;
+  }
+  rules.forEach((r) => {
+    const row = document.createElement("div");
+    row.className = "pet-rule-item";
+    const info = document.createElement("span");
+    const extra = r.sprite_path ? ` · ${baseName(r.sprite_path)}` : ` · ${r.emotion}`;
+    info.textContent = `${r.match_text}${extra}`;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "pet-rule-del";
+    del.title = "Eliminar regla";
+    del.textContent = "×";
+    del.addEventListener("click", async () => {
+      state.petConfig.app_rules = state.petConfig.app_rules.filter((x) => x.id !== r.id);
+      renderPetRules();
+      await savePetConfigFromUi();
+    });
+    row.appendChild(info);
+    row.appendChild(del);
+    list.appendChild(row);
+  });
+}
+
+function appendPetChat(text, isUser = false) {
+  const box = $("pet-chat-box");
+  if (!box) return;
+  const div = document.createElement("div");
+  div.className = `pet-msg ${isUser ? "pet-msg-user" : "pet-msg-bot"}`;
+  div.textContent = text;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function syncPetState() {
+  try {
+    const st = await invoke("pet_state");
+    const label = st.detected_game ? `${st.label} (${st.detected_game})` : st.label;
+    $("pet-status-label").textContent = label;
+    if (window.PetPreview) window.PetPreview.setEmotion(st.emotion);
+  } catch (_) {}
+}
+
+async function savePetConfigFromUi() {
+  state.petConfig.provider = $("pet-api-provider").value || "openrouter";
+  state.petConfig.base_url = $("pet-api-baseurl").value.trim();
+  state.petConfig.api_key = $("pet-api-key").value.trim();
+  state.petConfig.model = $("pet-api-model").value.trim() || "google/gemini-2.0-flash-001";
+  state.petConfig.detect_games = $("pet-detect-games").checked;
+  await invoke("pet_save_config", { config: state.petConfig });
+}
+
+async function sendPetMessage() {
+  const input = $("pet-chat-input");
+  const btn = $("btn-pet-send");
+  const msg = (input.value || "").trim();
+  if (!msg) return;
+
+  input.value = "";
+  appendPetChat(msg, true);
+  btn.disabled = true;
+  $("pet-status-label").textContent = "Pensando…";
+  if (window.PetPreview) window.PetPreview.setEmotion("thinking");
+
+  try {
+    const res = await invoke("pet_ask", { message: msg });
+    appendPetChat(res.reply, false);
+    $("pet-status-label").textContent = res.label;
+    if (window.PetPreview) window.PetPreview.setEmotion(res.emotion);
+  } catch (err) {
+    appendPetChat("Miau… no pude conectar ahora mismo. Revisa la configuración en Ajustes.", false);
+    setFeedback(String(err), true);
+    if (window.PetPreview) window.PetPreview.setEmotion("sleep");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("btn-pet-send").addEventListener("click", sendPetMessage);
+$("pet-chat-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") sendPetMessage();
+});
+
+document.querySelectorAll("#pet-emo-grid .seg-btn").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const emo = btn.dataset.emo;
+    try {
+      const st = await invoke("pet_trigger_emotion", { emotion: emo, seconds: 6 });
+      $("pet-status-label").textContent = st.label;
+      if (window.PetPreview) window.PetPreview.setEmotion(st.emotion);
+    } catch (err) {
+      setFeedback(String(err), true);
+    }
+  });
+});
+
+$("pet-detect-games").addEventListener("change", async () => {
+  try {
+    await savePetConfigFromUi();
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("pet-sprite-emo").addEventListener("change", renderPetSpriteNote);
+
+$("btn-pet-pick-sprite").addEventListener("click", async () => {
+  try {
+    const selected = await dialog.open({
+      multiple: false,
+      filters: [{ name: "Sprites (GIF / Imagen)", extensions: ["gif", "png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    const emo = $("pet-sprite-emo").value;
+    state.petConfig.custom_sprites[emo] = selected;
+    renderPetSpriteNote();
+    await savePetConfigFromUi();
+    setFeedback("Sprite personalizado guardado.");
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-clear-sprite").addEventListener("click", async () => {
+  const emo = $("pet-sprite-emo").value;
+  delete state.petConfig.custom_sprites[emo];
+  renderPetSpriteNote();
+  try {
+    await savePetConfigFromUi();
+    setFeedback("Sprite restaurado al gatito integrado.");
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-rule-sprite").addEventListener("click", async () => {
+  try {
+    const selected = await dialog.open({
+      multiple: false,
+      filters: [{ name: "Sprites (GIF / Imagen)", extensions: ["gif", "png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    state.pendingRuleSprite = selected;
+    $("pet-rule-sprite-note").textContent = `Sprite elegido: ${baseName(selected)}`;
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-add-rule").addEventListener("click", async () => {
+  const match = ($("pet-rule-match").value || "").trim();
+  if (!match) return setFeedback("Escribe el nombre del programa o ventana primero.");
+  const rule = {
+    id: `rule_${Date.now()}`,
+    match_text: match,
+    emotion: $("pet-rule-emo").value || "happy",
+    sprite_path: state.pendingRuleSprite || null,
+  };
+  state.petConfig.app_rules.push(rule);
+  $("pet-rule-match").value = "";
+  state.pendingRuleSprite = null;
+  $("pet-rule-sprite-note").textContent = "";
+  renderPetRules();
+  try {
+    await savePetConfigFromUi();
+    setFeedback(`Regla añadida para "${match}".`);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("pet-api-provider").addEventListener("change", (e) => {
+  const preset = AI_PROVIDERS[e.target.value];
+  if (preset) {
+    if (preset.url) $("pet-api-baseurl").value = preset.url;
+    if (preset.model) $("pet-api-model").value = preset.model;
+  }
+});
+
+$("btn-go-pet-settings").addEventListener("click", () => {
+  switchView("settings");
+  setTimeout(() => $("pet-api-provider").focus(), 40);
+});
+
+$("btn-save-pet-api").addEventListener("click", async () => {
+  try {
+    await savePetConfigFromUi();
+    $("pet-api-saved-note").textContent = "Guardado.";
+    setTimeout(() => { $("pet-api-saved-note").textContent = ""; }, 2500);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+setInterval(() => {
+  if (!document.hidden && state.view === "lcd" && state.lcdMode === "pet") {
+    syncPetState();
+  }
+}, 2000);
+
+/* Pausa animaciones en segundo plano / bandeja */
+document.addEventListener("visibilitychange", () => {
+  document.body.classList.toggle("is-hidden", document.hidden);
+});
+
+/* Arranque */
+(async function boot() {
+  if (window.RamScene3D) {
+    window.RamScene3D.init($("ram-3d-container"));
+  }
+  if (window.PetPreview) {
+    window.PetPreview.init($("lcd-preview-pet"));
+  }
+  try {
+    const petCfg = await invoke("pet_get_config");
+    state.petConfig = {
+      provider: petCfg.provider || "openrouter",
+      base_url: petCfg.base_url || "https://openrouter.ai/api/v1/chat/completions",
+      api_key: petCfg.api_key || "",
+      model: petCfg.model || "google/gemini-2.0-flash-001",
+      detect_games: petCfg.detect_games !== false,
+      pet_id: petCfg.pet_id || "cat",
+      custom_sprites: petCfg.custom_sprites || {},
+      app_rules: Array.isArray(petCfg.app_rules) ? petCfg.app_rules : [],
+      layout: petCfg.layout || { offset_x: 0, offset_y: 0, scale: 1.0 },
+    };
+    $("pet-api-provider").value = state.petConfig.provider;
+    $("pet-api-baseurl").value = state.petConfig.base_url;
+    $("pet-api-key").value = state.petConfig.api_key;
+    $("pet-api-model").value = state.petConfig.model;
+    $("pet-detect-games").checked = state.petConfig.detect_games;
+    applyPetLayout(false);
+    renderPetSpriteNote();
+    renderPetRules();
+  } catch (_) {}
+  try {
+    const prefs = await invoke("get_ui_prefs");
+    setSidebarCollapsed(true);
+    state.fit = prefs.fit || "cover";
+    document.querySelectorAll("#fit-row .seg-btn").forEach((b) =>
+      b.classList.toggle("active", b.dataset.fit === state.fit)
+    );
+    setRotation(prefs.rotate || 0, false);
+  } catch (_) {
+    setRotation(0, false);
+  }
+  setLcdMode("image");
+  await refreshStatus();
+})();

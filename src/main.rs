@@ -1,0 +1,788 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod media;
+mod pet;
+mod protocol;
+mod rgb;
+mod vdd;
+
+use config::{PetConfig, PetLayout, SavedLcd, SavedProfile, UiPrefs, load_profile, save_profile};
+use media::{CropRect, MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
+use pet::{PetChatReply, PetController, PetEmotion, PetRuntimeState, ask_pet_ai, run_pet_loop};
+use protocol::{
+    DeviceInfo, FrameFormat, ImageTransform, ThermalrightLcd, generate_test_pattern,
+    prepare_image_for_panel,
+};
+use rgb::{RgbApplyParams, RgbDeviceInfo};
+use vdd::VddStatus;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, State, WindowEvent};
+
+struct ActiveLcdTask {
+    stop_flag: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+    mode_label: String,
+}
+
+struct AppState {
+    lcd_task: Mutex<Option<ActiveLcdTask>>,
+    profile: Mutex<SavedProfile>,
+    pet: Arc<PetController>,
+}
+
+impl AppState {
+    fn stop_current(&self) {
+        let mut guard = self.lcd_task.lock().unwrap();
+        if let Some(task) = guard.take() {
+            task.stop_flag.store(false, Ordering::SeqCst);
+            let _ = task.handle.join();
+        }
+    }
+
+    fn spawn_lcd<F>(&self, mode_label: impl Into<String>, job: F)
+    where
+        F: FnOnce(Arc<AtomicBool>) -> anyhow::Result<()> + Send + 'static,
+    {
+        self.stop_current();
+        let running = Arc::new(AtomicBool::new(true));
+        let flag_clone = running.clone();
+        let label = mode_label.into();
+
+        let handle = std::thread::spawn(move || {
+            if let Err(err) = job(flag_clone) {
+                eprintln!("[LCD worker error] {err:#}");
+            }
+        });
+
+        *self.lcd_task.lock().unwrap() = Some(ActiveLcdTask {
+            stop_flag: running,
+            handle,
+            mode_label: label,
+        });
+    }
+}
+
+#[derive(serde::Serialize)]
+struct LcdStatusResponse {
+    connected: bool,
+    active_mode: Option<String>,
+    device: Option<DeviceInfo>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn get_lcd_status(state: State<'_, AppState>) -> Result<LcdStatusResponse, String> {
+    let active_mode = {
+        let mut guard = state.lcd_task.lock().unwrap();
+        if let Some(ref task) = *guard {
+            if task.handle.is_finished() {
+                // La tarea ya terminó (ej. monitor eliminado): limpiar para no mostrar un estado fantasma
+                let _ = guard.take();
+                None
+            } else {
+                Some(task.mode_label.clone())
+            }
+        } else {
+            None
+        }
+    };
+
+    if active_mode.is_some() {
+        return Ok(LcdStatusResponse {
+            connected: true,
+            active_mode,
+            device: Some(DeviceInfo {
+                interface_num: 0,
+                ep_in: 0x81,
+                ep_out: 0x02,
+                pm: 0,
+                sub: 58,
+                serial_hex: "En transmisión activa".into(),
+                width: 240,
+                height: 320,
+            }),
+            error: None,
+        });
+    }
+
+    let res = tauri::async_runtime::spawn_blocking(|| {
+        match ThermalrightLcd::open().and_then(|lcd| lcd.handshake()) {
+            Ok(info) => LcdStatusResponse {
+                connected: true,
+                active_mode: None,
+                device: Some(info),
+                error: None,
+            },
+            Err(e) => LcdStatusResponse {
+                connected: false,
+                active_mode: None,
+                device: None,
+                error: Some(e.to_string()),
+            },
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
+    tauri::async_runtime::spawn_blocking(|| get_monitors().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn stop_lcd(state: State<AppState>) -> Result<(), String> {
+    state.stop_current();
+    let mut prof = state.profile.lock().unwrap();
+    prof.lcd = None;
+    save_profile(&prof);
+    Ok(())
+}
+
+#[tauri::command]
+fn lcd_test_pattern(state: State<AppState>, width: u16, height: u16) -> Result<(), String> {
+    state.spawn_lcd("Patrón de prueba", move |running| {
+        let lcd = ThermalrightLcd::open()?;
+        let _ = lcd.handshake();
+        let img = generate_test_pattern(width as u32, height as u32);
+        hold_static_image(&lcd, &img, width, height, FrameFormat::Rgb565, running)
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lcd_show_image(
+    state: State<AppState>,
+    path: String,
+    width: u16,
+    height: u16,
+    transform: ImageTransform,
+) -> Result<(), String> {
+    let img_path = PathBuf::from(&path);
+    if !img_path.exists() {
+        return Err(format!("No existe el archivo: {path}"));
+    }
+    {
+        let mut prof = state.profile.lock().unwrap();
+        prof.lcd = Some(SavedLcd::Image {
+            path: path.clone(),
+            width,
+            height,
+            transform,
+        });
+        save_profile(&prof);
+    }
+    state.spawn_lcd("Imagen", move |running| {
+        let lcd = ThermalrightLcd::open()?;
+        let _ = lcd.handshake();
+        let raw = image::open(&img_path)?;
+        let img = prepare_image_for_panel(
+            &raw,
+            width,
+            height,
+            &transform,
+            image::imageops::FilterType::Lanczos3,
+        );
+        hold_static_image(&lcd, &img, width, height, FrameFormat::Rgb565, running)
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lcd_play_gif(
+    state: State<AppState>,
+    path: String,
+    width: u16,
+    height: u16,
+    transform: ImageTransform,
+    speed: f32,
+) -> Result<(), String> {
+    let gif_path = PathBuf::from(&path);
+    if !gif_path.exists() {
+        return Err(format!("No existe el GIF: {path}"));
+    }
+    {
+        let mut prof = state.profile.lock().unwrap();
+        prof.lcd = Some(SavedLcd::Gif {
+            path: path.clone(),
+            width,
+            height,
+            transform,
+            speed,
+        });
+        save_profile(&prof);
+    }
+    state.spawn_lcd("GIF", move |running| {
+        let lcd = ThermalrightLcd::open()?;
+        let _ = lcd.handshake();
+        play_gif(
+            &lcd,
+            &gif_path,
+            width,
+            height,
+            transform,
+            FrameFormat::Rgb565,
+            speed,
+            running,
+        )
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lcd_play_video(
+    state: State<AppState>,
+    path: String,
+    width: u16,
+    height: u16,
+    rotate: u16,
+    fps: u32,
+    loop_video: bool,
+) -> Result<(), String> {
+    let vid_path = PathBuf::from(&path);
+    if !vid_path.exists() {
+        return Err(format!("No existe el video: {path}"));
+    }
+    {
+        let mut prof = state.profile.lock().unwrap();
+        prof.lcd = Some(SavedLcd::Video {
+            path: path.clone(),
+            width,
+            height,
+            rotate,
+            fps,
+            loop_video,
+        });
+        save_profile(&prof);
+    }
+    state.spawn_lcd("Video", move |running| {
+        let lcd = ThermalrightLcd::open()?;
+        let _ = lcd.handshake();
+        play_video(&lcd, &vid_path, width, height, rotate, fps, loop_video, running)
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lcd_start_monitor(
+    state: State<AppState>,
+    monitor_index: usize,
+    width: u16,
+    height: u16,
+    rotate: u16,
+    fps: u32,
+    crop: Option<CropRect>,
+) -> Result<(), String> {
+    {
+        let mut prof = state.profile.lock().unwrap();
+        prof.lcd = Some(SavedLcd::Monitor {
+            monitor_index,
+            width,
+            height,
+            rotate,
+            fps,
+            crop,
+        });
+        save_profile(&prof);
+    }
+    state.spawn_lcd("Mini monitor", move |running| {
+        let lcd = ThermalrightLcd::open()?;
+        let _ = lcd.handshake();
+        stream_monitor(&lcd, monitor_index, width, height, rotate, fps, crop, running)
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lcd_start_pet(
+    state: State<AppState>,
+    width: u16,
+    height: u16,
+    rotate: u16,
+) -> Result<(), String> {
+    {
+        let mut prof = state.profile.lock().unwrap();
+        prof.lcd = Some(SavedLcd::Pet {
+            width,
+            height,
+            rotate,
+        });
+        save_profile(&prof);
+    }
+    let controller = state.pet.clone();
+    state.spawn_lcd("Mascota", move |running| {
+        let lcd = ThermalrightLcd::open()?;
+        let _ = lcd.handshake();
+        run_pet_loop(&lcd, controller, width, height, rotate, running)
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn pet_get_config(state: State<AppState>) -> PetConfig {
+    state.profile.lock().unwrap().pet.clone()
+}
+
+#[tauri::command]
+fn pet_save_config(state: State<AppState>, config: PetConfig) -> Result<(), String> {
+    state.pet.apply_config(&config);
+    let mut prof = state.profile.lock().unwrap();
+    prof.pet = config;
+    save_profile(&prof);
+    Ok(())
+}
+
+#[tauri::command]
+fn pet_set_layout(state: State<AppState>, layout: PetLayout) -> Result<(), String> {
+    state.pet.set_layout(layout);
+    let mut prof = state.profile.lock().unwrap();
+    prof.pet.layout = state.pet.get_layout();
+    save_profile(&prof);
+    Ok(())
+}
+
+#[tauri::command]
+fn pet_trigger_emotion(
+    state: State<AppState>,
+    emotion: String,
+    seconds: Option<u64>,
+) -> PetRuntimeState {
+    let emo = PetEmotion::from_str_loose(&emotion);
+    let dur = std::time::Duration::from_secs(seconds.unwrap_or(5).clamp(2, 30));
+    state.pet.trigger_emotion(emo, dur);
+    state.pet.snapshot()
+}
+
+#[tauri::command]
+fn pet_state(state: State<AppState>) -> PetRuntimeState {
+    state.pet.snapshot()
+}
+
+#[tauri::command]
+async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatReply, String> {
+    let (provider, base_url, api_key, model) = {
+        let prof = state.profile.lock().unwrap();
+        (
+            prof.pet.provider.clone(),
+            prof.pet.base_url.clone(),
+            prof.pet.api_key.clone(),
+            prof.pet.model.clone(),
+        )
+    };
+    let ctrl = state.pet.clone();
+    ctrl.trigger_emotion(PetEmotion::Thinking, std::time::Duration::from_secs(25));
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        ask_pet_ai(&provider, &base_url, &api_key, &model, &message)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match res {
+        Ok(reply) => {
+            ctrl.trigger_emotion(reply.emotion, std::time::Duration::from_secs(6));
+            Ok(reply)
+        }
+        Err(e) => {
+            ctrl.trigger_emotion(PetEmotion::Sleep, std::time::Duration::from_secs(1));
+            Err(e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+async fn rgb_discover() -> Result<Vec<RgbDeviceInfo>, String> {
+    tauri::async_runtime::spawn_blocking(rgb::discover_all)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn rgb_get_state(
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, RgbApplyParams>, String> {
+    let mut map = state.profile.lock().unwrap().rgb.clone();
+    if let Ok(Some(live_fury)) = tauri::async_runtime::spawn_blocking(rgb::fury::read_current_state).await {
+        map.insert("fury:smbus".into(), live_fury);
+    }
+    Ok(map)
+}
+
+#[tauri::command]
+async fn rgb_apply(
+    state: State<'_, AppState>,
+    device_ids: Vec<String>,
+    params: RgbApplyParams,
+) -> Result<String, String> {
+    let ids = device_ids.clone();
+    let p = params.clone();
+    let (ok_ids, ok_msgs, err_msgs) = tauri::async_runtime::spawn_blocking(move || {
+        let mut ok_ids = Vec::new();
+        let mut ok_msgs = Vec::new();
+        let mut err_msgs = Vec::new();
+        for id in &ids {
+            match rgb::apply_to_device(id, &p) {
+                Ok(msg) => {
+                    ok_ids.push(id.clone());
+                    ok_msgs.push(msg);
+                }
+                Err(e) => err_msgs.push(format!("{id}: {e}")),
+            }
+        }
+        (ok_ids, ok_msgs, err_msgs)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if !ok_ids.is_empty() {
+        let mut prof = state.profile.lock().unwrap();
+        for id in ok_ids {
+            prof.rgb.insert(id, params.clone());
+        }
+        save_profile(&prof);
+    }
+
+    if ok_msgs.is_empty() && !err_msgs.is_empty() {
+        Err(err_msgs.join(" | "))
+    } else if !err_msgs.is_empty() {
+        Ok(format!("{} (Aviso: {})", ok_msgs.join(" · "), err_msgs.join(" | ")))
+    } else {
+        Ok(ok_msgs.join(" · "))
+    }
+}
+
+#[tauri::command]
+fn get_ui_prefs(state: State<AppState>) -> UiPrefs {
+    state.profile.lock().unwrap().ui.clone()
+}
+
+#[tauri::command]
+fn save_ui_prefs(state: State<AppState>, prefs: UiPrefs) -> Result<(), String> {
+    let mut prof = state.profile.lock().unwrap();
+    prof.ui = prefs;
+    save_profile(&prof);
+    Ok(())
+}
+
+#[tauri::command]
+async fn vdd_status() -> Result<VddStatus, String> {
+    tauri::async_runtime::spawn_blocking(vdd::get_vdd_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn vdd_install() -> Result<VddStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| vdd::install_vdd().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn vdd_toggle(enable: bool) -> Result<VddStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || vdd::toggle_vdd(enable).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_autostart() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut cmd = Command::new("schtasks");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.args(["/Query", "/TN", "LightRGB"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_autostart(enabled: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new("schtasks");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let tr = format!("\"{}\" --minimized", exe.display());
+            let out = cmd
+                .args([
+                    "/Create",
+                    "/TN",
+                    "LightRGB",
+                    "/TR",
+                    &tr,
+                    "/SC",
+                    "ONLOGON",
+                    "/RL",
+                    "HIGHEST",
+                    "/F",
+                ])
+                .output()
+                .map_err(|e| format!("Error ejecutando schtasks: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "No se pudo activar el inicio automático: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            Ok(true)
+        } else {
+            let _ = cmd.args(["/Delete", "/TN", "LightRGB", "/F"]).output();
+            let mut old = Command::new("schtasks");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                old.creation_flags(0x08000000);
+            }
+            let _ = old.args(["/Delete", "/TN", "LightVoltio", "/F"]).output();
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(lp_attrs: *const c_void, b_initial_owner: i32, lp_name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(lp_class: *const u16, lp_window: *const u16) -> isize;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Devuelve `Some(handle)` si somos la única instancia; `None` si ya hay otra abierta (y la trae al frente).
+    pub fn acquire_or_focus() -> Option<*mut c_void> {
+        let name = to_wide("Global\\LightRGB_SingleInstance_v1");
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+        if !handle.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            let title = to_wide("Light RGB");
+            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if hwnd != 0 {
+                unsafe {
+                    ShowWindow(hwnd, SW_SHOW);
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                }
+            }
+            return None;
+        }
+        Some(handle)
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    let _instance_guard = match single_instance::acquire_or_focus() {
+        Some(h) => h,
+        None => return,
+    };
+
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let initial_profile = load_profile();
+    let pet_ctrl = Arc::new(PetController::new(&initial_profile.pet));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState {
+            lcd_task: Mutex::new(None),
+            profile: Mutex::new(initial_profile.clone()),
+            pet: pet_ctrl,
+        })
+        .setup(move |app| {
+            // Restaurar perfil guardado al iniciar
+            if let Some(state) = app.try_state::<AppState>() {
+                if let Some(lcd_cfg) = initial_profile.lcd.clone() {
+                    match lcd_cfg {
+                        SavedLcd::Image { path, width, height, transform } => {
+                            let p = PathBuf::from(path);
+                            if p.exists() {
+                                state.spawn_lcd("Imagen", move |running| {
+                                    let lcd = ThermalrightLcd::open()?;
+                                    let _ = lcd.handshake();
+                                    let raw = image::open(&p)?;
+                                    let img = prepare_image_for_panel(
+                                        &raw,
+                                        width,
+                                        height,
+                                        &transform,
+                                        image::imageops::FilterType::Lanczos3,
+                                    );
+                                    hold_static_image(&lcd, &img, width, height, FrameFormat::Rgb565, running)
+                                });
+                            }
+                        }
+                        SavedLcd::Gif { path, width, height, transform, speed } => {
+                            let p = PathBuf::from(path);
+                            if p.exists() {
+                                state.spawn_lcd("GIF", move |running| {
+                                    let lcd = ThermalrightLcd::open()?;
+                                    let _ = lcd.handshake();
+                                    play_gif(&lcd, &p, width, height, transform, FrameFormat::Rgb565, speed, running)
+                                });
+                            }
+                        }
+                        SavedLcd::Video { path, width, height, rotate, fps, loop_video } => {
+                            let p = PathBuf::from(path);
+                            if p.exists() {
+                                state.spawn_lcd("Video", move |running| {
+                                    let lcd = ThermalrightLcd::open()?;
+                                    let _ = lcd.handshake();
+                                    play_video(&lcd, &p, width, height, rotate, fps, loop_video, running)
+                                });
+                            }
+                        }
+                        SavedLcd::Monitor { monitor_index, width, height, rotate, fps, crop } => {
+                            state.spawn_lcd("Mini monitor", move |running| {
+                                let lcd = ThermalrightLcd::open()?;
+                                let _ = lcd.handshake();
+                                stream_monitor(&lcd, monitor_index, width, height, rotate, fps, crop, running)
+                            });
+                        }
+                        SavedLcd::Pet { width, height, rotate } => {
+                            let controller = state.pet.clone();
+                            state.spawn_lcd("Mascota", move |running| {
+                                let lcd = ThermalrightLcd::open()?;
+                                let _ = lcd.handshake();
+                                run_pet_loop(&lcd, controller, width, height, rotate, running)
+                            });
+                        }
+                    }
+                }
+
+                if !initial_profile.rgb.is_empty() {
+                    let saved_rgb = initial_profile.rgb.clone();
+                    std::thread::spawn(move || {
+                        for (dev_id, params) in saved_rgb {
+                            let _ = rgb::apply_to_device(&dev_id, &params);
+                        }
+                    });
+                }
+            }
+
+            // Bandeja del sistema
+            let show_i = MenuItem::with_id(app, "show", "Abrir Light RGB", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Light RGB — Pantalla y RGB")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            state.stop_current();
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app)?;
+
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_lcd_status,
+            list_monitors,
+            stop_lcd,
+            lcd_test_pattern,
+            lcd_show_image,
+            lcd_play_gif,
+            lcd_play_video,
+            lcd_start_monitor,
+            lcd_start_pet,
+            pet_get_config,
+            pet_save_config,
+            pet_set_layout,
+            pet_trigger_emotion,
+            pet_state,
+            pet_ask,
+            rgb_discover,
+            rgb_get_state,
+            rgb_apply,
+            vdd_status,
+            vdd_install,
+            vdd_toggle,
+            get_ui_prefs,
+            save_ui_prefs,
+            get_autostart,
+            set_autostart,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Error ejecutando Light RGB");
+}

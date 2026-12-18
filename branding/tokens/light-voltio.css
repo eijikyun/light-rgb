@@ -1,0 +1,28 @@
+/* ==========================================================================
+   Light Voltio — Design Tokens Oficiales
+   Paleta estricta de 3 colores dominantes: Obsidiana, Voltio y Aluminio
+   ========================================================================== */
+
+:root {
+  /* 3 colores dominantes */
+  --lv-obsidiana: #0C0E10;
+  --lv-voltio: #B7F34D;
+  --lv-aluminio: #ECEFF1;
+
+  /* Derivados estructurales (sin introducir un 4to color) */
+  --lv-obsidiana-panel: #121518;
+  --lv-obsidiana-superficie: #181C21;
+  --lv-obsidiana-borde: #252B33;
+  --lv-aluminio-suave: #8B95A1;
+  --lv-aluminio-borde: #D0D7DE;
+  --lv-voltio-tenue: rgba(183, 243, 77, 0.12);
+
+  /* Tipografía */
+  --lv-font-display: 'Audiowide', sans-serif;
+  --lv-font-ui: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+
+  /* Geometría */
+  --lv-radius-sm: 6px;
+  --lv-radius-md: 10px;
+  --lv-radius-icon: 20%;
+}

@@ -1,0 +1,1320 @@
+use crate::config::{PetAppRule, PetConfig, PetLayout};
+use crate::protocol::{
+    ThermalrightLcd, apply_rotation, build_rgb565_packet_from_rgba32,
+};
+use anyhow::{Context, Result, bail};
+use image::codecs::gif::GifDecoder;
+use image::imageops::FilterType;
+use image::{AnimationDecoder, DynamicImage, Rgba, RgbaImage};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PetEmotion {
+    Sleep,
+    Happy,
+    Curious,
+    Surprised,
+    Thinking,
+    Love,
+    Sad,
+    Angry,
+    Minecraft,
+    Gaming,
+}
+
+impl PetEmotion {
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "happy" | "feliz" | "joy" | "playful" | "jugueton" => Self::Happy,
+            "curious" | "curioso" | "question" => Self::Curious,
+            "surprised" | "sorprendido" | "shock" | "wow" => Self::Surprised,
+            "thinking" | "pensando" => Self::Thinking,
+            "love" | "amor" | "carino" | "cariño" | "purr" | "ronroneo" => Self::Love,
+            "sad" | "triste" => Self::Sad,
+            "angry" | "enojado" | "molesto" => Self::Angry,
+            "minecraft" | "blocks" | "bloques" => Self::Minecraft,
+            "gaming" | "game" | "juego" => Self::Gaming,
+            _ => Self::Sleep,
+        }
+    }
+
+    pub fn key_name(&self) -> &'static str {
+        match self {
+            Self::Sleep => "sleep",
+            Self::Happy => "happy",
+            Self::Curious => "curious",
+            Self::Surprised => "surprised",
+            Self::Thinking => "thinking",
+            Self::Love => "love",
+            Self::Sad => "sad",
+            Self::Angry => "angry",
+            Self::Minecraft => "minecraft",
+            Self::Gaming => "gaming",
+        }
+    }
+
+    pub fn label_es(&self) -> &'static str {
+        match self {
+            Self::Sleep => "Durmiendo",
+            Self::Happy => "Feliz",
+            Self::Curious => "Curioso",
+            Self::Surprised => "Sorprendido",
+            Self::Thinking => "Pensando…",
+            Self::Love => "Cariñoso",
+            Self::Sad => "Triste",
+            Self::Angry => "Gruñón",
+            Self::Minecraft => "Jugando Minecraft",
+            Self::Gaming => "Modo Gaming",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PetRuntimeState {
+    pub emotion: PetEmotion,
+    pub label: String,
+    pub detected_game: Option<String>,
+    pub active_sprite: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PetChatReply {
+    pub reply: String,
+    pub emotion: PetEmotion,
+    pub label: String,
+}
+
+pub struct PetController {
+    inner: Mutex<PetInner>,
+}
+
+struct PetInner {
+    reaction: Option<(PetEmotion, Instant, Duration)>,
+    detect_games: bool,
+    detected_match: Option<(PetEmotion, String, Option<String>)>,
+    custom_sprites: HashMap<String, String>,
+    app_rules: Vec<PetAppRule>,
+    layout: PetLayout,
+}
+
+impl PetController {
+    pub fn new(cfg: &PetConfig) -> Self {
+        Self {
+            inner: Mutex::new(PetInner {
+                reaction: None,
+                detect_games: cfg.detect_games,
+                detected_match: None,
+                custom_sprites: cfg.custom_sprites.clone(),
+                app_rules: cfg.app_rules.clone(),
+                layout: cfg.layout,
+            }),
+        }
+    }
+
+    pub fn apply_config(&self, cfg: &PetConfig) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.detect_games = cfg.detect_games;
+            g.custom_sprites = cfg.custom_sprites.clone();
+            g.app_rules = cfg.app_rules.clone();
+            g.layout = cfg.layout;
+            if !cfg.detect_games {
+                g.detected_match = None;
+            }
+        }
+    }
+
+    pub fn set_layout(&self, layout: PetLayout) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.layout = PetLayout {
+                offset_x: layout.offset_x.clamp(-1.0, 1.0),
+                offset_y: layout.offset_y.clamp(-1.0, 1.0),
+                scale: layout.scale.clamp(0.4, 1.8),
+            };
+        }
+    }
+
+    pub fn get_layout(&self) -> PetLayout {
+        self.inner.lock().map(|g| g.layout).unwrap_or_default()
+    }
+
+    pub fn get_app_rules(&self) -> (bool, Vec<PetAppRule>) {
+        self.inner
+            .lock()
+            .map(|g| (g.detect_games, g.app_rules.clone()))
+            .unwrap_or((true, Vec::new()))
+    }
+
+    /// Activa un movimiento/expresión temporal que luego vuelve orgánicamente a la posición de descanso.
+    pub fn trigger_emotion(&self, emotion: PetEmotion, duration: Duration) {
+        if let Ok(mut g) = self.inner.lock() {
+            if emotion == PetEmotion::Sleep {
+                g.reaction = None;
+            } else {
+                g.reaction = Some((emotion, Instant::now(), duration));
+            }
+        }
+    }
+
+    pub fn update_detected_match(&self, detected: Option<(PetEmotion, String, Option<String>)>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.detected_match = detected;
+        }
+    }
+
+    pub fn current_target(&self) -> (PetEmotion, Option<String>, Option<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some((emo, started, dur)) = g.reaction {
+                if started.elapsed() < dur {
+                    let sprite = g.custom_sprites.get(emo.key_name()).cloned();
+                    let game_name = g.detected_match.as_ref().map(|x| x.1.clone());
+                    return (emo, game_name, sprite);
+                } else {
+                    g.reaction = None;
+                }
+            }
+            if g.detect_games {
+                if let Some((emo, name, rule_sprite)) = g.detected_match.clone() {
+                    let sprite = rule_sprite
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| g.custom_sprites.get(emo.key_name()).cloned());
+                    return (emo, Some(name), sprite);
+                }
+            }
+            let sleep_sprite = g.custom_sprites.get("sleep").cloned();
+            return (PetEmotion::Sleep, None, sleep_sprite);
+        }
+        (PetEmotion::Sleep, None, None)
+    }
+
+    pub fn snapshot(&self) -> PetRuntimeState {
+        let (emotion, detected_game, active_sprite) = self.current_target();
+        PetRuntimeState {
+            emotion,
+            label: emotion.label_es().to_string(),
+            detected_game,
+            active_sprite,
+        }
+    }
+}
+
+/* ============================================================================
+ * Detector ligero de juegos activos (Windows EnumWindows, <0.5ms, 0 procesos)
+ * ========================================================================== */
+
+#[cfg(windows)]
+mod win_detect {
+    use super::PetEmotion;
+    use crate::config::PetAppRule;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(
+            lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+            l_param: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+    }
+
+    unsafe extern "system" fn collect_cb(hwnd: isize, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len > 0 {
+                let title = String::from_utf16_lossy(&buf[..len as usize]);
+                let list = &mut *(lparam as *mut Vec<String>);
+                list.push(title);
+            }
+            1
+        }
+    }
+
+    pub fn detect_running_app(rules: &[PetAppRule]) -> Option<(PetEmotion, String, Option<String>)> {
+        let mut titles: Vec<String> = Vec::new();
+        unsafe {
+            EnumWindows(collect_cb, (&mut titles as *mut Vec<String>) as isize);
+        }
+
+        // Prioridad 1: Reglas personalizadas del usuario
+        for rule in rules {
+            let needle = rule.match_text.trim().to_lowercase();
+            if needle.is_empty() {
+                continue;
+            }
+            for title in &titles {
+                if title.to_lowercase().contains(&needle) {
+                    let emo = PetEmotion::from_str_loose(&rule.emotion);
+                    return Some((emo, rule.match_text.trim().to_string(), rule.sprite_path.clone()));
+                }
+            }
+        }
+
+        // Prioridad 2: Minecraft
+        for title in &titles {
+            let lower = title.to_lowercase();
+            if lower.contains("minecraft")
+                || lower.contains("lunar client")
+                || lower.contains("badlion")
+                || lower.contains("feather client")
+            {
+                return Some((PetEmotion::Minecraft, "Minecraft".to_string(), None));
+            }
+        }
+
+        // Prioridad 3: Otros juegos populares
+        let known_games: &[(&str, &str)] = &[
+            ("arc raiders", "ARC Raiders"),
+            ("pioneergame", "ARC Raiders"),
+            ("valorant", "VALORANT"),
+            ("counter-strike", "Counter-Strike 2"),
+            ("league of legends", "League of Legends"),
+            ("fortnite", "Fortnite"),
+            ("elden ring", "Elden Ring"),
+            ("cyberpunk 2077", "Cyberpunk 2077"),
+            ("grand theft auto", "GTA V"),
+            ("hollow knight", "Hollow Knight"),
+            ("stardew valley", "Stardew Valley"),
+            ("terraria", "Terraria"),
+            ("rocket league", "Rocket League"),
+            ("apex legends", "Apex Legends"),
+            ("overwatch", "Overwatch 2"),
+            ("roblox", "Roblox"),
+            ("genshin impact", "Genshin Impact"),
+            ("dota 2", "Dota 2"),
+        ];
+        for title in &titles {
+            let lower = title.to_lowercase();
+            for (needle, pretty) in known_games {
+                if lower.contains(needle) {
+                    return Some((PetEmotion::Gaming, (*pretty).to_string(), None));
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(not(windows))]
+mod win_detect {
+    use super::PetEmotion;
+    use crate::config::PetAppRule;
+    pub fn detect_running_app(_rules: &[PetAppRule]) -> Option<(PetEmotion, String, Option<String>)> {
+        None
+    }
+}
+
+/* ============================================================================
+ * Cliente Multi-Proveedor OpenAI-compatible (OpenRouter, NanoGPT, OpenAI,
+ * Gemini, Groq, DeepSeek, xAI, Ollama y URLs personalizadas)
+ * ========================================================================== */
+
+fn resolve_endpoint(provider: &str, custom_base: &str) -> String {
+    let raw = custom_base.trim();
+    if !raw.is_empty() {
+        let trimmed = raw.trim_end_matches('/');
+        if trimmed.ends_with("/chat/completions") {
+            return trimmed.to_string();
+        }
+        return format!("{trimmed}/chat/completions");
+    }
+    match provider.trim().to_lowercase().as_str() {
+        "nanogpt" => "https://nano-gpt.com/api/v1/chat/completions".to_string(),
+        "openai" => "https://api.openai.com/v1/chat/completions".to_string(),
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions".to_string(),
+        "groq" => "https://api.groq.com/openai/v1/chat/completions".to_string(),
+        "deepseek" => "https://api.deepseek.com/chat/completions".to_string(),
+        "xai" => "https://api.x.ai/v1/chat/completions".to_string(),
+        "ollama" => "http://localhost:11434/v1/chat/completions".to_string(),
+        _ => "https://openrouter.ai/api/v1/chat/completions".to_string(),
+    }
+}
+
+pub fn ask_pet_ai(
+    provider: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    user_message: &str,
+) -> Result<PetChatReply> {
+    let endpoint = resolve_endpoint(provider, base_url);
+    let is_local = provider.eq_ignore_ascii_case("ollama")
+        || endpoint.starts_with("http://localhost")
+        || endpoint.starts_with("http://127.0.0.1");
+
+    let key = api_key.trim();
+    if key.is_empty() && !is_local {
+        bail!("Falta configurar la API Key en Ajustes.");
+    }
+
+    let model = if model.trim().is_empty() {
+        "google/gemini-2.0-flash-001"
+    } else {
+        model.trim()
+    };
+
+    let system_prompt = "Eres un gatito mascota digital que vive en la pequeña pantalla LCD del PC del usuario. \
+Responde siempre en español, con tono tierno, breve (1 o 2 frases cortas) y divertido. \
+DEBES responder EXCLUSIVAMENTE con un objeto JSON válido sin texto extra, con esta forma exacta: \
+{\"reply\": \"tu respuesta corta\", \"emotion\": \"una_de_estas\"} \
+donde \"emotion\" SOLO puede ser una de: happy, curious, surprised, love, sad, angry, sleep, minecraft, gaming. \
+Elige la emoción que mejor reaccione a lo que dijo el usuario.";
+
+    let payload = serde_json::json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_message }
+        ],
+        "temperature": 0.7,
+        "max_tokens": 180
+    });
+
+    let mut req = ureq::post(&endpoint)
+        .set("Content-Type", "application/json")
+        .timeout(Duration::from_secs(25));
+
+    if !key.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {key}"));
+    }
+    if provider.eq_ignore_ascii_case("openrouter") || endpoint.contains("openrouter.ai") {
+        req = req
+            .set("HTTP-Referer", "https://lightrgb.local")
+            .set("X-Title", "Light RGB");
+    }
+
+    let resp = req
+        .send_json(payload)
+        .map_err(|e| anyhow::anyhow!("Error IA ({provider} @ {endpoint}): {e}"))?;
+
+    let body: serde_json::Value = resp
+        .into_json()
+        .context("No se pudo leer la respuesta JSON del proveedor IA")?;
+
+    let raw_content = body["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim();
+
+    if raw_content.is_empty() {
+        bail!("El proveedor IA devolvió una respuesta vacía.");
+    }
+
+    let json_slice = if let (Some(s), Some(e)) = (raw_content.find('{'), raw_content.rfind('}')) {
+        &raw_content[s..=e]
+    } else {
+        raw_content
+    };
+
+    let (reply, emotion) = if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_slice) {
+        let r = v["reply"]
+            .as_str()
+            .unwrap_or(raw_content)
+            .trim()
+            .to_string();
+        let e = v["emotion"]
+            .as_str()
+            .map(PetEmotion::from_str_loose)
+            .unwrap_or(PetEmotion::Happy);
+        (r, e)
+    } else {
+        (raw_content.to_string(), PetEmotion::Happy)
+    };
+
+    Ok(PetChatReply {
+        reply,
+        emotion,
+        label: emotion.label_es().to_string(),
+    })
+}
+
+/* ============================================================================
+ * Rig orgánico de la cabeza del gatito (interpolación suave hacia descanso)
+ * ========================================================================== */
+
+struct CatRig {
+    head_y: f32,
+    head_x: f32,
+    ear_perk: f32,      // 0 = relajadas/dormido, 1 = alertas, -0.4 = agachadas
+    eye_open: f32,      // 0 = dormido (curva u), 1 = abierto, 1.25 = sorprendido
+    eye_happy: f32,     // 0..1 = curva feliz ^ ^
+    pupil_x: f32,       // -1..1
+    pupil_y: f32,       // -1..1
+    mouth_open: f32,    // 0..1
+    blush: f32,         // 0..1
+    brow_angry: f32,    // 0..1
+    zzz_alpha: f32,
+    mc_alpha: f32,
+    gaming_alpha: f32,
+    heart_alpha: f32,
+    sparkle_alpha: f32,
+    think_alpha: f32,
+    question_alpha: f32,
+    glow_r: f32,
+    glow_g: f32,
+    glow_b: f32,
+}
+
+impl Default for CatRig {
+    fn default() -> Self {
+        Self {
+            head_y: 6.0,
+            head_x: 0.0,
+            ear_perk: 0.0,
+            eye_open: 0.0,
+            eye_happy: 0.0,
+            pupil_x: 0.0,
+            pupil_y: 0.0,
+            mouth_open: 0.0,
+            blush: 0.15,
+            brow_angry: 0.0,
+            zzz_alpha: 1.0,
+            mc_alpha: 0.0,
+            gaming_alpha: 0.0,
+            heart_alpha: 0.0,
+            sparkle_alpha: 0.0,
+            think_alpha: 0.0,
+            question_alpha: 0.0,
+            glow_r: 70.0,
+            glow_g: 95.0,
+            glow_b: 195.0,
+        }
+    }
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+impl CatRig {
+    fn step(&mut self, target: PetEmotion, t: f32, dt: f32) {
+        // Amortiguación exponencial suave para transiciones orgánicas siempre hacia descanso
+        let k = 1.0 - (-5.2 * dt).exp();
+        let k_slow = 1.0 - (-3.4 * dt).exp();
+
+        let (
+            hy, hx, ear, e_open, e_happy, px, py, m_open, blush, brow,
+            zzz, mc, gam, heart, spk, thk, qst, (gr, gg, gb),
+        ) = match target {
+            PetEmotion::Sleep => (
+                6.0 + (t * 1.6).sin() * 3.2,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.22,
+                0.0,
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                (75.0, 90.0, 190.0),
+            ),
+            PetEmotion::Happy => (
+                -4.0 + (t * 5.2).sin().abs() * -7.0,
+                (t * 2.6).sin() * 3.0,
+                1.0,
+                0.15,
+                1.0,
+                0.0,
+                0.0,
+                0.55,
+                0.85,
+                0.0,
+                0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                (0.0, 220.0, 255.0),
+            ),
+            PetEmotion::Curious => (
+                -2.0 + (t * 2.2).sin() * 2.5,
+                (t * 1.4).sin() * 5.0,
+                0.85,
+                1.0,
+                0.0,
+                (t * 1.6).sin() * 0.65,
+                -0.15,
+                0.15,
+                0.25,
+                0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                (140.0, 95.0, 255.0),
+            ),
+            PetEmotion::Surprised => (
+                -8.0 + (t * 7.0).sin() * 2.2,
+                0.0,
+                1.25,
+                1.25,
+                0.0,
+                0.0,
+                0.0,
+                0.95,
+                0.45,
+                0.0,
+                0.0, 0.0, 0.0, 0.0, 0.6, 0.0, 0.0,
+                (255.0, 180.0, 40.0),
+            ),
+            PetEmotion::Thinking => (
+                -2.0 + (t * 2.0).sin() * 2.0,
+                (t * 1.1).sin() * 3.0,
+                0.7,
+                0.95,
+                0.0,
+                0.55 + (t * 1.4).sin() * 0.25,
+                -0.55,
+                0.0,
+                0.2,
+                0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                (0.0, 210.0, 255.0),
+            ),
+            PetEmotion::Love => (
+                -3.0 + (t * 3.2).sin() * 3.5,
+                (t * 2.2).sin() * 4.0,
+                0.9,
+                0.1,
+                1.0,
+                0.0,
+                0.0,
+                0.35,
+                1.0,
+                0.0,
+                0.0, 0.0, 0.0, 1.0, 0.35, 0.0, 0.0,
+                (255.0, 55.0, 145.0),
+            ),
+            PetEmotion::Sad => (
+                7.0 + (t * 1.5).sin() * 1.8,
+                0.0,
+                -0.45,
+                0.8,
+                0.0,
+                0.0,
+                0.45,
+                0.0,
+                0.15,
+                0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                (60.0, 120.0, 220.0),
+            ),
+            PetEmotion::Angry => (
+                -1.0 + (t * 9.0).sin() * 1.5,
+                0.0,
+                -0.3,
+                0.95,
+                0.0,
+                0.0,
+                0.0,
+                0.3,
+                0.55,
+                1.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                (255.0, 55.0, 80.0),
+            ),
+            PetEmotion::Minecraft => (
+                -5.0 + (t * 3.6).sin() * 3.5,
+                (t * 1.8).sin() * 4.5,
+                0.95,
+                1.0,
+                0.0,
+                (t * 2.1).sin() * 0.55,
+                0.35,
+                0.25,
+                0.45,
+                0.0,
+                0.0, 1.0, 0.0, 0.0, 0.35, 0.0, 0.0,
+                (45.0, 215.0, 110.0),
+            ),
+            PetEmotion::Gaming => (
+                -3.0 + (t * 3.2).sin() * 2.8,
+                (t * 1.9).sin() * 3.0,
+                0.85,
+                1.0,
+                0.0,
+                (t * 2.6).sin() * 0.5,
+                0.1,
+                0.2,
+                0.35,
+                0.0,
+                0.0, 0.0, 1.0, 0.0, 0.4, 0.0, 0.0,
+                (0.0, 229.0, 255.0),
+            ),
+        };
+
+        self.head_y = lerp(self.head_y, hy, k);
+        self.head_x = lerp(self.head_x, hx, k);
+        self.ear_perk = lerp(self.ear_perk, ear, k);
+        self.eye_open = lerp(self.eye_open, e_open, k);
+        self.eye_happy = lerp(self.eye_happy, e_happy, k);
+        self.pupil_x = lerp(self.pupil_x, px, k);
+        self.pupil_y = lerp(self.pupil_y, py, k);
+        self.mouth_open = lerp(self.mouth_open, m_open, k);
+        self.blush = lerp(self.blush, blush, k_slow);
+        self.brow_angry = lerp(self.brow_angry, brow, k);
+        self.zzz_alpha = lerp(self.zzz_alpha, zzz, k_slow);
+        self.mc_alpha = lerp(self.mc_alpha, mc, k_slow);
+        self.gaming_alpha = lerp(self.gaming_alpha, gam, k_slow);
+        self.heart_alpha = lerp(self.heart_alpha, heart, k_slow);
+        self.sparkle_alpha = lerp(self.sparkle_alpha, spk, k_slow);
+        self.think_alpha = lerp(self.think_alpha, thk, k_slow);
+        self.question_alpha = lerp(self.question_alpha, qst, k_slow);
+        self.glow_r = lerp(self.glow_r, gr, k_slow);
+        self.glow_g = lerp(self.glow_g, gg, k_slow);
+        self.glow_b = lerp(self.glow_b, gb, k_slow);
+    }
+}
+
+/* ============================================================================
+ * Primitivas 2D anti-aliased para dibujar el gatito y props en el panel LCD
+ * ========================================================================== */
+
+fn blend_px(img: &mut RgbaImage, x: i32, y: i32, r: u8, g: u8, b: u8, alpha: f32) {
+    if x < 0 || y < 0 || x >= img.width() as i32 || y >= img.height() as i32 {
+        return;
+    }
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 {
+        return;
+    }
+    let p = img.get_pixel_mut(x as u32, y as u32);
+    let inv = 1.0 - a;
+    p[0] = (p[0] as f32 * inv + r as f32 * a).round() as u8;
+    p[1] = (p[1] as f32 * inv + g as f32 * a).round() as u8;
+    p[2] = (p[2] as f32 * inv + b as f32 * a).round() as u8;
+    p[3] = 255;
+}
+
+fn fill_ellipse(img: &mut RgbaImage, cx: f32, cy: f32, rx: f32, ry: f32, col: [u8; 3], alpha: f32) {
+    if rx <= 0.5 || ry <= 0.5 || alpha <= 0.005 {
+        return;
+    }
+    let x0 = (cx - rx - 2.0).floor() as i32;
+    let x1 = (cx + rx + 2.0).ceil() as i32;
+    let y0 = (cy - ry - 2.0).floor() as i32;
+    let y1 = (cy + ry + 2.0).ceil() as i32;
+    for y in y0..=y1 {
+        let dy = (y as f32 - cy) / ry;
+        for x in x0..=x1 {
+            let dx = (x as f32 - cx) / rx;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d < 1.06 {
+                let edge = ((1.04 - d) * rx.min(ry) * 0.7).clamp(0.0, 1.0);
+                blend_px(img, x, y, col[0], col[1], col[2], edge * alpha);
+            }
+        }
+    }
+}
+
+fn fill_triangle(
+    img: &mut RgbaImage,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    col: [u8; 3],
+    alpha: f32,
+) {
+    if alpha <= 0.005 {
+        return;
+    }
+    let min_x = p0.0.min(p1.0).min(p2.0).floor() as i32 - 1;
+    let max_x = p0.0.max(p1.0).max(p2.0).ceil() as i32 + 1;
+    let min_y = p0.1.min(p1.1).min(p2.1).floor() as i32 - 1;
+    let max_y = p0.1.max(p1.1).max(p2.1).ceil() as i32 + 1;
+
+    fn edge_fn(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+        (c.0 - a.0) * (b.1 - a.1) - (c.1 - a.1) * (b.0 - a.0)
+    }
+
+    let area = edge_fn(p0, p1, p2);
+    if area.abs() < 1e-3 {
+        return;
+    }
+    let sign = area.signum();
+
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let p = (x as f32 + 0.5, y as f32 + 0.5);
+            let w0 = edge_fn(p1, p2, p) * sign;
+            let w1 = edge_fn(p2, p0, p) * sign;
+            let w2 = edge_fn(p0, p1, p) * sign;
+            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                blend_px(img, x, y, col[0], col[1], col[2], alpha);
+            }
+        }
+    }
+}
+
+fn draw_thick_line(
+    img: &mut RgbaImage,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    col: [u8; 3],
+    alpha: f32,
+) {
+    if alpha <= 0.005 {
+        return;
+    }
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let steps = (len * 1.5).ceil() as i32;
+    let r = (thickness * 0.5).max(0.8);
+    for i in 0..=steps {
+        let f = i as f32 / steps as f32;
+        let px = x0 + dx * f;
+        let py = y0 + dy * f;
+        fill_ellipse(img, px, py, r, r, col, alpha);
+    }
+}
+
+fn draw_arc(
+    img: &mut RgbaImage,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    a0: f32,
+    a1: f32,
+    thickness: f32,
+    col: [u8; 3],
+    alpha: f32,
+) {
+    if alpha <= 0.005 {
+        return;
+    }
+    let steps = 24;
+    let r = (thickness * 0.5).max(1.0);
+    for i in 0..=steps {
+        let f = i as f32 / steps as f32;
+        let ang = a0 + (a1 - a0) * f;
+        let px = cx + ang.cos() * rx;
+        let py = cy + ang.sin() * ry;
+        fill_ellipse(img, px, py, r, r, col, alpha);
+    }
+}
+
+fn fill_rect(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, col: [u8; 3], alpha: f32) {
+    if alpha <= 0.005 {
+        return;
+    }
+    for py in y..(y + h) {
+        for px in x..(x + w) {
+            blend_px(img, px, py, col[0], col[1], col[2], alpha);
+        }
+    }
+}
+
+fn draw_mc_block(img: &mut RgbaImage, cx: f32, cy: f32, size: i32, is_diamond: bool, alpha: f32) {
+    if alpha <= 0.02 {
+        return;
+    }
+    let x0 = cx.round() as i32 - size / 2;
+    let y0 = cy.round() as i32 - size / 2;
+    let s = size;
+    // Sombra sutil
+    fill_rect(img, x0 + 3, y0 + 3, s, s, [4, 6, 10], alpha * 0.55);
+
+    if is_diamond {
+        // Bloque de piedra con mena de diamante pixelada
+        fill_rect(img, x0, y0, s, s, [110, 118, 128], alpha);
+        fill_rect(img, x0, y0, s, 3, [145, 155, 168], alpha);
+        fill_rect(img, x0, y0 + s - 3, s, 3, [72, 78, 88], alpha);
+        let p = (s / 5).max(3);
+        fill_rect(img, x0 + p, y0 + p, p, p, [40, 235, 245], alpha);
+        fill_rect(img, x0 + s - p * 2, y0 + p * 2, p, p, [40, 235, 245], alpha);
+        fill_rect(img, x0 + p * 2, y0 + s - p * 2, p, p, [110, 250, 255], alpha);
+    } else {
+        // Bloque clásico de césped y tierra Minecraft
+        let grass_h = (s as f32 * 0.34).round() as i32;
+        fill_rect(img, x0, y0, s, s, [126, 86, 54], alpha); // Tierra
+        fill_rect(img, x0, y0, s, grass_h, [74, 184, 72], alpha); // Césped superior
+        fill_rect(img, x0, y0, s, 3, [112, 224, 96], alpha); // Brillo superior
+        // Píxeles colgantes de césped
+        let p = (s / 6).max(3);
+        fill_rect(img, x0 + p, y0 + grass_h, p, p, [74, 184, 72], alpha);
+        fill_rect(img, x0 + p * 3, y0 + grass_h, p, p + 1, [62, 162, 62], alpha);
+        fill_rect(img, x0 + p * 4, y0 + grass_h + p * 2, p, p, [96, 62, 38], alpha);
+        fill_rect(img, x0 + p, y0 + grass_h + p * 2, p, p, [148, 104, 68], alpha);
+    }
+    // Borde nítido oscuro
+    fill_rect(img, x0, y0, s, 1, [20, 25, 30], alpha);
+    fill_rect(img, x0, y0 + s - 1, s, 1, [20, 25, 30], alpha);
+    fill_rect(img, x0, y0, 1, s, [20, 25, 30], alpha);
+    fill_rect(img, x0 + s - 1, y0, 1, s, [20, 25, 30], alpha);
+}
+
+fn draw_z_letter(img: &mut RgbaImage, x: f32, y: f32, size: f32, col: [u8; 3], alpha: f32) {
+    let h = size;
+    let w = size * 0.85;
+    let th = (size * 0.18).max(1.8);
+    draw_thick_line(img, x, y, x + w, y, th, col, alpha);
+    draw_thick_line(img, x + w, y, x, y + h, th, col, alpha);
+    draw_thick_line(img, x, y + h, x + w, y + h, th, col, alpha);
+}
+
+fn draw_heart(img: &mut RgbaImage, cx: f32, cy: f32, r: f32, col: [u8; 3], alpha: f32) {
+    fill_ellipse(img, cx - r * 0.55, cy - r * 0.25, r * 0.65, r * 0.65, col, alpha);
+    fill_ellipse(img, cx + r * 0.55, cy - r * 0.25, r * 0.65, r * 0.65, col, alpha);
+    fill_triangle(
+        img,
+        (cx - r * 1.12, cy - r * 0.05),
+        (cx + r * 1.12, cy - r * 0.05),
+        (cx, cy + r * 1.25),
+        col,
+        alpha,
+    );
+}
+
+fn draw_sparkle(img: &mut RgbaImage, cx: f32, cy: f32, size: f32, col: [u8; 3], alpha: f32) {
+    draw_thick_line(img, cx - size, cy, cx + size, cy, 2.2, col, alpha);
+    draw_thick_line(img, cx, cy - size, cx, cy + size, 2.2, col, alpha);
+}
+
+fn render_cat_frame(rig: &CatRig, layout: PetLayout, t: f32, w: u32, h: u32) -> RgbaImage {
+    let mut img = RgbaImage::from_pixel(w, h, Rgba([7, 9, 15, 255]));
+    let cx = w as f32 * (0.5 + layout.offset_x * 0.42) + rig.head_x;
+    let cy = h as f32 * (0.52 + layout.offset_y * 0.42) + rig.head_y;
+    let scale = (w.min(h) as f32 / 240.0).clamp(0.85, 1.25) * layout.scale.clamp(0.4, 1.8);
+
+    // 1. Halo ambiental suave detrás de la cabeza del gatito
+    let glow_r = 96.0 * scale;
+    for py in 0..h {
+        let dy = py as f32 - cy;
+        if dy.abs() > glow_r * 1.3 {
+            continue;
+        }
+        for px in 0..w {
+            let dx = px as f32 - cx;
+            let dist2 = dx * dx + dy * dy;
+            let max2 = (glow_r * 1.25) * (glow_r * 1.25);
+            if dist2 < max2 {
+                let falloff = (1.0 - (dist2 / max2).sqrt()).powi(2) * 0.26;
+                blend_px(
+                    &mut img,
+                    px as i32,
+                    py as i32,
+                    rig.glow_r as u8,
+                    rig.glow_g as u8,
+                    rig.glow_b as u8,
+                    falloff,
+                );
+            }
+        }
+    }
+
+    // 2. Audífonos RGB (si está en modo Gaming)
+    if rig.gaming_alpha > 0.02 {
+        let ga = rig.gaming_alpha;
+        let hue = (t * 0.7).sin() * 0.5 + 0.5;
+        let rgb_accent = [
+            (255.0 * hue) as u8,
+            (225.0 * (1.0 - hue * 0.4)) as u8,
+            255u8,
+        ];
+        // Diadema superior
+        draw_arc(
+            &mut img,
+            cx,
+            cy - 4.0 * scale,
+            72.0 * scale,
+            68.0 * scale,
+            std::f32::consts::PI * 1.08,
+            std::f32::consts::PI * 1.92,
+            8.0 * scale,
+            [36, 44, 62],
+            ga,
+        );
+        // Auriculares laterales
+        fill_ellipse(&mut img, cx - 72.0 * scale, cy + 4.0 * scale, 13.0 * scale, 24.0 * scale, [26, 32, 46], ga);
+        fill_ellipse(&mut img, cx + 72.0 * scale, cy + 4.0 * scale, 13.0 * scale, 24.0 * scale, [26, 32, 46], ga);
+        fill_ellipse(&mut img, cx - 75.0 * scale, cy + 4.0 * scale, 5.0 * scale, 14.0 * scale, rgb_accent, ga);
+        fill_ellipse(&mut img, cx + 75.0 * scale, cy + 4.0 * scale, 5.0 * scale, 14.0 * scale, rgb_accent, ga);
+    }
+
+    // 3. Orejas de gatito (con inclinación orgánica según ear_perk)
+    let fur_outer = [34, 41, 58];
+    let fur_inner = [242, 140, 178];
+    let ear_tip_y = cy - (78.0 + rig.ear_perk * 11.0) * scale;
+    let ear_spread = (50.0 - rig.ear_perk * 5.0) * scale;
+
+    // Oreja izquierda
+    fill_triangle(
+        &mut img,
+        (cx - 56.0 * scale, cy - 26.0 * scale),
+        (cx - ear_spread, ear_tip_y),
+        (cx - 14.0 * scale, cy - 48.0 * scale),
+        fur_outer,
+        1.0,
+    );
+    fill_triangle(
+        &mut img,
+        (cx - 47.0 * scale, cy - 32.0 * scale),
+        (cx - ear_spread + 4.0 * scale, ear_tip_y + 13.0 * scale),
+        (cx - 22.0 * scale, cy - 46.0 * scale),
+        fur_inner,
+        0.78,
+    );
+
+    // Oreja derecha
+    fill_triangle(
+        &mut img,
+        (cx + 56.0 * scale, cy - 26.0 * scale),
+        (cx + ear_spread, ear_tip_y),
+        (cx + 14.0 * scale, cy - 48.0 * scale),
+        fur_outer,
+        1.0,
+    );
+    fill_triangle(
+        &mut img,
+        (cx + 47.0 * scale, cy - 32.0 * scale),
+        (cx + ear_spread - 4.0 * scale, ear_tip_y + 13.0 * scale),
+        (cx + 22.0 * scale, cy - 46.0 * scale),
+        fur_inner,
+        0.78,
+    );
+
+    // 4. Cabeza redondeada del gatito (borde luminoso sutil + rostro)
+    fill_ellipse(&mut img, cx, cy, 66.0 * scale, 56.0 * scale, [54, 65, 92], 0.85);
+    fill_ellipse(&mut img, cx, cy + 1.0 * scale, 63.0 * scale, 53.0 * scale, fur_outer, 1.0);
+    // Mejillas ligeramente más anchas abajo
+    fill_ellipse(&mut img, cx - 22.0 * scale, cy + 16.0 * scale, 42.0 * scale, 34.0 * scale, fur_outer, 1.0);
+    fill_ellipse(&mut img, cx + 22.0 * scale, cy + 16.0 * scale, 42.0 * scale, 34.0 * scale, fur_outer, 1.0);
+
+    // Rayitas de frente sutiles (gatito atigrado minimalista)
+    let stripe_col = [52, 62, 86];
+    draw_thick_line(&mut img, cx, cy - 46.0 * scale, cx, cy - 34.0 * scale, 3.2 * scale, stripe_col, 0.9);
+    draw_thick_line(&mut img, cx - 10.0 * scale, cy - 44.0 * scale, cx - 7.0 * scale, cy - 35.0 * scale, 2.8 * scale, stripe_col, 0.8);
+    draw_thick_line(&mut img, cx + 10.0 * scale, cy - 44.0 * scale, cx + 7.0 * scale, cy - 35.0 * scale, 2.8 * scale, stripe_col, 0.8);
+
+    // 5. Rubor en mejillas
+    if rig.blush > 0.05 {
+        fill_ellipse(&mut img, cx - 35.0 * scale, cy + 14.0 * scale, 11.0 * scale, 6.0 * scale, [255, 110, 165], rig.blush * 0.45);
+        fill_ellipse(&mut img, cx + 35.0 * scale, cy + 14.0 * scale, 11.0 * scale, 6.0 * scale, [255, 110, 165], rig.blush * 0.45);
+    }
+
+    // 6. Ojos expresivos (dormido / feliz ^ ^ / abierto luminoso con pupila y brillo)
+    let eye_y = cy - 4.0 * scale;
+    let eye_lx = cx - 23.0 * scale;
+    let eye_rx = cx + 23.0 * scale;
+    let eye_col = [235, 246, 255];
+
+    if rig.eye_happy > 0.55 {
+        // Ojos felices ^ ^
+        draw_arc(&mut img, eye_lx, eye_y + 4.0 * scale, 12.0 * scale, 10.0 * scale, std::f32::consts::PI * 1.15, std::f32::consts::PI * 1.85, 4.0 * scale, eye_col, 1.0);
+        draw_arc(&mut img, eye_rx, eye_y + 4.0 * scale, 12.0 * scale, 10.0 * scale, std::f32::consts::PI * 1.15, std::f32::consts::PI * 1.85, 4.0 * scale, eye_col, 1.0);
+    } else if rig.eye_open < 0.22 {
+        // Ojos dormidos pacíficos (curva suave hacia abajo u u)
+        draw_arc(&mut img, eye_lx, eye_y - 2.0 * scale, 11.5 * scale, 8.0 * scale, std::f32::consts::PI * 0.15, std::f32::consts::PI * 0.85, 3.6 * scale, [175, 195, 225], 0.95);
+        draw_arc(&mut img, eye_rx, eye_y - 2.0 * scale, 11.5 * scale, 8.0 * scale, std::f32::consts::PI * 0.15, std::f32::consts::PI * 0.85, 3.6 * scale, [175, 195, 225], 0.95);
+    } else {
+        // Ojos abiertos luminosos con parpadeo orgánico natural cada ~4.2s
+        let blink_phase = t % 4.2;
+        let blink = if blink_phase > 4.05 { 0.18 } else { 1.0 };
+        let rx = 12.5 * scale;
+        let ry = (13.5 * rig.eye_open * blink * scale).max(2.5);
+
+        // Iris luminoso (cian en modo normal, verde esmeralda en Minecraft)
+        let iris_col = if rig.mc_alpha > 0.5 {
+            [95, 245, 145]
+        } else {
+            [0, 229, 255]
+        };
+
+        for &ex in &[eye_lx, eye_rx] {
+            fill_ellipse(&mut img, ex, eye_y, rx, ry, iris_col, 1.0);
+            let px = ex + rig.pupil_x * 4.5 * scale;
+            let py = eye_y + rig.pupil_y * 4.0 * scale;
+            fill_ellipse(&mut img, px, py, rx * 0.55, ry * 0.62, [12, 16, 26], 1.0);
+            // Brillo especular
+            if ry > 5.0 {
+                fill_ellipse(&mut img, px - 3.0 * scale, py - 3.5 * scale, 3.2 * scale, 3.2 * scale, [255, 255, 255], 0.95);
+                fill_ellipse(&mut img, px + 3.5 * scale, py + 2.8 * scale, 1.6 * scale, 1.6 * scale, [255, 255, 255], 0.7);
+            }
+        }
+
+        // Cejas gruñonas si está enojado
+        if rig.brow_angry > 0.1 {
+            let ba = rig.brow_angry;
+            draw_thick_line(&mut img, eye_lx - 12.0 * scale, eye_y - 14.0 * scale, eye_lx + 10.0 * scale, eye_y - 7.0 * scale, 4.0 * scale, fur_outer, ba);
+            draw_thick_line(&mut img, eye_rx + 12.0 * scale, eye_y - 14.0 * scale, eye_rx - 10.0 * scale, eye_y - 7.0 * scale, 4.0 * scale, fur_outer, ba);
+        }
+    }
+
+    // 7. Nariz y boca gatuna (:3 / w / o)
+    let nose_y = cy + 9.0 * scale;
+    fill_triangle(
+        &mut img,
+        (cx - 4.5 * scale, nose_y - 2.0 * scale),
+        (cx + 4.5 * scale, nose_y - 2.0 * scale),
+        (cx, nose_y + 3.5 * scale),
+        [255, 138, 178],
+        1.0,
+    );
+
+    if rig.mouth_open > 0.65 {
+        // Boca abierta sorprendida / maullando
+        fill_ellipse(&mut img, cx, nose_y + 11.0 * scale, 5.5 * scale, 7.0 * scale, [245, 110, 145], 0.95);
+    } else {
+        // Boca clásica "w"
+        draw_arc(&mut img, cx - 5.5 * scale, nose_y + 6.5 * scale, 5.5 * scale, 4.5 * scale, 0.15, std::f32::consts::PI * 0.9, 2.4 * scale, [215, 226, 242], 0.95);
+        draw_arc(&mut img, cx + 5.5 * scale, nose_y + 6.5 * scale, 5.5 * scale, 4.5 * scale, 0.1, std::f32::consts::PI * 0.85, 2.4 * scale, [215, 226, 242], 0.95);
+    }
+
+    // Bigotes delicados
+    let wh_col = [120, 136, 164];
+    draw_thick_line(&mut img, cx - 44.0 * scale, cy + 8.0 * scale, cx - 64.0 * scale, cy + 5.0 * scale, 1.8 * scale, wh_col, 0.75);
+    draw_thick_line(&mut img, cx - 44.0 * scale, cy + 15.0 * scale, cx - 65.0 * scale, cy + 17.0 * scale, 1.8 * scale, wh_col, 0.75);
+    draw_thick_line(&mut img, cx + 44.0 * scale, cy + 8.0 * scale, cx + 64.0 * scale, cy + 5.0 * scale, 1.8 * scale, wh_col, 0.75);
+    draw_thick_line(&mut img, cx + 44.0 * scale, cy + 15.0 * scale, cx + 65.0 * scale, cy + 17.0 * scale, 1.8 * scale, wh_col, 0.75);
+
+    // 8. Props animados según estado
+    // 8a. Dormido: burbujas "Z z" flotando suavemente
+    if rig.zzz_alpha > 0.04 {
+        for i in 0..3 {
+            let phase = (t * 0.45 + i as f32 * 0.33) % 1.0;
+            let zx = cx + (46.0 + phase * 22.0 + (phase * 6.0).sin() * 4.0) * scale;
+            let zy = cy - (32.0 + phase * 48.0) * scale;
+            let zsize = (9.0 + phase * 7.0) * scale;
+            let za = (1.0 - (phase - 0.5).abs() * 2.0).clamp(0.0, 1.0) * rig.zzz_alpha;
+            draw_z_letter(&mut img, zx, zy, zsize, [155, 195, 255], za);
+        }
+    }
+
+    // 8b. Minecraft: bloques de césped y diamante flotando / apilándose frente al gatito
+    if rig.mc_alpha > 0.04 {
+        let ma = rig.mc_alpha;
+        let bob1 = (t * 3.4).sin() * 6.0 * scale;
+        let bob2 = (t * 3.4 + 1.5).sin() * 6.0 * scale;
+        let bsize = (28.0 * scale).round() as i32;
+        draw_mc_block(&mut img, cx - 56.0 * scale, cy + 36.0 * scale + bob1, bsize, false, ma);
+        draw_mc_block(&mut img, cx + 56.0 * scale, cy + 32.0 * scale + bob2, (24.0 * scale).round() as i32, true, ma);
+        // Bloque mini subiendo en la parte baja
+        let stack_y = cy + 56.0 * scale - ((t * 2.2).sin().abs() * 10.0 * scale);
+        draw_mc_block(&mut img, cx, stack_y, (20.0 * scale).round() as i32, false, ma);
+    }
+
+    // 8c. Corazones flotantes (Love)
+    if rig.heart_alpha > 0.04 {
+        for i in 0..2 {
+            let phase = (t * 0.7 + i as f32 * 0.5) % 1.0;
+            let side = if i == 0 { -1.0 } else { 1.0 };
+            let hx = cx + side * (56.0 + (phase * 5.0).sin() * 5.0) * scale;
+            let hy = cy - (18.0 + phase * 44.0) * scale;
+            let ha = (1.0 - (phase - 0.5).abs() * 2.0).clamp(0.0, 1.0) * rig.heart_alpha;
+            draw_heart(&mut img, hx, hy, 8.5 * scale, [255, 75, 148], ha);
+        }
+    }
+
+    // 8d. Destellos (Happy / Surprised / Gaming)
+    if rig.sparkle_alpha > 0.04 {
+        let pulse = 0.6 + 0.4 * (t * 5.0).sin();
+        draw_sparkle(&mut img, cx - 64.0 * scale, cy - 42.0 * scale, 7.0 * pulse * scale, [0, 229, 255], rig.sparkle_alpha);
+        draw_sparkle(&mut img, cx + 66.0 * scale, cy - 36.0 * scale, 6.0 * (1.2 - pulse * 0.5) * scale, [255, 225, 110], rig.sparkle_alpha);
+    }
+
+    // 8e. Puntos pensando (Thinking)
+    if rig.think_alpha > 0.04 {
+        for i in 0..3 {
+            let bounce = ((t * 5.5 - i as f32 * 0.7).sin().max(0.0)) * 6.0 * scale;
+            let dx = cx + (38.0 + i as f32 * 13.0) * scale;
+            let dy = cy - 58.0 * scale - bounce;
+            fill_ellipse(&mut img, dx, dy, 4.2 * scale, 4.2 * scale, [0, 229, 255], rig.think_alpha);
+        }
+    }
+
+    // 8f. Signo de pregunta (Curious)
+    if rig.question_alpha > 0.04 {
+        let qx = cx + 58.0 * scale;
+        let qy = cy - 52.0 * scale + (t * 3.0).sin() * 4.0 * scale;
+        draw_arc(&mut img, qx, qy, 8.0 * scale, 8.0 * scale, std::f32::consts::PI * 0.95, std::f32::consts::PI * 2.35, 3.2 * scale, [175, 130, 255], rig.question_alpha);
+        draw_thick_line(&mut img, qx, qy + 8.0 * scale, qx, qy + 13.0 * scale, 3.0 * scale, [175, 130, 255], rig.question_alpha);
+        fill_ellipse(&mut img, qx, qy + 20.0 * scale, 2.4 * scale, 2.4 * scale, [175, 130, 255], rig.question_alpha);
+    }
+
+    img
+}
+
+/* ============================================================================
+ * Caché de sprites personalizados (GIF animado o PNG/JPG) dentro del contenedor
+ * ========================================================================== */
+
+struct CachedSprite {
+    frames: Vec<(RgbaImage, Duration)>,
+    total_nanos: u128,
+}
+
+fn load_sprite_asset(path: &Path) -> Option<CachedSprite> {
+    if !path.exists() {
+        return None;
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    if ext == "gif" {
+        let file = File::open(path).ok()?;
+        let decoder = GifDecoder::new(BufReader::new(file)).ok()?;
+        let decoded = decoder.into_frames().collect_frames().ok()?;
+        if decoded.is_empty() {
+            return None;
+        }
+        let mut frames = Vec::with_capacity(decoded.len());
+        let mut cumulative = Duration::ZERO;
+        for f in decoded {
+            let (numer, denom) = f.delay().numer_denom_ms();
+            let ms = if denom == 0 || numer == 0 {
+                50.0
+            } else {
+                (numer as f32 / denom as f32).max(20.0)
+            };
+            cumulative += Duration::from_secs_f32(ms / 1000.0);
+            frames.push((f.into_buffer(), cumulative));
+        }
+        let total_nanos = cumulative.as_nanos().max(1);
+        return Some(CachedSprite { frames, total_nanos });
+    }
+
+    let img = image::open(path).ok()?.to_rgba8();
+    Some(CachedSprite {
+        frames: vec![(img, Duration::from_secs(1))],
+        total_nanos: 1_000_000_000,
+    })
+}
+
+fn render_sprite_in_container(
+    sprite: &CachedSprite,
+    layout: PetLayout,
+    elapsed_nanos: u128,
+    w: u32,
+    h: u32,
+) -> RgbaImage {
+    let mut canvas = RgbaImage::from_pixel(w, h, Rgba([7, 9, 15, 255]));
+    let frame_img = if sprite.frames.len() == 1 {
+        &sprite.frames[0].0
+    } else {
+        let pos = Duration::from_nanos((elapsed_nanos % sprite.total_nanos) as u64);
+        let idx = match sprite.frames.binary_search_by(|(_, end)| end.cmp(&pos)) {
+            Ok(i) => (i + 1) % sprite.frames.len(),
+            Err(i) => i.min(sprite.frames.len() - 1),
+        };
+        &sprite.frames[idx].0
+    };
+
+    let sw = frame_img.width().max(1) as f32;
+    let sh = frame_img.height().max(1) as f32;
+    let base_fit = (w as f32 / sw).min(h as f32 / sh) * 0.85;
+    let final_scale = base_fit * layout.scale.clamp(0.4, 1.8);
+    let dst_w = (sw * final_scale).round().max(8.0) as u32;
+    let dst_h = (sh * final_scale).round().max(8.0) as u32;
+
+    let resized = DynamicImage::ImageRgba8(frame_img.clone())
+        .resize_exact(dst_w, dst_h, FilterType::Triangle)
+        .to_rgba8();
+
+    let cx = w as f32 * (0.5 + layout.offset_x * 0.42);
+    let cy = h as f32 * (0.5 + layout.offset_y * 0.42);
+    let ox = (cx - dst_w as f32 * 0.5).round() as i64;
+    let oy = (cy - dst_h as f32 * 0.5).round() as i64;
+
+    image::imageops::overlay(&mut canvas, &resized, ox, oy);
+    canvas
+}
+
+/* ============================================================================
+ * Bucle principal en hilo dedicado para transmitir la mascota a la pantalla LCD
+ * ========================================================================== */
+
+pub fn run_pet_loop(
+    lcd: &ThermalrightLcd,
+    controller: Arc<PetController>,
+    width: u16,
+    height: u16,
+    rotate: u16,
+    running: Arc<AtomicBool>,
+) -> Result<()> {
+    let is_landscape = rotate == 90 || rotate == 270;
+    let view_w = if is_landscape { height as u32 } else { width as u32 };
+    let view_h = if is_landscape { width as u32 } else { height as u32 };
+
+    let mut rig = CatRig::default();
+    let start = Instant::now();
+    let mut last_tick = Instant::now();
+    let mut last_game_scan = Instant::now() - Duration::from_secs(10);
+    let mut usb_packet = Vec::new();
+    let mut last_packet: Vec<u8> = Vec::new();
+    let keepalive = Duration::from_millis(1500);
+    let mut last_sent = Instant::now() - keepalive;
+    let frame_interval = Duration::from_millis(66); // ~15 FPS fluidos
+    let mut sprite_cache: HashMap<String, Option<CachedSprite>> = HashMap::new();
+
+    while running.load(Ordering::Relaxed) {
+        let frame_t0 = Instant::now();
+
+        // Escanear programas y juegos abiertos cada 2.5 segundos (<0.5ms con EnumWindows)
+        if last_game_scan.elapsed() >= Duration::from_millis(2500) {
+            let (detect_enabled, rules) = controller.get_app_rules();
+            let detected = if detect_enabled {
+                win_detect::detect_running_app(&rules)
+            } else {
+                None
+            };
+            controller.update_detected_match(detected);
+            last_game_scan = Instant::now();
+        }
+
+        let (target_emotion, _, active_sprite_path) = controller.current_target();
+        let layout = controller.get_layout();
+        let now = Instant::now();
+        let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.01, 0.15);
+        last_tick = now;
+        let elapsed_ns = start.elapsed().as_nanos();
+        let t = start.elapsed().as_secs_f32();
+
+        rig.step(target_emotion, t, dt);
+
+        let logical = if let Some(ref sp_path) = active_sprite_path {
+            let entry = sprite_cache
+                .entry(sp_path.clone())
+                .or_insert_with(|| load_sprite_asset(Path::new(sp_path)));
+            if let Some(sprite) = entry.as_ref() {
+                render_sprite_in_container(sprite, layout, elapsed_ns, view_w, view_h)
+            } else {
+                render_cat_frame(&rig, layout, t, view_w, view_h)
+            }
+        } else {
+            render_cat_frame(&rig, layout, t, view_w, view_h)
+        };
+
+        let final_rgba = if rotate != 0 {
+            apply_rotation(DynamicImage::ImageRgba8(logical), rotate).to_rgba8()
+        } else {
+            logical
+        };
+
+        build_rgb565_packet_from_rgba32(final_rgba.as_raw(), width, height, false, &mut usb_packet);
+        if usb_packet != last_packet || last_sent.elapsed() >= keepalive {
+            lcd.send_packet(&usb_packet)?;
+            last_packet.clear();
+            last_packet.extend_from_slice(&usb_packet);
+            last_sent = Instant::now();
+        }
+
+        if let Some(rem) = frame_interval.checked_sub(frame_t0.elapsed()) {
+            std::thread::sleep(rem);
+        }
+    }
+
+    Ok(())
+}
