@@ -130,6 +130,8 @@ struct PetInner {
     custom_sprites: HashMap<String, String>,
     app_rules: Vec<PetAppRule>,
     layout: PetLayout,
+    active_pet_id: String,
+    history: Vec<(String, String)>,
 }
 
 fn pseudo_rand_u64() -> u64 {
@@ -228,7 +230,32 @@ impl PetController {
                 custom_sprites,
                 app_rules,
                 layout: active.layout,
+                active_pet_id: active.id.clone(),
+                history: Vec::new(),
             }),
+        }
+    }
+
+    pub fn get_history(&self) -> Vec<(String, String)> {
+        self.inner
+            .lock()
+            .map(|g| g.history.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn push_history(&self, user_msg: &str, assistant_msg: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            let u = sanitize_reply_text(user_msg);
+            let a = sanitize_reply_text(assistant_msg);
+            if !u.is_empty() && !a.is_empty() {
+                g.history.push(("user".to_string(), u));
+                g.history.push(("assistant".to_string(), a));
+                const MAX_MSGS: usize = 12; // 6 turnos recientes
+                if g.history.len() > MAX_MSGS {
+                    let drop_n = g.history.len() - MAX_MSGS;
+                    g.history.drain(0..drop_n);
+                }
+            }
         }
     }
 
@@ -244,6 +271,10 @@ impl PetController {
             g.custom_sprites = custom_sprites;
             g.app_rules = app_rules;
             g.layout = active.layout;
+            if g.active_pet_id != active.id {
+                g.active_pet_id = active.id;
+                g.history.clear();
+            }
             if !cfg.detect_games {
                 g.detected_match = None;
             }
@@ -657,6 +688,7 @@ pub fn ask_pet_ai(
     pet_personality: &str,
     calendar_context: &str,
     user_message: &str,
+    history: &[(String, String)],
     provider_only: &str,
     web_search: bool,
 ) -> Result<PetChatReply> {
@@ -715,12 +747,15 @@ Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
 \"calendar_action\": {{\"type\": \"list\"}}."
     );
 
+    let mut messages = vec![serde_json::json!({ "role": "system", "content": system_prompt })];
+    for (role, content) in history {
+        messages.push(serde_json::json!({ "role": role, "content": content }));
+    }
+    messages.push(serde_json::json!({ "role": "user", "content": user_message }));
+
     let mut payload = serde_json::json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": user_message }
-        ],
+        "messages": messages,
         "temperature": 0.7,
         "max_tokens": 180
     });

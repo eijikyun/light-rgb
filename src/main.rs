@@ -561,6 +561,8 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
         )
     };
     let ctrl = state.pet.clone();
+    let history = ctrl.get_history();
+    let ctrl_save = ctrl.clone();
     ctrl.set_listening(false);
     ctrl.trigger_emotion(PetEmotion::Thinking, std::time::Duration::from_secs(25));
 
@@ -597,9 +599,11 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
             &pet_personality,
             &cal_context,
             &message,
+            &history,
             &provider_only,
             web_search,
         )?;
+        ctrl_save.push_history(&message, &reply.reply);
 
         if cal_cfg.enabled {
             if let Some(ref action) = reply.calendar_action {
