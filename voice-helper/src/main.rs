@@ -82,26 +82,25 @@ fn run(stream: &mut TcpStream, lang_tag: &str) -> windows::core::Result<()> {
     loop {
         let result = match recognizer.RecognizeAsync()?.join() {
             Ok(r) => r,
-            Err(_) => {
+            Err(e) => {
                 std::thread::sleep(Duration::from_millis(150));
-                if !send(stream, "SILENCE", "") {
+                if !send(stream, "STATUS", &format!("JOIN_ERR: {e}")) {
                     return Ok(());
                 }
                 continue;
             }
         };
 
-        let ok = result
-            .Status()
-            .map(|s| s == SpeechRecognitionResultStatus::Success)
-            .unwrap_or(false);
+        let status = result.Status().unwrap_or(SpeechRecognitionResultStatus::Unknown);
         let text = result.Text().map(|h| h.to_string()).unwrap_or_default();
         let text = text.trim();
 
-        let alive = if ok && !text.is_empty() {
+        let alive = if status == SpeechRecognitionResultStatus::Success && !text.is_empty() {
             send(stream, "TEXT", text)
-        } else {
+        } else if status == SpeechRecognitionResultStatus::Success {
             send(stream, "SILENCE", "")
+        } else {
+            send(stream, "STATUS", &format!("{status:?}"))
         };
         if !alive {
             return Ok(());

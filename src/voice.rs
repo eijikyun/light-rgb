@@ -458,6 +458,15 @@ fn run_helper_speech_loop(
                 outcome = Err(anyhow::anyhow!("{text}"));
                 break;
             }
+            "STATUS" if !text.is_empty() && !text.contains("TimeoutExceeded") => {
+                let _ = app.emit(
+                    "voice-log",
+                    serde_json::json!({
+                        "message": format!("Estado voz Windows: {text}"),
+                        "isError": true
+                    }),
+                );
+            }
             "TEXT" if !text.is_empty() => {
                 let _ = app.emit("voice-heard", serde_json::json!({ "text": text }));
                 let _ = app.emit(
