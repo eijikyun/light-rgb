@@ -719,9 +719,15 @@
               <input id="pet-chat-provider-only" class="text-input mono" type="text" placeholder="Ej. google-ai-studio/flex" />
             </label>
           </div>
-          <div class="pet-settings-actions">
-            <button class="btn-secondary" id="btn-save-pet-api" type="button">Guardar configuración IA</button>
-            <span class="setting-desc" id="pet-api-saved-note"></span>
+          <div class="pet-settings-actions" style="justify-content:space-between;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <button class="btn-secondary" id="btn-save-pet-api" type="button">Guardar configuración IA</button>
+              <span class="setting-desc" id="pet-api-saved-note"></span>
+            </div>
+            <label class="check-row" style="margin:0;">
+              <input id="pet-web-search" type="checkbox" />
+              <span>Buscar en internet</span>
+            </label>
           </div>
         </div>
 

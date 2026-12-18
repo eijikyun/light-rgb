@@ -545,7 +545,7 @@ async fn calendar_list_events(
 
 #[tauri::command]
 async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatReply, String> {
-    let (provider, base_url, api_key, model, provider_only, pet_name, pet_personality, mut cal_cfg) = {
+    let (provider, base_url, api_key, model, provider_only, web_search, pet_name, pet_personality, mut cal_cfg) = {
         let prof = state.profile.lock().unwrap();
         let active = prof.pet.active_pet();
         (
@@ -554,6 +554,7 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
             prof.pet.api_key.clone(),
             prof.pet.model.clone(),
             prof.pet.chat_provider_only.clone(),
+            prof.pet.web_search,
             active.name,
             active.personality,
             prof.pet.calendar.clone(),
@@ -597,25 +598,32 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
             &cal_context,
             &message,
             &provider_only,
+            web_search,
         )?;
 
         if cal_cfg.enabled {
             if let Some(ref action) = reply.calendar_action {
                 match action.kind.as_str() {
                     "create" if !action.title.trim().is_empty() && !action.start.trim().is_empty() => {
-                        match calendar::create_event(
-                            &mut cal_cfg,
-                            &action.title,
-                            &action.start,
-                            action.duration_minutes,
-                            &action.description,
-                        ) {
-                            Ok(ev) => {
-                                let local_t = calendar::format_event_time_local(&ev.start);
-                                reply.reply = format!("{} (Agendado: {} · {})", reply.reply, ev.summary, local_t);
-                            }
-                            Err(e) => {
-                                reply.reply = format!("No pude agendarlo: {e}");
+                        if !pet::user_explicitly_requested_calendar_create(&message) {
+                            eprintln!("[Security] Bloqueada creación de evento no solicitada por el usuario.");
+                        } else {
+                            let safe_title: String = action.title.chars().filter(|c| !c.is_control()).take(80).collect();
+                            let safe_desc: String = action.description.chars().filter(|c| !c.is_control()).take(240).collect();
+                            match calendar::create_event(
+                                &mut cal_cfg,
+                                &safe_title,
+                                &action.start,
+                                action.duration_minutes,
+                                &safe_desc,
+                            ) {
+                                Ok(ev) => {
+                                    let local_t = calendar::format_event_time_local(&ev.start);
+                                    reply.reply = format!("{} (Agendado: {} · {})", reply.reply, ev.summary, local_t);
+                                }
+                                Err(e) => {
+                                    reply.reply = format!("No pude agendarlo: {e}");
+                                }
                             }
                         }
                     }
