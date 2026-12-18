@@ -421,6 +421,15 @@ fn voice_toggle_record(app: tauri::AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+async fn voice_tts_speak(text: String, state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.profile.lock().unwrap().pet.clone();
+    tauri::async_runtime::spawn_blocking(move || voice::synthesize_tts_mp3(&cfg, &text))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn voice_cancel_record(state: State<'_, AppState>) {
     state.voice.stop_recording(true);
 }
@@ -1180,6 +1189,7 @@ fn main() {
             voice_set_enabled,
             voice_toggle_record,
             voice_cancel_record,
+            voice_tts_speak,
             pet_set_listening,
             calendar_oauth_status,
             calendar_connect_google,

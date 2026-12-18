@@ -256,6 +256,8 @@ pub struct PetConfig {
     #[serde(default)]
     pub tts_model: String,
     #[serde(default)]
+    pub tts_api_voice: String,
+    #[serde(default)]
     pub calendar: CalendarConfig,
     #[serde(default = "default_pet_id")]
     pub pet_id: String,
@@ -360,6 +362,7 @@ impl Default for PetConfig {
             tts_rate: default_tts_rate(),
             tts_pitch: default_tts_pitch(),
             tts_model: String::new(),
+            tts_api_voice: String::new(),
             calendar: CalendarConfig::default(),
             pet_id: default_pet_id(),
             pets: default_pets_list(),

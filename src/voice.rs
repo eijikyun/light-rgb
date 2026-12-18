@@ -718,3 +718,64 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
         .trim()
         .to_string())
 }
+
+/// Sintetiza voz mediante `/audio/speech` (OpenRouter / OpenAI compatible) y devuelve MP3 en base64.
+pub fn synthesize_tts_mp3(cfg: &PetConfig, text: &str) -> anyhow::Result<String> {
+    let api_key = cfg.api_key.trim();
+    if api_key.is_empty() {
+        anyhow::bail!("Falta API Key en Ajustes.");
+    }
+    let model = cfg.tts_model.trim();
+    if model.is_empty() {
+        anyhow::bail!("Falta el modelo de voz (TTS) en Ajustes.");
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        anyhow::bail!("Texto vacío.");
+    }
+
+    let endpoint = if cfg.provider.trim().eq_ignore_ascii_case("openai") {
+        "https://api.openai.com/v1/audio/speech".to_string()
+    } else if cfg.base_url.contains("/chat/completions") {
+        cfg.base_url.replace("/chat/completions", "/audio/speech")
+    } else {
+        "https://openrouter.ai/api/v1/audio/speech".to_string()
+    };
+
+    let mut payload = serde_json::json!({
+        "model": model,
+        "input": text,
+        "response_format": "mp3"
+    });
+    let voice_id = cfg.tts_api_voice.trim();
+    if !voice_id.is_empty() {
+        payload["voice"] = serde_json::Value::String(voice_id.to_string());
+    }
+    let speed = cfg.tts_rate;
+    if (speed - 1.0).abs() > 0.01 {
+        payload["speed"] = serde_json::json!(speed.clamp(0.5, 2.0));
+    }
+
+    let resp = ureq::post(&endpoint)
+        .set("Authorization", &format!("Bearer {api_key}"))
+        .set("Content-Type", "application/json")
+        .set("HTTP-Referer", "https://github.com/eijikyun/light-rgb")
+        .set("X-Title", "Light RGB")
+        .timeout(Duration::from_secs(25))
+        .send_json(payload)
+        .map_err(|e| match e {
+            ureq::Error::Status(code, r) => {
+                let b = r.into_string().unwrap_or_default();
+                anyhow::anyhow!("HTTP {code} TTS ({model}): {b}")
+            }
+            other => anyhow::anyhow!("Error TTS: {other}"),
+        })?;
+
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    resp.into_reader().read_to_end(&mut bytes)?;
+    if bytes.is_empty() {
+        anyhow::bail!("La API devolvió un audio vacío.");
+    }
+    Ok(base64_encode(&bytes))
+}

@@ -1417,12 +1417,34 @@ function showPetBubble(text, ms = 6000) {
   }, ms);
 }
 
-function speakPetText(text, force = false) {
+let currentTtsAudio = null;
+async function speakPetText(text, force = false) {
   if (!force && !state.petConfig.voice_speak) return;
+  const clean = String(text || "").trim();
+  if (!clean) return;
+
+  if ((state.petConfig.tts_mode || "windows") === "api") {
+    try {
+      if (currentTtsAudio) {
+        currentTtsAudio.pause();
+        currentTtsAudio = null;
+      }
+      const b64 = await invoke("voice_tts_speak", { text: clean });
+      if (!b64) return;
+      const audio = new Audio(`data:audio/mpeg;base64,${b64}`);
+      currentTtsAudio = audio;
+      await audio.play();
+    } catch (err) {
+      pushLog(`Error TTS API: ${String(err)}`, true);
+      if ($("pet-voice-saved-note")) $("pet-voice-saved-note").textContent = "Error al reproducir voz (ver logs)";
+    }
+    return;
+  }
+
   if (!("speechSynthesis" in window)) return;
   try {
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(String(text));
+    const u = new SpeechSynthesisUtterance(clean);
     const voices = window.speechSynthesis.getVoices() || [];
     const chosenName = state.petConfig.tts_voice || "";
     const picked = chosenName
@@ -1467,6 +1489,7 @@ function syncTtsModeVisibility() {
   setD("pet-tts-rate-wrap", isWin);
   setD("pet-tts-pitch-wrap", isWin);
   setD("pet-tts-model-wrap", !isWin);
+  setD("pet-tts-api-voice-wrap", !isWin);
 }
 
 async function syncPetState() {
@@ -1501,6 +1524,7 @@ async function savePetConfigFromUi() {
   if ($("pet-tts-rate")) state.petConfig.tts_rate = parseFloat($("pet-tts-rate").value) || 1.0;
   if ($("pet-tts-pitch")) state.petConfig.tts_pitch = parseFloat($("pet-tts-pitch").value) || 1.1;
   if ($("pet-tts-model")) state.petConfig.tts_model = $("pet-tts-model").value.trim();
+  if ($("pet-tts-api-voice")) state.petConfig.tts_api_voice = $("pet-tts-api-voice").value.trim();
   state.petConfig.calendar = {
     enabled: $("cal-enabled").checked,
     calendar_id: $("cal-id").value.trim() || "primary",
@@ -1852,7 +1876,7 @@ $("btn-save-pet-api").addEventListener("click", async () => {
   }
 });
 
-["pet-api-model", "pet-api-baseurl", "pet-api-key", "pet-chat-provider-only", "pet-stt-model", "pet-stt-provider-only", "pet-tts-model"].forEach((id) => {
+["pet-api-model", "pet-api-baseurl", "pet-api-key", "pet-chat-provider-only", "pet-stt-model", "pet-stt-provider-only", "pet-tts-model", "pet-tts-api-voice"].forEach((id) => {
   $(id)?.addEventListener("change", () => {
     savePetConfigFromUi().catch(() => {});
   });
@@ -2376,6 +2400,7 @@ document.addEventListener("visibilitychange", () => {
       tts_rate: Number(petCfg.tts_rate) || 1.0,
       tts_pitch: Number(petCfg.tts_pitch) || 1.1,
       tts_model: petCfg.tts_model || "",
+      tts_api_voice: petCfg.tts_api_voice || "",
       calendar: petCfg.calendar || {
         enabled: false,
         calendar_id: "primary",
@@ -2423,6 +2448,7 @@ document.addEventListener("visibilitychange", () => {
     if ($("pet-stt-provider-only")) $("pet-stt-provider-only").value = state.petConfig.stt_provider_only || "";
     if ($("pet-tts-mode")) $("pet-tts-mode").value = state.petConfig.tts_mode || "windows";
     if ($("pet-tts-model")) $("pet-tts-model").value = state.petConfig.tts_model || "";
+    if ($("pet-tts-api-voice")) $("pet-tts-api-voice").value = state.petConfig.tts_api_voice || "";
     if ($("pet-tts-rate")) {
       $("pet-tts-rate").value = String(state.petConfig.tts_rate || 1.0);
       if ($("pet-tts-rate-val")) $("pet-tts-rate-val").textContent = `${Number(state.petConfig.tts_rate || 1.0).toFixed(2).replace(/0$/, "")}×`;
