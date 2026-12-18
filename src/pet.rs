@@ -99,6 +99,7 @@ pub struct PetController {
 struct PetInner {
     reaction: Option<(PetEmotion, Option<String>, Instant, Duration)>,
     detect_games: bool,
+    builtin_kind: String,
     detected_match: Option<(PetEmotion, String, Option<String>)>,
     custom_sprites: HashMap<String, String>,
     app_rules: Vec<PetAppRule>,
@@ -137,6 +138,7 @@ impl PetController {
             inner: Mutex::new(PetInner {
                 reaction: None,
                 detect_games: cfg.detect_games,
+                builtin_kind: active.builtin_kind.clone(),
                 detected_match: None,
                 custom_sprites,
                 app_rules,
@@ -150,6 +152,7 @@ impl PetController {
         let (custom_sprites, app_rules) = build_maps_from_pet(&active);
         if let Ok(mut g) = self.inner.lock() {
             g.detect_games = cfg.detect_games;
+            g.builtin_kind = active.builtin_kind;
             g.custom_sprites = custom_sprites;
             g.app_rules = app_rules;
             g.layout = active.layout;
@@ -157,6 +160,13 @@ impl PetController {
                 g.detected_match = None;
             }
         }
+    }
+
+    pub fn is_builtin_cat(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.builtin_kind == "cat")
+            .unwrap_or(true)
     }
 
     pub fn set_layout(&self, layout: PetLayout) {
@@ -1436,11 +1446,15 @@ pub fn run_pet_loop(
             if let Some(sprite) = entry.as_ref() {
                 let sprite_elapsed = elapsed_ns.saturating_sub(sprite_started_ns);
                 render_sprite_in_container(sprite, layout, sprite_elapsed, view_w, view_h)
-            } else {
+            } else if controller.is_builtin_cat() {
                 render_cat_frame(&rig, layout, t, view_w, view_h)
+            } else {
+                RgbaImage::from_pixel(view_w, view_h, Rgba([7, 9, 15, 255]))
             }
-        } else {
+        } else if controller.is_builtin_cat() {
             render_cat_frame(&rig, layout, t, view_w, view_h)
+        } else {
+            RgbaImage::from_pixel(view_w, view_h, Rgba([7, 9, 15, 255]))
         };
 
         let final_rgba = if rotate != 0 {

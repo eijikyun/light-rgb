@@ -1125,17 +1125,25 @@ function syncPetSpritePreview(emotion = "sleep", explicitPath = null) {
       imgEl.src = src;
       lastPetSpriteSrc = src;
     }
+    $("lcd-empty").classList.add("hidden");
     canvasEl.classList.add("hidden");
     imgEl.classList.remove("hidden");
     if (window.PetPreview) window.PetPreview.setActive(false);
     applyPetSpriteTransform();
-  } else {
+  } else if (active.builtin_kind === "cat" || active.id === "cat") {
+    $("lcd-empty").classList.add("hidden");
     imgEl.classList.add("hidden");
     canvasEl.classList.remove("hidden");
     if (window.PetPreview) {
       window.PetPreview.setEmotion(state.petCurrentEmotion);
       window.PetPreview.setActive(state.view === "lcd");
     }
+  } else {
+    imgEl.classList.add("hidden");
+    canvasEl.classList.add("hidden");
+    if (window.PetPreview) window.PetPreview.setActive(false);
+    $("lcd-empty").classList.remove("hidden");
+    $("lcd-empty").querySelector(".lcd-empty-hint").textContent = "Sin sprite asignado";
   }
 }
 
@@ -1224,6 +1232,27 @@ function setActionDeleteMode(enabled) {
   if (btn) btn.classList.toggle("active-danger", petActionsDeleteMode);
 }
 
+function renderActionEditorThumb(emotion = "happy") {
+  const wrap = $("pet-action-editor-thumb");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  const active = getActivePet();
+  const isBuiltinCat = active.builtin_kind === "cat" || active.id === "cat";
+  if (editingActionSprite) {
+    const img = document.createElement("img");
+    img.src = window.__TAURI__.core.convertFileSrc(editingActionSprite);
+    img.alt = "Sprite";
+    wrap.appendChild(img);
+  } else if (isBuiltinCat && window.PetPreview && window.PetPreview.renderThumb) {
+    const img = document.createElement("img");
+    img.src = window.PetPreview.renderThumb(emotion, 64);
+    img.alt = emotion;
+    wrap.appendChild(img);
+  } else {
+    wrap.textContent = "—";
+  }
+}
+
 function openActionEditor(action = null) {
   closePetDropdown();
   setActionDeleteMode(false);
@@ -1234,9 +1263,14 @@ function openActionEditor(action = null) {
 
   $("pet-action-editor-title").textContent = action ? "Editar acción" : "Nueva acción";
   $("pet-action-name").value = action ? action.name || "" : "";
+  const active = getActivePet();
+  const isBuiltinCat = active.builtin_kind === "cat" || active.id === "cat";
   $("pet-action-sprite-note").textContent = editingActionSprite
     ? `Sprite: ${baseName(editingActionSprite)}`
-    : "Opcional: usa la animación integrada.";
+    : isBuiltinCat
+      ? "Usando animación del gatito."
+      : "Asigna una imagen o GIF para activar esta acción.";
+  renderActionEditorThumb(action ? action.emotion : "happy");
   const appOnly = Boolean(action && action.app_only);
   $("pet-action-app-only").checked = appOnly;
   $("pet-action-app-fields").classList.toggle("hidden", !appOnly);
@@ -1251,17 +1285,43 @@ function renderPetActions() {
   if (!grid) return;
   grid.innerHTML = "";
   const active = getActivePet();
+  const isBuiltinCat = active.builtin_kind === "cat" || active.id === "cat";
   const actions = ensurePetActions(active);
   grid.classList.toggle("delete-mode", petActionsDeleteMode);
 
   actions.forEach((act) => {
+    const hasCustomSprite = Boolean(act.sprite_path && act.sprite_path.trim());
+    const isEnabled = hasCustomSprite || isBuiltinCat;
+
     const item = document.createElement("div");
     item.className = "pet-action-item";
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "pet-action-btn";
-    btn.title = act.app_only && act.app_match ? `${act.name} (${act.app_match})` : act.name;
+    btn.className = `pet-action-btn ${isEnabled ? "" : "is-empty"}`;
+    btn.title = !isEnabled
+      ? `${act.name} (sin imagen o GIF asignado)`
+      : act.app_only && act.app_match
+        ? `${act.name} (${act.app_match})`
+        : act.name;
+
+    if (hasCustomSprite) {
+      const thumb = document.createElement("img");
+      thumb.className = "pet-action-thumb";
+      thumb.src = window.__TAURI__.core.convertFileSrc(act.sprite_path);
+      thumb.alt = act.name;
+      btn.appendChild(thumb);
+    } else if (isBuiltinCat && window.PetPreview && window.PetPreview.renderThumb) {
+      const thumb = document.createElement("img");
+      thumb.className = "pet-action-thumb";
+      thumb.src = window.PetPreview.renderThumb(act.emotion || "sleep", 48);
+      thumb.alt = act.name;
+      btn.appendChild(thumb);
+    } else {
+      const ph = document.createElement("span");
+      ph.className = "pet-action-thumb-empty";
+      btn.appendChild(ph);
+    }
 
     const nameSpan = document.createElement("span");
     nameSpan.className = "pet-action-name";
@@ -1289,6 +1349,10 @@ function renderPetActions() {
         } catch (err) {
           setFeedback(String(err), true);
         }
+        return;
+      }
+      if (!isEnabled) {
+        setFeedback(`Asigna una imagen o GIF a "${act.name}" desde el ícono del lápiz.`);
         return;
       }
       try {
@@ -1428,6 +1492,7 @@ $("btn-pet-action-sprite").addEventListener("click", async () => {
     if (!selected || Array.isArray(selected)) return;
     editingActionSprite = selected;
     $("pet-action-sprite-note").textContent = `Sprite: ${baseName(selected)}`;
+    renderActionEditorThumb(state.petCurrentEmotion || "happy");
     syncPetSpritePreview(state.petCurrentEmotion || "happy", selected);
   } catch (err) {
     setFeedback(String(err), true);
@@ -1436,7 +1501,12 @@ $("btn-pet-action-sprite").addEventListener("click", async () => {
 
 $("btn-pet-action-sprite-clear").addEventListener("click", () => {
   editingActionSprite = null;
-  $("pet-action-sprite-note").textContent = "Opcional: usa la animación integrada.";
+  const active = getActivePet();
+  const isBuiltinCat = active.builtin_kind === "cat" || active.id === "cat";
+  $("pet-action-sprite-note").textContent = isBuiltinCat
+    ? "Usando animación del gatito."
+    : "Asigna una imagen o GIF para activar esta acción.";
+  renderActionEditorThumb(state.petCurrentEmotion || "happy");
 });
 
 $("btn-pet-action-cancel").addEventListener("click", () => {

@@ -298,5 +298,107 @@ window.PetPreview = (function () {
     }
   }
 
-  return { init, setActive, setEmotion, setLayout };
+  const thumbCache = {};
+  function renderThumb(emo, size = 48) {
+    const key = `${emo || "sleep"}_${size}`;
+    if (thumbCache[key]) return thumbCache[key];
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const g = c.getContext("2d");
+    const e = (emo || "sleep").toLowerCase();
+    const cx = size * 0.5;
+    const cy = size * 0.54;
+    const sc = size / 185;
+
+    g.fillStyle = "#07090f";
+    g.fillRect(0, 0, size, size);
+
+    // Glow
+    const gr = g.createRadialGradient(cx, cy, 2, cx, cy, size * 0.48);
+    gr.addColorStop(0, e === "minecraft" ? "rgba(45,215,110,0.34)" : e === "love" ? "rgba(255,60,145,0.34)" : e === "sleep" ? "rgba(95,120,220,0.28)" : "rgba(0,229,255,0.30)");
+    gr.addColorStop(1, "rgba(7,9,15,0)");
+    g.fillStyle = gr;
+    g.fillRect(0, 0, size, size);
+
+    // Ears
+    const earPerk = e === "sleep" ? 0 : e === "sad" || e === "angry" ? -0.35 : 1;
+    const tipY = cy - (74 + earPerk * 8) * sc;
+    [[-1], [1]].forEach(([dir]) => {
+      g.fillStyle = "#22293a";
+      g.beginPath();
+      g.moveTo(cx + dir * 52 * sc, cy - 22 * sc);
+      g.lineTo(cx + dir * 44 * sc, tipY);
+      g.lineTo(cx + dir * 12 * sc, cy - 44 * sc);
+      g.closePath();
+      g.fill();
+      g.fillStyle = "rgba(242,140,178,0.8)";
+      g.beginPath();
+      g.moveTo(cx + dir * 43 * sc, cy - 28 * sc);
+      g.lineTo(cx + dir * 40 * sc, tipY + 12 * sc);
+      g.lineTo(cx + dir * 20 * sc, cy - 42 * sc);
+      g.closePath();
+      g.fill();
+    });
+
+    // Head
+    g.fillStyle = "#22293a";
+    g.strokeStyle = "#3c4966";
+    g.lineWidth = Math.max(1.2, 2.5 * sc);
+    g.beginPath();
+    g.ellipse(cx, cy + 2 * sc, 58 * sc, 48 * sc, 0, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+
+    // Eyes
+    const ey = cy - 4 * sc;
+    const el = cx - 20 * sc;
+    const er = cx + 20 * sc;
+    if (e === "happy" || e === "love") {
+      g.strokeStyle = "#ebf6ff";
+      g.lineWidth = Math.max(1.5, 4 * sc);
+      g.lineCap = "round";
+      [el, er].forEach((x) => {
+        g.beginPath();
+        g.arc(x, ey + 5 * sc, 10 * sc, Math.PI * 1.15, Math.PI * 1.85);
+        g.stroke();
+      });
+    } else if (e === "sleep") {
+      g.strokeStyle = "#afc3e1";
+      g.lineWidth = Math.max(1.5, 3.6 * sc);
+      g.lineCap = "round";
+      [el, er].forEach((x) => {
+        g.beginPath();
+        g.arc(x, ey - 2 * sc, 10 * sc, Math.PI * 0.15, Math.PI * 0.85);
+        g.stroke();
+      });
+    } else {
+      g.fillStyle = e === "minecraft" ? "#5ff591" : e === "angry" ? "#fb7185" : "#00e5ff";
+      [el, er].forEach((x) => {
+        g.beginPath();
+        g.ellipse(x, ey, 10 * sc, 11 * sc, 0, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = "#0c101a";
+        g.beginPath();
+        g.ellipse(x, ey, 5.5 * sc, 6.5 * sc, 0, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = e === "minecraft" ? "#5ff591" : e === "angry" ? "#fb7185" : "#00e5ff";
+      });
+    }
+
+    // Nose
+    g.fillStyle = "#ff8ab2";
+    g.beginPath();
+    g.moveTo(cx - 4 * sc, cy + 8 * sc);
+    g.lineTo(cx + 4 * sc, cy + 8 * sc);
+    g.lineTo(cx, cy + 13 * sc);
+    g.closePath();
+    g.fill();
+
+    const url = c.toDataURL("image/png");
+    thumbCache[key] = url;
+    return url;
+  }
+
+  return { init, setActive, setEmotion, setLayout, renderThumb };
 })();
