@@ -177,6 +177,46 @@ pub fn default_cat_profile() -> PetProfile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_calendar_id")]
+    pub calendar_id: String,
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+    #[serde(default)]
+    pub refresh_token: String,
+    #[serde(default = "default_remind_minutes")]
+    pub remind_minutes_before: u32,
+}
+
+fn default_calendar_id() -> String {
+    "primary".into()
+}
+
+fn default_remind_minutes() -> u32 {
+    10
+}
+
+impl Default for CalendarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            calendar_id: default_calendar_id(),
+            access_token: String::new(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            remind_minutes_before: default_remind_minutes(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PetConfig {
     #[serde(default = "default_pet_provider")]
     pub provider: String,
@@ -188,6 +228,14 @@ pub struct PetConfig {
     pub model: String,
     #[serde(default = "default_true")]
     pub detect_games: bool,
+    #[serde(default = "default_true")]
+    pub random_moods: bool,
+    #[serde(default)]
+    pub voice_wake: bool,
+    #[serde(default)]
+    pub voice_speak: bool,
+    #[serde(default)]
+    pub calendar: CalendarConfig,
     #[serde(default = "default_pet_id")]
     pub pet_id: String,
     /// Lista de mascotas configurables (incluye Gatito por defecto + las que cree el usuario)
@@ -262,6 +310,10 @@ impl Default for PetConfig {
             api_key: String::new(),
             model: default_pet_model(),
             detect_games: true,
+            random_moods: true,
+            voice_wake: false,
+            voice_speak: false,
+            calendar: CalendarConfig::default(),
             pet_id: default_pet_id(),
             pets: default_pets_list(),
             custom_sprites: HashMap::new(),

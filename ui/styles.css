@@ -821,6 +821,43 @@ body.is-hidden::before {
   cursor: grabbing;
 }
 
+.lcd-pet-bubble {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 22px);
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(242, 248, 255, 0.96);
+  border: 1.5px solid rgba(0, 229, 255, 0.9);
+  color: #0c101a;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+  z-index: 6;
+  pointer-events: none;
+  animation: bubbleBob 1.1s ease-in-out infinite alternate;
+}
+
+.lcd-pet-bubble::after {
+  content: "";
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 6px solid rgba(242, 248, 255, 0.96);
+}
+
+@keyframes bubbleBob {
+  from { transform: translate(-50%, 0); }
+  to   { transform: translate(-50%, -2px); }
+}
+
 .pet-chat-box {
   background: rgba(6, 8, 14, 0.72);
   border: 1px solid var(--border);

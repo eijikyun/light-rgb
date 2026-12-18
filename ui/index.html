@@ -126,6 +126,7 @@
                   <img id="lcd-preview-img" class="lcd-preview-img hidden" alt="Vista previa" />
                   <canvas id="lcd-preview-pet" class="lcd-preview-pet hidden" width="280" height="280"></canvas>
                   <img id="lcd-preview-pet-sprite" class="lcd-preview-pet-sprite hidden" alt="Sprite mascota" />
+                  <div id="lcd-pet-bubble" class="lcd-pet-bubble hidden"></div>
                   <div id="lcd-preview-monitor" class="lcd-preview-monitor hidden">
                     <svg class="monitor-illus" viewBox="0 0 140 88" fill="none" aria-hidden="true">
                       <rect x="4" y="4" width="132" height="80" rx="8" fill="#0c101b" stroke="rgba(0,229,255,0.45)" stroke-width="1.5"/>
@@ -459,6 +460,21 @@
                 <span>Detectar programas y juegos abiertos</span>
               </label>
 
+              <label class="check-row">
+                <input id="pet-random-moods" type="checkbox" checked />
+                <span>Cambios de ánimo aleatorios</span>
+              </label>
+
+              <label class="check-row">
+                <input id="pet-voice-wake" type="checkbox" />
+                <span>Escuchar al decir su nombre</span>
+              </label>
+
+              <label class="check-row">
+                <input id="pet-voice-speak" type="checkbox" />
+                <span>Hablar en voz alta</span>
+              </label>
+
               <div class="pet-avatar-row">
                 <button class="btn-secondary" id="btn-pet-pick-avatar" type="button">Foto de perfil</button>
                 <button class="icon-btn" id="btn-pet-clear-avatar" type="button" title="Quitar foto de perfil">
@@ -658,7 +674,6 @@
                 <option value="groq">Groq</option>
                 <option value="deepseek">DeepSeek</option>
                 <option value="xai">xAI (Grok)</option>
-                <option value="ollama">Ollama (Local)</option>
                 <option value="custom">OpenAI Compatible (URL personalizada)</option>
               </select>
             </label>
@@ -678,6 +693,46 @@
           <div class="pet-settings-actions">
             <button class="btn-secondary" id="btn-save-pet-api" type="button">Guardar configuración IA</button>
             <span class="setting-desc" id="pet-api-saved-note"></span>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-header">
+            <h2>Mascotas · Google Calendar</h2>
+            <label class="switch">
+              <input id="cal-enabled" type="checkbox" />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+          <div class="pet-settings-grid">
+            <label class="inspector-section">
+              <span class="field-label">ID de calendario</span>
+              <input id="cal-id" class="text-input mono" type="text" value="primary" placeholder="primary" />
+            </label>
+            <label class="inspector-section">
+              <span class="field-label">Avisar minutos antes</span>
+              <input id="cal-remind-min" class="num-input" type="number" min="1" max="120" value="10" />
+            </label>
+            <label class="inspector-section">
+              <span class="field-label">Access Token (Bearer)</span>
+              <input id="cal-access-token" class="text-input mono" type="password" placeholder="ya29.…" autocomplete="off" />
+            </label>
+            <label class="inspector-section">
+              <span class="field-label">Refresh Token (opcional)</span>
+              <input id="cal-refresh-token" class="text-input mono" type="password" placeholder="1//…" autocomplete="off" />
+            </label>
+            <label class="inspector-section">
+              <span class="field-label">Client ID (opcional)</span>
+              <input id="cal-client-id" class="text-input mono" type="text" placeholder="….apps.googleusercontent.com" />
+            </label>
+            <label class="inspector-section">
+              <span class="field-label">Client Secret (opcional)</span>
+              <input id="cal-client-secret" class="text-input mono" type="password" placeholder="GOCSPX-…" autocomplete="off" />
+            </label>
+          </div>
+          <div class="pet-settings-actions">
+            <button class="btn-secondary" id="btn-save-calendar" type="button">Guardar Google Calendar</button>
+            <span class="setting-desc" id="cal-saved-note"></span>
           </div>
         </div>
 

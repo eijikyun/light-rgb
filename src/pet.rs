@@ -83,6 +83,26 @@ pub struct PetRuntimeState {
     pub label: String,
     pub detected_game: Option<String>,
     pub active_sprite: Option<String>,
+    pub listening: bool,
+    pub speaking_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarAction {
+    #[serde(rename = "type")]
+    pub kind: String, // "create" | "list"
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default = "default_cal_dur")]
+    pub duration_minutes: u32,
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_cal_dur() -> u32 {
+    60
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,6 +110,7 @@ pub struct PetChatReply {
     pub reply: String,
     pub emotion: PetEmotion,
     pub label: String,
+    pub calendar_action: Option<CalendarAction>,
 }
 
 pub struct PetController {
@@ -98,12 +119,55 @@ pub struct PetController {
 
 struct PetInner {
     reaction: Option<(PetEmotion, Option<String>, Instant, Duration)>,
+    speaking: Option<(String, Instant, Duration)>,
+    listening: bool,
+    random_moods: bool,
+    mood_candidates: Vec<(PetEmotion, Option<String>)>,
+    next_mood_at: Instant,
     detect_games: bool,
     builtin_kind: String,
     detected_match: Option<(PetEmotion, String, Option<String>)>,
     custom_sprites: HashMap<String, String>,
     app_rules: Vec<PetAppRule>,
     layout: PetLayout,
+}
+
+fn pseudo_rand_u64() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1234567);
+    let mut x = nanos ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+fn next_random_mood_interval() -> Duration {
+    let secs = 22 + (pseudo_rand_u64() % 30); // 22..51s orgánico
+    Duration::from_secs(secs)
+}
+
+fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<(PetEmotion, Option<String>)> {
+    let is_cat = active.builtin_kind == "cat" || active.id == "cat";
+    let mut out = Vec::new();
+    for a in &active.actions {
+        // Excluir estrictamente acciones ligadas a aplicaciones
+        if a.app_only {
+            continue;
+        }
+        let emo = PetEmotion::from_str_loose(&a.emotion);
+        // No elegir emociones de juego para el cambio de ánimo aleatorio
+        if matches!(emo, PetEmotion::Minecraft | PetEmotion::Gaming | PetEmotion::Thinking) {
+            continue;
+        }
+        let has_sprite = a.sprite_path.as_ref().is_some_and(|s| !s.trim().is_empty());
+        if has_sprite || is_cat {
+            out.push((emo, a.sprite_path.clone().filter(|s| !s.trim().is_empty())));
+        }
+    }
+    out
 }
 
 fn build_maps_from_pet(active: &crate::config::PetProfile) -> (HashMap<String, String>, Vec<PetAppRule>) {
@@ -134,9 +198,15 @@ impl PetController {
     pub fn new(cfg: &PetConfig) -> Self {
         let active = cfg.active_pet();
         let (custom_sprites, app_rules) = build_maps_from_pet(&active);
+        let mood_candidates = build_mood_candidates(&active);
         Self {
             inner: Mutex::new(PetInner {
                 reaction: None,
+                speaking: None,
+                listening: false,
+                random_moods: cfg.random_moods,
+                mood_candidates,
+                next_mood_at: Instant::now() + next_random_mood_interval(),
                 detect_games: cfg.detect_games,
                 builtin_kind: active.builtin_kind.clone(),
                 detected_match: None,
@@ -150,8 +220,11 @@ impl PetController {
     pub fn apply_config(&self, cfg: &PetConfig) {
         let active = cfg.active_pet();
         let (custom_sprites, app_rules) = build_maps_from_pet(&active);
+        let mood_candidates = build_mood_candidates(&active);
         if let Ok(mut g) = self.inner.lock() {
             g.detect_games = cfg.detect_games;
+            g.random_moods = cfg.random_moods;
+            g.mood_candidates = mood_candidates;
             g.builtin_kind = active.builtin_kind;
             g.custom_sprites = custom_sprites;
             g.app_rules = app_rules;
@@ -159,6 +232,57 @@ impl PetController {
             if !cfg.detect_games {
                 g.detected_match = None;
             }
+        }
+    }
+
+    pub fn set_listening(&self, listening: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.listening = listening;
+            if listening {
+                g.next_mood_at = Instant::now() + next_random_mood_interval();
+            }
+        }
+    }
+
+    pub fn set_speaking(&self, text: Option<String>, duration: Duration) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(t) = text.filter(|s| !s.trim().is_empty()) {
+                g.speaking = Some((t.trim().to_string(), Instant::now(), duration));
+            } else {
+                g.speaking = None;
+            }
+        }
+    }
+
+    pub fn speaking_text_now(&self) -> Option<String> {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some((ref text, started, dur)) = g.speaking {
+                if started.elapsed() < dur {
+                    return Some(text.clone());
+                } else {
+                    g.speaking = None;
+                }
+            }
+        }
+        None
+    }
+
+    /// Selecciona un estado de ánimo aleatorio no dependiente de apps cuando la mascota está libre.
+    pub fn tick_random_mood(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            if !g.random_moods || g.listening || g.reaction.is_some() || g.detected_match.is_some() {
+                return;
+            }
+            if g.mood_candidates.is_empty() || Instant::now() < g.next_mood_at {
+                return;
+            }
+            let idx = (pseudo_rand_u64() as usize) % g.mood_candidates.len();
+            let (emo, sp) = g.mood_candidates[idx].clone();
+            let hold_secs = 5 + (pseudo_rand_u64() % 5); // 5..9s
+            if emo != PetEmotion::Sleep {
+                g.reaction = Some((emo, sp, Instant::now(), Duration::from_secs(hold_secs)));
+            }
+            g.next_mood_at = Instant::now() + next_random_mood_interval();
         }
     }
 
@@ -245,11 +369,19 @@ impl PetController {
 
     pub fn snapshot(&self) -> PetRuntimeState {
         let (emotion, detected_game, active_sprite) = self.current_target();
+        let listening = self.inner.lock().map(|g| g.listening).unwrap_or(false);
+        let speaking_text = self.speaking_text_now();
         PetRuntimeState {
             emotion,
-            label: emotion.label_es().to_string(),
+            label: if listening {
+                "Escuchando…".to_string()
+            } else {
+                emotion.label_es().to_string()
+            },
             detected_game,
             active_sprite,
+            listening,
+            speaking_text,
         }
     }
 }
@@ -448,16 +580,13 @@ pub fn ask_pet_ai(
     model: &str,
     pet_name: &str,
     pet_personality: &str,
+    calendar_context: &str,
     user_message: &str,
 ) -> Result<PetChatReply> {
     let endpoint = resolve_endpoint(provider, base_url);
-    let is_local = provider.eq_ignore_ascii_case("ollama")
-        || endpoint.starts_with("http://localhost")
-        || endpoint.starts_with("http://127.0.0.1");
-
     let key = api_key.trim();
-    if key.is_empty() && !is_local {
-        bail!("Falta configurar la API Key en Ajustes.");
+    if key.is_empty() {
+        bail!("Falta configurar la API Key del modelo en Ajustes.");
     }
 
     let model = if model.trim().is_empty() {
@@ -477,13 +606,24 @@ pub fn ask_pet_ai(
         pet_name.trim()
     };
 
+    let now_utc = crate::calendar::now_rfc3339_utc();
+    let cal_block = if calendar_context.trim().is_empty() {
+        "Sin conexión a Google Calendar por ahora.".to_string()
+    } else {
+        format!("Eventos próximos en Google Calendar:\n{calendar_context}")
+    };
+
     let system_prompt = format!(
         "Eres {name}, una mascota digital ({persona}) que vive en la pequeña pantalla LCD del PC del usuario. \
-Responde siempre en español, con tono acorde a tu personalidad, breve (1 o 2 frases cortas). \
-DEBES responder EXCLUSIVAMENTE con un objeto JSON válido sin texto extra, con esta forma exacta: \
-{{\"reply\": \"tu respuesta corta\", \"emotion\": \"una_de_estas\"}} \
-donde \"emotion\" SOLO puede ser una de: happy, curious, surprised, love, sad, angry, sleep, minecraft, gaming. \
-Elige la emoción que mejor reaccione a lo que dijo el usuario."
+Fecha/hora actual (UTC): {now_utc}. {cal_block} \
+Responde siempre en español, con tono acorde a tu personalidad y MUY breve (máximo 1 frase corta, ideal para burbuja de texto en pantalla pequeña). \
+DEBES responder EXCLUSIVAMENTE con un objeto JSON válido sin texto extra: \
+{{\"reply\": \"tu respuesta corta\", \"emotion\": \"una_de_estas\", \"calendar_action\": null}} \
+donde \"emotion\" SOLO puede ser: happy, curious, surprised, love, sad, angry, sleep, minecraft, gaming. \
+Si el usuario pide AGENDAR/CREAR un evento o recordatorio en el calendario, pon: \
+\"calendar_action\": {{\"type\": \"create\", \"title\": \"título\", \"start\": \"YYYY-MM-DDTHH:MM:SSZ\", \"duration_minutes\": 60, \"description\": \"\"}}. \
+Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
+\"calendar_action\": {{\"type\": \"list\"}}."
     );
 
     let payload = serde_json::json!({
@@ -532,25 +672,28 @@ Elige la emoción que mejor reaccione a lo que dijo el usuario."
         raw_content
     };
 
-    let (reply, emotion) = if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_slice) {
-        let r = v["reply"]
-            .as_str()
-            .unwrap_or(raw_content)
-            .trim()
-            .to_string();
-        let e = v["emotion"]
-            .as_str()
-            .map(PetEmotion::from_str_loose)
-            .unwrap_or(PetEmotion::Happy);
-        (r, e)
-    } else {
-        (raw_content.to_string(), PetEmotion::Happy)
-    };
+    let (reply, emotion, calendar_action) =
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_slice) {
+            let r = v["reply"]
+                .as_str()
+                .unwrap_or(raw_content)
+                .trim()
+                .to_string();
+            let e = v["emotion"]
+                .as_str()
+                .map(PetEmotion::from_str_loose)
+                .unwrap_or(PetEmotion::Happy);
+            let ca = serde_json::from_value::<CalendarAction>(v["calendar_action"].clone()).ok();
+            (r, e, ca)
+        } else {
+            (raw_content.to_string(), PetEmotion::Happy, None)
+        };
 
     Ok(PetChatReply {
         reply,
         emotion,
         label: emotion.label_es().to_string(),
+        calendar_action,
     })
 }
 
@@ -1349,6 +1492,167 @@ fn render_sprite_in_container(
 }
 
 /* ============================================================================
+ * Burbuja de texto compacta para animación de hablar (funciona en toda mascota)
+ * ========================================================================== */
+
+fn glyph_5x7(c: char) -> [u8; 7] {
+    match c.to_ascii_uppercase() {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
+        ':' => [0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        _ => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    }
+}
+
+fn normalize_for_bitmap(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'á' | 'Á' | 'à' | 'À' => 'A',
+            'é' | 'É' | 'è' | 'È' => 'E',
+            'í' | 'Í' | 'ì' | 'Ì' => 'I',
+            'ó' | 'Ó' | 'ò' | 'Ò' => 'O',
+            'ú' | 'Ú' | 'ù' | 'Ù' | 'ü' | 'Ü' => 'U',
+            'ñ' | 'Ñ' => 'N',
+            '¡' => ' ',
+            '¿' => ' ',
+            other => other,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .take(6) // Máximo 6 palabras para que se lea claro en LCD pequeño
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn draw_speech_bubble(img: &mut RgbaImage, text: &str, t: f32) {
+    let clean = normalize_for_bitmap(text);
+    if clean.is_empty() {
+        return;
+    }
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let scale = if w >= 280 { 2 } else { 1 };
+    let char_adv = 6 * scale;
+    let max_chars = ((w - 32) / char_adv).max(8) as usize;
+
+    // Dividir en máximo 2 líneas
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in clean.split_whitespace() {
+        let next_len = if cur.is_empty() { word.len() } else { cur.len() + 1 + word.len() };
+        if next_len > max_chars && !cur.is_empty() {
+            lines.push(cur);
+            cur = word.chars().take(max_chars).collect();
+            if lines.len() == 2 {
+                break;
+            }
+        } else {
+            if !cur.is_empty() { cur.push(' '); }
+            cur.push_str(word);
+        }
+    }
+    if lines.len() < 2 && !cur.is_empty() {
+        lines.push(cur);
+    }
+
+    let longest = lines.iter().map(|l| l.len()).max().unwrap_or(1) as i32;
+    let pad_x = 10;
+    let pad_y = 6;
+    let line_h = 8 * scale + 2;
+    let bw = (longest * char_adv + pad_x * 2).min(w - 16);
+    let bh = (lines.len() as i32 * line_h + pad_y * 2).min(h / 2);
+    let bx = (w - bw) / 2;
+    let bob = ((t * 5.0).sin() * 2.0).round() as i32;
+    let by = (10 + bob).max(4);
+
+    // Sombra suave y cuerpo blanco redondeado
+    fill_rect(img, bx + 2, by + 3, bw, bh, [4, 8, 16], 0.45);
+    fill_rect(img, bx, by, bw, bh, [242, 248, 255], 0.96);
+    // Borde sutil cian
+    fill_rect(img, bx, by, bw, 2, [0, 229, 255], 0.9);
+    fill_rect(img, bx, by + bh - 2, bw, 2, [0, 229, 255], 0.9);
+    fill_rect(img, bx, by, 2, bh, [0, 229, 255], 0.9);
+    fill_rect(img, bx + bw - 2, by, 2, bh, [0, 229, 255], 0.9);
+    // Colita de la burbuja
+    let tail_cx = w as f32 * 0.5;
+    let tail_y = (by + bh) as f32;
+    fill_triangle(
+        img,
+        (tail_cx - 7.0, tail_y - 1.0),
+        (tail_cx + 7.0, tail_y - 1.0),
+        (tail_cx, tail_y + 9.0),
+        [242, 248, 255],
+        0.96,
+    );
+
+    // Texto nítido oscuro
+    let tx_col = [12, 16, 26];
+    for (li, line) in lines.iter().enumerate() {
+        let lw = line.len() as i32 * char_adv;
+        let mut x = bx + (bw - lw) / 2;
+        let y = by + pad_y + li as i32 * line_h;
+        for ch in line.chars() {
+            let bits = glyph_5x7(ch);
+            for (ry, row) in bits.iter().enumerate() {
+                for rx in 0..5 {
+                    if (row >> (4 - rx)) & 1 == 1 {
+                        fill_rect(
+                            img,
+                            x + rx * scale,
+                            y + ry as i32 * scale,
+                            scale,
+                            scale,
+                            tx_col,
+                            1.0,
+                        );
+                    }
+                }
+            }
+            x += char_adv;
+        }
+    }
+}
+
+/* ============================================================================
  * Bucle principal en hilo dedicado para transmitir la mascota a la pantalla LCD
  * ========================================================================== */
 
@@ -1395,7 +1699,11 @@ pub fn run_pet_loop(
             last_game_scan = Instant::now();
         }
 
+        // Cambio aleatorio orgánico de ánimo (solo estados que NO dependen de apps)
+        controller.tick_random_mood();
+
         let (desired_emotion, _, desired_sprite_path) = controller.current_target();
+        let speaking_text = controller.speaking_text_now();
         let layout = controller.get_layout();
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.01, 0.15);
@@ -1416,7 +1724,6 @@ pub fn run_pet_loop(
                         let in_sprite = elapsed_ns.saturating_sub(sprite_started_ns);
                         let cur_pos = in_sprite % sprite.total_nanos;
                         if cur_pos >= prev_cycle_pos && in_sprite < sprite.total_nanos {
-                            // Aún no termina el ciclo del GIF actual -> seguir hasta el final
                             allow_switch = false;
                             prev_cycle_pos = cur_pos;
                         }
@@ -1438,14 +1745,23 @@ pub fn run_pet_loop(
         }
 
         rig.step(active_emotion, t, dt);
+        // Animación de boca hablando cuando responde la mascota
+        if speaking_text.is_some() {
+            rig.mouth_open = 0.25 + (t * 14.0).sin().abs() * 0.7;
+            rig.head_y += (t * 9.0).sin() * 2.2;
+        }
 
-        let logical = if let Some(ref sp_path) = active_sprite_path {
+        let mut logical = if let Some(ref sp_path) = active_sprite_path {
             let entry = sprite_cache
                 .entry(sp_path.clone())
                 .or_insert_with(|| load_sprite_asset(Path::new(sp_path)));
             if let Some(sprite) = entry.as_ref() {
                 let sprite_elapsed = elapsed_ns.saturating_sub(sprite_started_ns);
-                render_sprite_in_container(sprite, layout, sprite_elapsed, view_w, view_h)
+                let mut talk_layout = layout;
+                if speaking_text.is_some() {
+                    talk_layout.offset_y += ((t * 9.0).sin() * 0.025).clamp(-0.04, 0.04);
+                }
+                render_sprite_in_container(sprite, talk_layout, sprite_elapsed, view_w, view_h)
             } else if controller.is_builtin_cat() {
                 render_cat_frame(&rig, layout, t, view_w, view_h)
             } else {
@@ -1456,6 +1772,11 @@ pub fn run_pet_loop(
         } else {
             RgbaImage::from_pixel(view_w, view_h, Rgba([7, 9, 15, 255]))
         };
+
+        // Burbuja de texto visible encima de CUALQUIER mascota cuando habla
+        if let Some(ref msg) = speaking_text {
+            draw_speech_bubble(&mut logical, msg, t);
+        }
 
         let final_rgba = if rotate != 0 {
             apply_rotation(DynamicImage::ImageRgba8(logical), rotate).to_rgba8()

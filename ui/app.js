@@ -997,7 +997,6 @@ const AI_PROVIDERS = {
   groq:       { url: "https://api.groq.com/openai/v1/chat/completions", model: "llama-3.3-70b-versatile" },
   deepseek:   { url: "https://api.deepseek.com/chat/completions", model: "deepseek-chat" },
   xai:        { url: "https://api.x.ai/v1/chat/completions", model: "grok-2-latest" },
-  ollama:     { url: "http://localhost:11434/v1/chat/completions", model: "llama3.2" },
   custom:     { url: "", model: "" },
 };
 
@@ -1401,11 +1400,43 @@ function appendPetChat(text, isUser = false) {
   box.scrollTop = box.scrollHeight;
 }
 
+function showPetBubble(text, ms = 6000) {
+  const el = $("lcd-pet-bubble");
+  if (!el) return;
+  const clean = String(text || "").trim();
+  if (!clean) {
+    el.classList.add("hidden");
+    return;
+  }
+  const short = clean.split(/\s+/).slice(0, 7).join(" ");
+  el.textContent = short;
+  el.classList.remove("hidden");
+  clearTimeout(showPetBubble._t);
+  showPetBubble._t = setTimeout(() => {
+    el.classList.add("hidden");
+  }, ms);
+}
+
+function speakPetText(text) {
+  if (!state.petConfig.voice_speak) return;
+  if (!("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(String(text));
+    u.lang = "es-ES";
+    u.rate = 1.05;
+    window.speechSynthesis.speak(u);
+  } catch (_) {}
+}
+
 async function syncPetState() {
   try {
     const st = await invoke("pet_state");
     const label = st.detected_game ? `${st.label} (${st.detected_game})` : st.label;
     $("pet-status-label").textContent = label;
+    if (st.speaking_text) {
+      showPetBubble(st.speaking_text, 3200);
+    }
     syncPetSpritePreview(st.emotion, st.active_sprite || null);
   } catch (_) {}
 }
@@ -1416,16 +1447,28 @@ async function savePetConfigFromUi() {
   state.petConfig.api_key = $("pet-api-key").value.trim();
   state.petConfig.model = $("pet-api-model").value.trim() || "google/gemini-2.0-flash-001";
   state.petConfig.detect_games = $("pet-detect-games").checked;
+  state.petConfig.random_moods = $("pet-random-moods").checked;
+  state.petConfig.voice_wake = $("pet-voice-wake").checked;
+  state.petConfig.voice_speak = $("pet-voice-speak").checked;
+  state.petConfig.calendar = {
+    enabled: $("cal-enabled").checked,
+    calendar_id: $("cal-id").value.trim() || "primary",
+    access_token: $("cal-access-token").value.trim(),
+    refresh_token: $("cal-refresh-token").value.trim(),
+    client_id: $("cal-client-id").value.trim(),
+    client_secret: $("cal-client-secret").value.trim(),
+    remind_minutes_before: Math.max(1, Number($("cal-remind-min").value) || 10),
+  };
   await invoke("pet_save_config", { config: state.petConfig });
 }
 
-async function sendPetMessage() {
+async function sendPetMessage(overrideText = null) {
   const input = $("pet-chat-input");
   const btn = $("btn-pet-send");
-  const msg = (input.value || "").trim();
+  const msg = (overrideText !== null ? String(overrideText) : input.value || "").trim();
   if (!msg) return;
 
-  input.value = "";
+  if (overrideText === null) input.value = "";
   appendPetChat(msg, true);
   btn.disabled = true;
   $("pet-status-label").textContent = "Pensando…";
@@ -1435,9 +1478,11 @@ async function sendPetMessage() {
     const res = await invoke("pet_ask", { message: msg });
     appendPetChat(res.reply, false);
     $("pet-status-label").textContent = res.label;
-    if (window.PetPreview) window.PetPreview.setEmotion(res.emotion);
+    showPetBubble(res.reply, 6000);
+    speakPetText(res.reply);
+    syncPetSpritePreview(res.emotion, null);
   } catch (err) {
-    appendPetChat("Miau… no pude conectar ahora mismo. Revisa la configuración en Ajustes.", false);
+    appendPetChat("No pude conectar ahora mismo. Revisa la configuración en Ajustes.", false);
     setFeedback(String(err), true);
     if (window.PetPreview) window.PetPreview.setEmotion("sleep");
   } finally {
@@ -1918,6 +1963,141 @@ $("profile-name-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter") saveCurrentPreset();
 });
 
+$("pet-random-moods").addEventListener("change", async () => {
+  try { await savePetConfigFromUi(); } catch (err) { setFeedback(String(err), true); }
+});
+
+$("pet-voice-speak").addEventListener("change", async () => {
+  try { await savePetConfigFromUi(); } catch (err) { setFeedback(String(err), true); }
+});
+
+/* Escucha pasiva por nombre de la mascota (cierra tras 3s de silencio) */
+let wakeRec = null;
+let wakeListeningActive = false;
+let wakeSilenceTimer = null;
+let wakeCapturedText = "";
+
+function exitWakeListening(sendCaptured) {
+  clearTimeout(wakeSilenceTimer);
+  const query = wakeCapturedText.trim();
+  wakeCapturedText = "";
+  wakeListeningActive = false;
+  invoke("pet_set_listening", { listening: false }).catch(() => {});
+  if (sendCaptured && query.length > 0) {
+    sendPetMessage(query);
+  } else {
+    syncPetState();
+  }
+}
+
+function startWakeListener() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    setFeedback("El reconocimiento de voz no está disponible en este sistema.");
+    return;
+  }
+  if (wakeRec) return;
+  wakeRec = new SR();
+  wakeRec.lang = "es-ES";
+  wakeRec.continuous = true;
+  wakeRec.interimResults = true;
+
+  wakeRec.onresult = (event) => {
+    let chunk = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      chunk += event.results[i][0].transcript + " ";
+    }
+    const lower = chunk.toLowerCase();
+    const wakeName = (getActivePet().name || "gatito").trim().toLowerCase();
+
+    if (!wakeListeningActive) {
+      const idx = lower.indexOf(wakeName);
+      if (idx !== -1) {
+        wakeListeningActive = true;
+        wakeCapturedText = chunk.slice(idx + wakeName.length).trim();
+        $("pet-status-label").textContent = "Escuchando…";
+        invoke("pet_set_listening", { listening: true }).catch(() => {});
+        clearTimeout(wakeSilenceTimer);
+        wakeSilenceTimer = setTimeout(() => exitWakeListening(true), 3000);
+      }
+    } else {
+      const trimmed = chunk.trim();
+      if (trimmed) {
+        wakeCapturedText = trimmed;
+        clearTimeout(wakeSilenceTimer);
+        wakeSilenceTimer = setTimeout(() => exitWakeListening(true), 3000);
+      }
+    }
+  };
+
+  wakeRec.onend = () => {
+    if (state.petConfig.voice_wake && wakeRec) {
+      try { wakeRec.start(); } catch (_) {}
+    }
+  };
+
+  wakeRec.onerror = () => {};
+  try { wakeRec.start(); } catch (_) {}
+}
+
+function stopWakeListener() {
+  clearTimeout(wakeSilenceTimer);
+  wakeListeningActive = false;
+  wakeCapturedText = "";
+  if (wakeRec) {
+    const r = wakeRec;
+    wakeRec = null;
+    try { r.stop(); } catch (_) {}
+  }
+  invoke("pet_set_listening", { listening: false }).catch(() => {});
+}
+
+$("pet-voice-wake").addEventListener("change", async (e) => {
+  const on = e.target.checked;
+  if (on) startWakeListener();
+  else stopWakeListener();
+  try { await savePetConfigFromUi(); } catch (err) { setFeedback(String(err), true); }
+});
+
+$("btn-save-calendar").addEventListener("click", async () => {
+  try {
+    await savePetConfigFromUi();
+    $("cal-saved-note").textContent = "Guardado.";
+    setTimeout(() => { $("cal-saved-note").textContent = ""; }, 2500);
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("cal-enabled").addEventListener("change", async () => {
+  try { await savePetConfigFromUi(); } catch (err) { setFeedback(String(err), true); }
+});
+
+// Recordatorios automáticos de Google Calendar (cada 60s)
+const notifiedCalEvents = new Set();
+setInterval(async () => {
+  if (!state.petConfig.calendar || !state.petConfig.calendar.enabled) return;
+  try {
+    const events = await invoke("calendar_list_events");
+    const nowMs = Date.now();
+    const remindMs = (state.petConfig.calendar.remind_minutes_before || 10) * 60 * 1000;
+    for (const ev of events) {
+      if (notifiedCalEvents.has(ev.id)) continue;
+      const startMs = Date.parse(ev.start);
+      if (isNaN(startMs)) continue;
+      const diff = startMs - nowMs;
+      if (diff > -60_000 && diff <= remindMs) {
+        notifiedCalEvents.add(ev.id);
+        const msg = `Recordatorio: ${ev.summary}`;
+        appendPetChat(msg, false);
+        showPetBubble(msg, 8000);
+        speakPetText(msg);
+        invoke("pet_trigger_emotion", { emotion: "surprised", spritePath: null, seconds: 8 }).catch(() => {});
+      }
+    }
+  } catch (_) {}
+}, 60_000);
+
 /* Pausa animaciones en segundo plano / bandeja */
 document.addEventListener("visibilitychange", () => {
   document.body.classList.toggle("is-hidden", document.hidden);
@@ -1939,17 +2119,40 @@ document.addEventListener("visibilitychange", () => {
       api_key: petCfg.api_key || "",
       model: petCfg.model || "google/gemini-2.0-flash-001",
       detect_games: petCfg.detect_games !== false,
+      random_moods: petCfg.random_moods !== false,
+      voice_wake: Boolean(petCfg.voice_wake),
+      voice_speak: Boolean(petCfg.voice_speak),
+      calendar: petCfg.calendar || {
+        enabled: false,
+        calendar_id: "primary",
+        access_token: "",
+        client_id: "",
+        client_secret: "",
+        refresh_token: "",
+        remind_minutes_before: 10,
+      },
       pet_id: petCfg.pet_id || "cat",
       pets: Array.isArray(petCfg.pets) && petCfg.pets.length > 0 ? petCfg.pets : state.petConfig.pets,
       custom_sprites: petCfg.custom_sprites || {},
       app_rules: Array.isArray(petCfg.app_rules) ? petCfg.app_rules : [],
       layout: petCfg.layout || { offset_x: 0, offset_y: 0, scale: 1.0 },
     };
-    $("pet-api-provider").value = state.petConfig.provider;
+    $("pet-api-provider").value = state.petConfig.provider === "ollama" ? "openrouter" : state.petConfig.provider;
     $("pet-api-baseurl").value = state.petConfig.base_url;
     $("pet-api-key").value = state.petConfig.api_key;
     $("pet-api-model").value = state.petConfig.model;
     $("pet-detect-games").checked = state.petConfig.detect_games;
+    $("pet-random-moods").checked = state.petConfig.random_moods;
+    $("pet-voice-wake").checked = state.petConfig.voice_wake;
+    $("pet-voice-speak").checked = state.petConfig.voice_speak;
+    $("cal-enabled").checked = Boolean(state.petConfig.calendar.enabled);
+    $("cal-id").value = state.petConfig.calendar.calendar_id || "primary";
+    $("cal-remind-min").value = String(state.petConfig.calendar.remind_minutes_before || 10);
+    $("cal-access-token").value = state.petConfig.calendar.access_token || "";
+    $("cal-refresh-token").value = state.petConfig.calendar.refresh_token || "";
+    $("cal-client-id").value = state.petConfig.calendar.client_id || "";
+    $("cal-client-secret").value = state.petConfig.calendar.client_secret || "";
+    if (state.petConfig.voice_wake) startWakeListener();
     renderPetSelector();
   } catch (_) {}
   try {

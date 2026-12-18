@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod calendar;
 mod config;
 mod media;
 mod pet;
@@ -378,8 +379,47 @@ fn pet_state(state: State<AppState>) -> PetRuntimeState {
 }
 
 #[tauri::command]
+fn pet_set_listening(state: State<AppState>, listening: bool) -> PetRuntimeState {
+    state.pet.set_listening(listening);
+    if listening {
+        state
+            .pet
+            .trigger_emotion(PetEmotion::Curious, std::time::Duration::from_secs(30));
+    } else {
+        state
+            .pet
+            .trigger_emotion(PetEmotion::Sleep, std::time::Duration::from_secs(1));
+    }
+    state.pet.snapshot()
+}
+
+#[tauri::command]
+async fn calendar_list_events(
+    state: State<'_, AppState>,
+) -> Result<Vec<calendar::CalendarEvent>, String> {
+    let mut cal_cfg = state.profile.lock().unwrap().pet.calendar.clone();
+    if !cal_cfg.enabled {
+        return Ok(Vec::new());
+    }
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let events = calendar::list_upcoming_events(&mut cal_cfg, 8)?;
+        Ok::<_, anyhow::Error>((events, cal_cfg.access_token))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    {
+        let mut prof = state.profile.lock().unwrap();
+        prof.pet.calendar.access_token = res.1;
+        save_profile(&prof);
+    }
+    Ok(res.0)
+}
+
+#[tauri::command]
 async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatReply, String> {
-    let (provider, base_url, api_key, model, pet_name, pet_personality) = {
+    let (provider, base_url, api_key, model, pet_name, pet_personality, mut cal_cfg) = {
         let prof = state.profile.lock().unwrap();
         let active = prof.pet.active_pet();
         (
@@ -389,20 +429,80 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
             prof.pet.model.clone(),
             active.name,
             active.personality,
+            prof.pet.calendar.clone(),
         )
     };
     let ctrl = state.pet.clone();
+    ctrl.set_listening(false);
     ctrl.trigger_emotion(PetEmotion::Thinking, std::time::Duration::from_secs(25));
 
     let res = tauri::async_runtime::spawn_blocking(move || {
-        ask_pet_ai(&provider, &base_url, &api_key, &model, &pet_name, &pet_personality, &message)
+        let cal_context = if cal_cfg.enabled {
+            calendar::list_upcoming_events(&mut cal_cfg, 5)
+                .map(|evts| {
+                    evts.iter()
+                        .map(|e| format!("- {} ({})", e.summary, e.start))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let mut reply = ask_pet_ai(
+            &provider,
+            &base_url,
+            &api_key,
+            &model,
+            &pet_name,
+            &pet_personality,
+            &cal_context,
+            &message,
+        )?;
+
+        if cal_cfg.enabled {
+            if let Some(ref action) = reply.calendar_action {
+                match action.kind.as_str() {
+                    "create" if !action.title.trim().is_empty() && !action.start.trim().is_empty() => {
+                        match calendar::create_event(
+                            &mut cal_cfg,
+                            &action.title,
+                            &action.start,
+                            action.duration_minutes,
+                            &action.description,
+                        ) {
+                            Ok(ev) => {
+                                reply.reply = format!("{} (Agendado: {})", reply.reply, ev.summary);
+                            }
+                            Err(e) => {
+                                reply.reply = format!("No pude agendarlo: {e}");
+                            }
+                        }
+                    }
+                    "list" => {
+                        if !cal_context.is_empty() {
+                            reply.reply = format!("{}\n{}", reply.reply, cal_context);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>((reply, cal_cfg.access_token))
     })
     .await
     .map_err(|e| e.to_string())?;
 
     match res {
-        Ok(reply) => {
-            ctrl.trigger_emotion(reply.emotion, std::time::Duration::from_secs(6));
+        Ok((reply, refreshed_token)) => {
+            if !refreshed_token.is_empty() {
+                let mut prof = state.profile.lock().unwrap();
+                prof.pet.calendar.access_token = refreshed_token;
+                save_profile(&prof);
+            }
+            ctrl.trigger_emotion(reply.emotion, std::time::Duration::from_secs(7));
+            ctrl.set_speaking(Some(reply.reply.clone()), std::time::Duration::from_secs(6));
             Ok(reply)
         }
         Err(e) => {
@@ -942,6 +1042,8 @@ fn main() {
             pet_set_layout,
             pet_trigger_emotion,
             pet_state,
+            pet_set_listening,
+            calendar_list_events,
             pet_ask,
             rgb_discover,
             rgb_get_state,
