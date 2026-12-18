@@ -1,6 +1,8 @@
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.png");
+    println!("cargo:rerun-if-env-changed=LIGHT_RGB_GOOGLE_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=LIGHT_RGB_GOOGLE_CLIENT_SECRET");
 
     let windows = tauri_build::WindowsAttributes::new()
         .window_icon_path("icons/icon.ico")
