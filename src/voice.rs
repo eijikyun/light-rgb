@@ -310,8 +310,10 @@ fn spawn_unelevated(exe: &std::path::Path, args: &str) -> anyhow::Result<()> {
         let _ = CloseHandle(shell_token);
         r?;
 
+        let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
         let si = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: PWSTR(desktop.as_mut_ptr()),
             ..Default::default()
         };
         let mut pi = PROCESS_INFORMATION::default();

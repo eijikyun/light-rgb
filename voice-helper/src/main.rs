@@ -95,12 +95,13 @@ fn run(stream: &mut TcpStream, lang_tag: &str) -> windows::core::Result<()> {
         let text = result.Text().map(|h| h.to_string()).unwrap_or_default();
         let text = text.trim();
 
-        let alive = if status == SpeechRecognitionResultStatus::Success && !text.is_empty() {
+        let alive = if !text.is_empty() {
             send(stream, "TEXT", text)
         } else if status == SpeechRecognitionResultStatus::Success {
             send(stream, "SILENCE", "")
         } else {
-            send(stream, "STATUS", &format!("{status:?}"))
+            let conf = result.Confidence().map(|c| format!("{c:?}")).unwrap_or_default();
+            send(stream, "STATUS", &format!("{status:?} ({conf})"))
         };
         if !alive {
             return Ok(());
