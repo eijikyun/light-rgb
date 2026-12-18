@@ -393,16 +393,52 @@ fn pet_set_listening(state: State<AppState>, listening: bool) -> PetRuntimeState
     state.pet.snapshot()
 }
 
+#[derive(serde::Serialize)]
+struct CalendarOAuthStatus {
+    has_client: bool,
+    connected: bool,
+}
+
+#[tauri::command]
+fn calendar_oauth_status(state: State<'_, AppState>) -> CalendarOAuthStatus {
+    let cal = &state.profile.lock().unwrap().pet.calendar;
+    let has_client = !cal.client_id.trim().is_empty() || !calendar::default_client_id().is_empty();
+    let connected = !cal.access_token.trim().is_empty() || !cal.refresh_token.trim().is_empty();
+    CalendarOAuthStatus {
+        has_client,
+        connected,
+    }
+}
+
 #[tauri::command]
 async fn calendar_connect_google(
     client_id: String,
     client_secret: String,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let cid = client_id.trim().to_string();
-    let csec = client_secret.trim().to_string();
+    let (saved_cid, saved_csec) = {
+        let cal = &state.profile.lock().unwrap().pet.calendar;
+        (cal.client_id.trim().to_string(), cal.client_secret.trim().to_string())
+    };
+    let cid = if !client_id.trim().is_empty() {
+        client_id.trim().to_string()
+    } else if !saved_cid.is_empty() {
+        saved_cid
+    } else {
+        calendar::default_client_id().to_string()
+    };
+    let csec = if !client_secret.trim().is_empty() {
+        client_secret.trim().to_string()
+    } else if !saved_csec.is_empty() {
+        saved_csec
+    } else {
+        calendar::default_client_secret().to_string()
+    };
+
+    let cid_req = cid.clone();
+    let csec_req = csec.clone();
     let (access_token, refresh_token) = tauri::async_runtime::spawn_blocking(move || {
-        calendar::connect_google_oauth(&cid, &csec)
+        calendar::connect_google_oauth(&cid_req, &csec_req)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -410,8 +446,12 @@ async fn calendar_connect_google(
 
     let mut profile = state.profile.lock().unwrap();
     profile.pet.calendar.enabled = true;
-    profile.pet.calendar.client_id = client_id.trim().to_string();
-    profile.pet.calendar.client_secret = client_secret.trim().to_string();
+    if !client_id.trim().is_empty() {
+        profile.pet.calendar.client_id = client_id.trim().to_string();
+    }
+    if !client_secret.trim().is_empty() {
+        profile.pet.calendar.client_secret = client_secret.trim().to_string();
+    }
     profile.pet.calendar.access_token = access_token;
     if let Some(rt) = refresh_token {
         profile.pet.calendar.refresh_token = rt;
@@ -1103,6 +1143,7 @@ fn main() {
             pet_trigger_emotion,
             pet_state,
             pet_set_listening,
+            calendar_oauth_status,
             calendar_connect_google,
             calendar_list_events,
             pet_ask,

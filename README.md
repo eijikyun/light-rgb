@@ -20,7 +20,8 @@ Nació para reemplazar varios programas pesados en segundo plano con una sola he
 - Cabeza de gatito animada con transiciones suaves que siempre regresan a su posición de descanso.
 - Detección automática de juegos y programas abiertos, por ejemplo Minecraft, para cambiar de animación al instante.
 - Personalización completa con sprites propios en GIF o PNG para cada emoción o programa activo, más ajuste de posición y tamaño desde **Editar**.
-- Chat con inteligencia artificial compatible con OpenRouter, NanoGPT, OpenAI, Google Gemini, Groq, DeepSeek, xAI, Ollama local y cualquier endpoint compatible con OpenAI.
+- Chat con inteligencia artificial exclusivamente por API, compatible con OpenRouter, NanoGPT, OpenAI, Google Gemini, Groq, DeepSeek, xAI y cualquier endpoint compatible con OpenAI.
+- Integración opcional con Google Calendar mediante inicio de sesión en el navegador para crear eventos, consultar la agenda y avisar antes de cada cita.
 
 ### Iluminación RGB nativa
 - Control directo de módulos DDR5 RGB sobre SMBus mediante el controlador firmado PawnIO, con lectura del estado actual del hardware al abrir la app.
@@ -41,6 +42,22 @@ cargo build --release
 ```
 
 El ejecutable final se genera en `target\release\lcd-rgb-ctl.exe` con manifiesto de administrador, bloqueo de instancia única e inicio opcional con Windows en segundo plano.
+
+## Google Calendar (opcional)
+
+La integración con Google Calendar usa OAuth 2.0 de escritorio con redirección local, de modo que cada usuario conecta su propia cuenta desde el botón **Conectar con Google** en **Ajustes**.
+
+Para no subir credenciales al repositorio, cada persona que compile el proyecto desde el código fuente puede crear un ID de cliente de OAuth 2.0 (tipo **Aplicación de escritorio**) en Google Cloud Console con la **Google Calendar API** habilitada y pasarlo al compilar:
+
+```powershell
+$env:LIGHT_RGB_GOOGLE_CLIENT_ID="tu-client-id.apps.googleusercontent.com"
+$env:LIGHT_RGB_GOOGLE_CLIENT_SECRET="tu-client-secret" # opcional
+cargo build --release
+```
+
+Cuando la app se compila con estas variables, los campos de credenciales se ocultan automáticamente y en la interfaz solo aparece el botón **Conectar con Google**.
+
+Si prefieres compilar sin variables de entorno, puedes introducir tu **Client ID** una sola vez desde **Ajustes → Mascotas · Google Calendar → Configuración avanzada**.
 
 ## Estructura del proyecto
 

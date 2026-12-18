@@ -704,37 +704,34 @@
               <span class="switch-slider"></span>
             </label>
           </div>
-          <div class="pet-settings-grid">
-            <label class="inspector-section">
-              <span class="field-label">Client ID (Aplicación de escritorio)</span>
-              <input id="cal-client-id" class="text-input mono" type="text" placeholder="….apps.googleusercontent.com" />
-            </label>
-            <label class="inspector-section">
-              <span class="field-label">Client Secret (opcional)</span>
-              <input id="cal-client-secret" class="text-input mono" type="password" placeholder="GOCSPX-…" autocomplete="off" />
-            </label>
-            <label class="inspector-section">
-              <span class="field-label">ID de calendario</span>
-              <input id="cal-id" class="text-input mono" type="text" value="primary" placeholder="primary" />
-            </label>
-            <label class="inspector-section">
-              <span class="field-label">Avisar minutos antes</span>
-              <input id="cal-remind-min" class="num-input" type="number" min="1" max="120" value="10" />
-            </label>
-          </div>
-          <div class="pet-settings-actions">
+          <div class="pet-settings-actions" style="margin-top:4px;">
             <button class="btn-primary" id="btn-connect-google" type="button" style="display:inline-flex;align-items:center;gap:8px;">
               <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
                 <path fill="currentColor" d="M21.8 10.2h-9.6v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C17.1 3.2 14.9 2.2 12.2 2.2 6.8 2.2 2.4 6.6 2.4 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.7-.1-1.3-.2-2z"/>
               </svg>
               Conectar con Google
             </button>
-            <button class="btn-secondary" id="btn-save-calendar" type="button">Guardar</button>
             <span class="setting-desc" id="cal-saved-note"></span>
           </div>
-          <details style="margin-top:10px;">
-            <summary class="field-label" style="cursor:pointer;user-select:none;">Opciones avanzadas (tokens manuales)</summary>
+          <details id="cal-dev-details" style="margin-top:12px;">
+            <summary class="field-label" style="cursor:pointer;user-select:none;">Configuración avanzada</summary>
             <div class="pet-settings-grid" style="margin-top:10px;">
+              <label class="inspector-section">
+                <span class="field-label">ID de calendario</span>
+                <input id="cal-id" class="text-input mono" type="text" value="primary" placeholder="primary" />
+              </label>
+              <label class="inspector-section">
+                <span class="field-label">Avisar minutos antes</span>
+                <input id="cal-remind-min" class="num-input" type="number" min="1" max="120" value="10" />
+              </label>
+              <label class="inspector-section">
+                <span class="field-label">Client ID (Aplicación de escritorio)</span>
+                <input id="cal-client-id" class="text-input mono" type="text" placeholder="….apps.googleusercontent.com" />
+              </label>
+              <label class="inspector-section">
+                <span class="field-label">Client Secret (opcional)</span>
+                <input id="cal-client-secret" class="text-input mono" type="password" placeholder="GOCSPX-…" autocomplete="off" />
+              </label>
               <label class="inspector-section">
                 <span class="field-label">Access Token (Bearer)</span>
                 <input id="cal-access-token" class="text-input mono" type="password" placeholder="ya29.…" autocomplete="off" />
@@ -743,6 +740,9 @@
                 <span class="field-label">Refresh Token (opcional)</span>
                 <input id="cal-refresh-token" class="text-input mono" type="password" placeholder="1//…" autocomplete="off" />
               </label>
+            </div>
+            <div class="pet-settings-actions" style="margin-top:8px;">
+              <button class="btn-secondary" id="btn-save-calendar" type="button">Guardar</button>
             </div>
           </details>
         </div>

@@ -89,18 +89,38 @@ pub fn parse_rfc3339_to_unix(s: &str) -> Option<i64> {
     Some(total)
 }
 
+/// Credenciales OAuth2 de escritorio opcionales embebidas al compilar (no se suben al repositorio).
+pub fn default_client_id() -> &'static str {
+    option_env!("LIGHT_RGB_GOOGLE_CLIENT_ID").unwrap_or("").trim()
+}
+
+pub fn default_client_secret() -> &'static str {
+    option_env!("LIGHT_RGB_GOOGLE_CLIENT_SECRET").unwrap_or("").trim()
+}
+
 /// Refresca el access_token si se configuró OAuth2 (client_id + refresh_token, client_secret opcional).
 pub fn ensure_access_token(cfg: &mut CalendarConfig) -> Result<String> {
-    if !cfg.refresh_token.trim().is_empty() && !cfg.client_id.trim().is_empty() {
+    let eff_client_id = if !cfg.client_id.trim().is_empty() {
+        cfg.client_id.trim()
+    } else {
+        default_client_id()
+    };
+    let eff_client_secret = if !cfg.client_secret.trim().is_empty() {
+        cfg.client_secret.trim()
+    } else {
+        default_client_secret()
+    };
+
+    if !cfg.refresh_token.trim().is_empty() && !eff_client_id.is_empty() {
         let mut form = format!(
             "client_id={}&refresh_token={}&grant_type=refresh_token",
-            urlencoded(cfg.client_id.trim()),
+            urlencoded(eff_client_id),
             urlencoded(cfg.refresh_token.trim()),
         );
-        if !cfg.client_secret.trim().is_empty() {
+        if !eff_client_secret.is_empty() {
             form.push_str(&format!(
                 "&client_secret={}",
-                urlencoded(cfg.client_secret.trim())
+                urlencoded(eff_client_secret)
             ));
         }
         let resp = ureq::post("https://oauth2.googleapis.com/token")
