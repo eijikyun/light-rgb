@@ -47,6 +47,7 @@ pub enum SavedLcd {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PetAppRule {
+    #[serde(default)]
     pub id: String,
     pub match_text: String,
     #[serde(default = "default_rule_emotion")]
