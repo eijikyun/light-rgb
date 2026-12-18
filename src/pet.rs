@@ -664,14 +664,49 @@ pub fn user_explicitly_requested_calendar_create(user_message: &str) -> bool {
     KEYWORDS.iter().any(|k| lower.contains(k))
 }
 
+fn extract_reply_from_partial_json(raw: &str) -> String {
+    if let Some(pos) = raw.find("\"reply\"") {
+        let rest = &raw[pos + 7..];
+        if let Some(colon) = rest.find(':') {
+            let after_colon = rest[colon + 1..].trim_start();
+            if let Some(quoted) = after_colon.strip_prefix('"') {
+                let mut out = String::new();
+                let mut escaped = false;
+                for ch in quoted.chars() {
+                    if escaped {
+                        match ch {
+                            'n' => out.push('\n'),
+                            't' => out.push(' '),
+                            '"' => out.push('"'),
+                            '\\' => out.push('\\'),
+                            other => out.push(other),
+                        }
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        break;
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                if !out.trim().is_empty() {
+                    return out.trim().to_string();
+                }
+            }
+        }
+    }
+    raw.trim().to_string()
+}
+
 fn sanitize_reply_text(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .collect();
     let trimmed = cleaned.trim();
-    if trimmed.chars().count() > 220 {
-        let mut s: String = trimmed.chars().take(217).collect();
+    if trimmed.chars().count() > 420 {
+        let mut s: String = trimmed.chars().take(417).collect();
         s.push('…');
         s
     } else {
@@ -756,13 +791,13 @@ Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
     let mut payload = serde_json::json!({
         "model": model,
         "messages": messages,
-        "temperature": 0.7,
-        "max_tokens": 180
+        "temperature": 0.6,
+        "max_tokens": 450
     });
 
     if web_search && provider.trim().eq_ignore_ascii_case("openrouter") {
         payload["plugins"] = serde_json::json!([
-            { "id": "web", "max_results": 3 }
+            { "id": "web", "max_results": 5 }
         ]);
     }
 
@@ -774,9 +809,10 @@ Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
         });
     }
 
+    let timeout_secs = if web_search { 45 } else { 30 };
     let mut req = ureq::post(&endpoint)
         .set("Content-Type", "application/json")
-        .timeout(Duration::from_secs(25));
+        .timeout(Duration::from_secs(timeout_secs));
 
     if !key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {key}"));
@@ -789,7 +825,13 @@ Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
 
     let resp = req
         .send_json(payload)
-        .map_err(|e| anyhow::anyhow!("Error IA ({provider} @ {endpoint}): {e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::Status(code, r) => {
+                let b = r.into_string().unwrap_or_default();
+                anyhow::anyhow!("Error IA HTTP {code} ({provider} / {model}): {b}")
+            }
+            other => anyhow::anyhow!("Error IA ({provider} @ {endpoint}): {other}"),
+        })?;
 
     let body: serde_json::Value = resp
         .into_json()
@@ -824,7 +866,9 @@ Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
             let ca = serde_json::from_value::<CalendarAction>(v["calendar_action"].clone()).ok();
             (r, e, ca)
         } else {
-            (raw_content.to_string(), PetEmotion::Happy, None)
+            // Extraer limpiamente el valor de "reply" si el JSON vino truncado para nunca mostrar JSON crudo
+            let cleaned = extract_reply_from_partial_json(raw_content);
+            (cleaned, PetEmotion::Happy, None)
         };
 
     let reply = sanitize_reply_text(&reply);
