@@ -239,6 +239,18 @@ pub struct PetConfig {
     #[serde(default = "default_ptt_key")]
     pub ptt_key: String,
     #[serde(default)]
+    pub stt_model: String,
+    #[serde(default = "default_tts_mode")]
+    pub tts_mode: String,
+    #[serde(default)]
+    pub tts_voice: String,
+    #[serde(default = "default_tts_rate")]
+    pub tts_rate: f32,
+    #[serde(default = "default_tts_pitch")]
+    pub tts_pitch: f32,
+    #[serde(default)]
+    pub tts_model: String,
+    #[serde(default)]
     pub calendar: CalendarConfig,
     #[serde(default = "default_pet_id")]
     pub pet_id: String,
@@ -256,6 +268,18 @@ pub struct PetConfig {
 
 fn default_ptt_key() -> String {
     "F8".to_string()
+}
+
+fn default_tts_mode() -> String {
+    "windows".to_string()
+}
+
+fn default_tts_rate() -> f32 {
+    1.0
+}
+
+fn default_tts_pitch() -> f32 {
+    1.1
 }
 
 fn default_pets_list() -> Vec<PetProfile> {
@@ -323,6 +347,12 @@ impl Default for PetConfig {
             voice_speak: false,
             mic_device: String::new(),
             ptt_key: default_ptt_key(),
+            stt_model: String::new(),
+            tts_mode: default_tts_mode(),
+            tts_voice: String::new(),
+            tts_rate: default_tts_rate(),
+            tts_pitch: default_tts_pitch(),
+            tts_model: String::new(),
             calendar: CalendarConfig::default(),
             pet_id: default_pet_id(),
             pets: default_pets_list(),

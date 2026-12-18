@@ -612,15 +612,19 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
         return Ok(val["text"].as_str().unwrap_or("").to_string());
     }
 
-    // Usa únicamente el endpoint y modelo elegidos por el usuario (sin fallback oculto)
+    // Usa el modelo de voz dedicado si está configurado, o el modelo principal (sin fallback oculto)
     let endpoint = if cfg.base_url.trim().is_empty() {
         "https://openrouter.ai/api/v1/chat/completions"
     } else {
         cfg.base_url.trim()
     };
-    let model = cfg.model.trim();
+    let model = if !cfg.stt_model.trim().is_empty() {
+        cfg.stt_model.trim()
+    } else {
+        cfg.model.trim()
+    };
     if model.is_empty() {
-        anyhow::bail!("Falta el modelo de IA en Ajustes.");
+        anyhow::bail!("Falta el modelo de voz/IA en Ajustes.");
     }
     let b64 = base64_encode(wav);
     let payload = serde_json::json!({

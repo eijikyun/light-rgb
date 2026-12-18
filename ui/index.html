@@ -722,6 +722,48 @@
 
         <div class="panel-card">
           <div class="panel-card-header">
+            <h2>Mascotas · Voz</h2>
+          </div>
+          <div class="pet-settings-grid">
+            <label class="inspector-section">
+              <span class="field-label">Modelo para transcribir voz (opcional)</span>
+              <input id="pet-stt-model" class="text-input mono" type="text" placeholder="Ej. google/gemini-2.5-flash-lite (si vacío usa el del chat)" />
+            </label>
+            <label class="inspector-section">
+              <span class="field-label">Voz de respuesta</span>
+              <select id="pet-tts-mode" class="select-input">
+                <option value="windows">Windows (gratis)</option>
+                <option value="api">API (modelo personalizado)</option>
+              </select>
+            </label>
+            <label class="inspector-section" id="pet-tts-voice-wrap">
+              <span class="field-label">Voz de Windows</span>
+              <select id="pet-tts-voice" class="select-input">
+                <option value="">Automática (Español)</option>
+              </select>
+            </label>
+            <label class="inspector-section" id="pet-tts-model-wrap" style="display:none;">
+              <span class="field-label">Modelo de voz (API)</span>
+              <input id="pet-tts-model" class="text-input mono" type="text" placeholder="mistralai/voxtral-mini-tts" />
+            </label>
+            <label class="inspector-section" id="pet-tts-rate-wrap">
+              <span class="field-label">Velocidad <span id="pet-tts-rate-val" class="mono">1.0×</span></span>
+              <input id="pet-tts-rate" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
+            </label>
+            <label class="inspector-section" id="pet-tts-pitch-wrap">
+              <span class="field-label">Tono <span id="pet-tts-pitch-val" class="mono">1.1</span></span>
+              <input id="pet-tts-pitch" type="range" min="0.5" max="1.8" step="0.05" value="1.1" />
+            </label>
+          </div>
+          <div class="pet-settings-actions">
+            <button class="btn-secondary" id="btn-test-tts" type="button">Probar voz</button>
+            <button class="btn-secondary" id="btn-save-voice-cfg" type="button">Guardar voz</button>
+            <span class="setting-desc" id="pet-voice-saved-note"></span>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-header">
             <h2>Mascotas · Google Calendar</h2>
             <label class="switch">
               <input id="cal-enabled" type="checkbox" />
