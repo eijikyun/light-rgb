@@ -719,7 +719,7 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
         .to_string())
 }
 
-/// Sintetiza voz mediante `/audio/speech` (OpenRouter / OpenAI compatible) y devuelve MP3 en base64.
+/// Sintetiza voz mediante `/audio/speech` (OpenRouter / OpenAI compatible) y devuelve un data URL listo para reproducir (`mp3` o `pcm`→`wav`).
 pub fn synthesize_tts_mp3(cfg: &PetConfig, text: &str) -> anyhow::Result<String> {
     let api_key = cfg.api_key.trim();
     if api_key.is_empty() {
@@ -742,40 +742,83 @@ pub fn synthesize_tts_mp3(cfg: &PetConfig, text: &str) -> anyhow::Result<String>
         "https://openrouter.ai/api/v1/audio/speech".to_string()
     };
 
-    let mut payload = serde_json::json!({
-        "model": model,
-        "input": text,
-        "response_format": "mp3"
-    });
-    let voice_id = cfg.tts_api_voice.trim();
-    if !voice_id.is_empty() {
-        payload["voice"] = serde_json::Value::String(voice_id.to_string());
-    }
-    let speed = cfg.tts_rate;
-    if (speed - 1.0).abs() > 0.01 {
-        payload["speed"] = serde_json::json!(speed.clamp(0.5, 2.0));
-    }
+    let prefer_pcm = model.to_lowercase().contains("heygen");
+    let first_fmt = if prefer_pcm { "pcm" } else { "mp3" };
 
-    let resp = ureq::post(&endpoint)
-        .set("Authorization", &format!("Bearer {api_key}"))
-        .set("Content-Type", "application/json")
-        .set("HTTP-Referer", "https://github.com/eijikyun/light-rgb")
-        .set("X-Title", "Light RGB")
-        .timeout(Duration::from_secs(25))
-        .send_json(payload)
-        .map_err(|e| match e {
-            ureq::Error::Status(code, r) => {
-                let b = r.into_string().unwrap_or_default();
-                anyhow::anyhow!("HTTP {code} TTS ({model}): {b}")
-            }
-            other => anyhow::anyhow!("Error TTS: {other}"),
-        })?;
+    let call = |fmt: &str| -> Result<(String, Vec<u8>), (bool, anyhow::Error)> {
+        let mut payload = serde_json::json!({
+            "model": model,
+            "input": text,
+            "response_format": fmt
+        });
+        let voice_id = cfg.tts_api_voice.trim();
+        if !voice_id.is_empty() {
+            payload["voice"] = serde_json::Value::String(voice_id.to_string());
+        }
+        let speed = cfg.tts_rate;
+        if (speed - 1.0).abs() > 0.01 {
+            payload["speed"] = serde_json::json!(speed.clamp(0.5, 2.0));
+        }
 
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    resp.into_reader().read_to_end(&mut bytes)?;
+        let resp = ureq::post(&endpoint)
+            .set("Authorization", &format!("Bearer {api_key}"))
+            .set("Content-Type", "application/json")
+            .set("HTTP-Referer", "https://github.com/eijikyun/light-rgb")
+            .set("X-Title", "Light RGB")
+            .timeout(Duration::from_secs(25))
+            .send_json(payload)
+            .map_err(|e| match e {
+                ureq::Error::Status(code, r) => {
+                    let b = r.into_string().unwrap_or_default();
+                    let retry_pcm = code == 400 && fmt == "mp3" && b.to_lowercase().contains("pcm");
+                    (retry_pcm, anyhow::anyhow!("HTTP {code} TTS ({model}): {b}"))
+                }
+                other => (false, anyhow::anyhow!("Error TTS: {other}")),
+            })?;
+
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        resp.into_reader()
+            .read_to_end(&mut bytes)
+            .map_err(|e| (false, anyhow::anyhow!("Error leyendo audio TTS: {e}")))?;
+        Ok((fmt.to_string(), bytes))
+    };
+
+    let (used_fmt, bytes) = match call(first_fmt) {
+        Ok(ok) => ok,
+        Err((true, _)) => call("pcm").map_err(|(_, e)| e)?,
+        Err((false, e)) => return Err(e),
+    };
+
     if bytes.is_empty() {
         anyhow::bail!("La API devolvió un audio vacío.");
     }
-    Ok(base64_encode(&bytes))
+
+    if used_fmt == "pcm" {
+        let wav = wrap_pcm16_mono_wav(&bytes, 44_100);
+        Ok(format!("data:audio/wav;base64,{}", base64_encode(&wav)))
+    } else {
+        Ok(format!("data:audio/mpeg;base64,{}", base64_encode(&bytes)))
+    }
+}
+
+fn wrap_pcm16_mono_wav(pcm_bytes: &[u8], sample_rate: u32) -> Vec<u8> {
+    let data_len = pcm_bytes.len() as u32;
+    let byte_rate = sample_rate * 2;
+    let mut out = Vec::with_capacity(44 + pcm_bytes.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(pcm_bytes);
+    out
 }

@@ -1429,9 +1429,10 @@ async function speakPetText(text, force = false) {
         currentTtsAudio.pause();
         currentTtsAudio = null;
       }
-      const b64 = await invoke("voice_tts_speak", { text: clean });
-      if (!b64) return;
-      const audio = new Audio(`data:audio/mpeg;base64,${b64}`);
+      const audioUrl = await invoke("voice_tts_speak", { text: clean });
+      if (!audioUrl) return;
+      const src = audioUrl.startsWith("data:") ? audioUrl : `data:audio/mpeg;base64,${audioUrl}`;
+      const audio = new Audio(src);
       currentTtsAudio = audio;
       await audio.play();
     } catch (err) {
