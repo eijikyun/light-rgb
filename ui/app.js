@@ -1771,12 +1771,19 @@ $("btn-pet-delete").addEventListener("click", async () => {
   }
 });
 
+function syncPetEndpointVisibility() {
+  const wrap = $("pet-api-baseurl-wrap");
+  if (!wrap) return;
+  wrap.style.display = $("pet-api-provider").value === "custom" ? "" : "none";
+}
+
 $("pet-api-provider").addEventListener("change", (e) => {
   const preset = AI_PROVIDERS[e.target.value];
   if (preset) {
     if (preset.url) $("pet-api-baseurl").value = preset.url;
     if (preset.model) $("pet-api-model").value = preset.model;
   }
+  syncPetEndpointVisibility();
 });
 
 $("btn-go-pet-settings").addEventListener("click", () => {
@@ -2170,6 +2177,7 @@ document.addEventListener("visibilitychange", () => {
       layout: petCfg.layout || { offset_x: 0, offset_y: 0, scale: 1.0 },
     };
     $("pet-api-provider").value = state.petConfig.provider === "ollama" ? "openrouter" : state.petConfig.provider;
+    syncPetEndpointVisibility();
     $("pet-api-baseurl").value = state.petConfig.base_url;
     $("pet-api-key").value = state.petConfig.api_key;
     $("pet-api-model").value = state.petConfig.model;
