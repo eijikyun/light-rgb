@@ -240,6 +240,8 @@ pub struct PetConfig {
     pub ptt_key: String,
     #[serde(default)]
     pub stt_model: String,
+    #[serde(default)]
+    pub stt_provider_only: String,
     #[serde(default = "default_tts_mode")]
     pub tts_mode: String,
     #[serde(default)]
@@ -348,6 +350,7 @@ impl Default for PetConfig {
             mic_device: String::new(),
             ptt_key: default_ptt_key(),
             stt_model: String::new(),
+            stt_provider_only: String::new(),
             tts_mode: default_tts_mode(),
             tts_voice: String::new(),
             tts_rate: default_tts_rate(),

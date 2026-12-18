@@ -1494,6 +1494,7 @@ async function savePetConfigFromUi() {
   if (micSel) state.petConfig.mic_device = micSel.value || "";
   if (!state.petConfig.ptt_key) state.petConfig.ptt_key = "F8";
   if ($("pet-stt-model")) state.petConfig.stt_model = $("pet-stt-model").value.trim();
+  if ($("pet-stt-provider-only")) state.petConfig.stt_provider_only = $("pet-stt-provider-only").value.trim();
   if ($("pet-tts-mode")) state.petConfig.tts_mode = $("pet-tts-mode").value || "windows";
   if ($("pet-tts-voice")) state.petConfig.tts_voice = $("pet-tts-voice").value || "";
   if ($("pet-tts-rate")) state.petConfig.tts_rate = parseFloat($("pet-tts-rate").value) || 1.0;
@@ -1850,7 +1851,7 @@ $("btn-save-pet-api").addEventListener("click", async () => {
   }
 });
 
-["pet-api-model", "pet-api-baseurl", "pet-api-key", "pet-stt-model", "pet-tts-model"].forEach((id) => {
+["pet-api-model", "pet-api-baseurl", "pet-api-key", "pet-stt-model", "pet-stt-provider-only", "pet-tts-model"].forEach((id) => {
   $(id)?.addEventListener("change", () => {
     savePetConfigFromUi().catch(() => {});
   });
@@ -2346,6 +2347,7 @@ document.addEventListener("visibilitychange", () => {
       mic_device: petCfg.mic_device || "",
       ptt_key: petCfg.ptt_key || "F8",
       stt_model: petCfg.stt_model || "",
+      stt_provider_only: petCfg.stt_provider_only || "",
       tts_mode: petCfg.tts_mode || "windows",
       tts_voice: petCfg.tts_voice || "",
       tts_rate: Number(petCfg.tts_rate) || 1.0,
@@ -2394,6 +2396,7 @@ document.addEventListener("visibilitychange", () => {
     bindNativeVoiceEvents();
     updatePttKeyLabel();
     if ($("pet-stt-model")) $("pet-stt-model").value = state.petConfig.stt_model || "";
+    if ($("pet-stt-provider-only")) $("pet-stt-provider-only").value = state.petConfig.stt_provider_only || "";
     if ($("pet-tts-mode")) $("pet-tts-mode").value = state.petConfig.tts_mode || "windows";
     if ($("pet-tts-model")) $("pet-tts-model").value = state.petConfig.tts_model || "";
     if ($("pet-tts-rate")) {

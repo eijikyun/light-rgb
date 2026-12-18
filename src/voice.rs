@@ -627,7 +627,7 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
         anyhow::bail!("Falta el modelo de voz/IA en Ajustes.");
     }
     let b64 = base64_encode(wav);
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "model": model,
         "messages": [{
             "role": "user",
@@ -639,6 +639,13 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
         "temperature": 0.0,
         "max_tokens": 180
     });
+    let forced = cfg.stt_provider_only.trim();
+    if !forced.is_empty() {
+        payload["provider"] = serde_json::json!({
+            "only": [forced],
+            "allow_fallbacks": false
+        });
+    }
     let resp = ureq::post(endpoint)
         .set("Authorization", &format!("Bearer {api_key}"))
         .set("Content-Type", "application/json")
