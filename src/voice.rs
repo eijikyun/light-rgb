@@ -540,7 +540,16 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
     } else {
         cfg.base_url.trim()
     };
-    let model = if cfg.model.trim().is_empty() {
+    let model = if provider == "openrouter" {
+        let m = cfg.model.trim();
+        let ml = m.to_lowercase();
+        if ml.contains("gemini") || ml.contains("audio") || ml.contains("voxtral") {
+            m
+        } else {
+            // Los modelos solo texto (ej. DeepSeek) no aceptan input_audio en OpenRouter
+            "google/gemini-2.0-flash-001"
+        }
+    } else if cfg.model.trim().is_empty() {
         "google/gemini-2.0-flash-001"
     } else {
         cfg.model.trim()

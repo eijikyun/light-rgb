@@ -1803,6 +1803,12 @@ $("btn-save-pet-api").addEventListener("click", async () => {
   }
 });
 
+["pet-api-model", "pet-api-baseurl", "pet-api-key"].forEach((id) => {
+  $(id)?.addEventListener("change", () => {
+    savePetConfigFromUi().catch(() => {});
+  });
+});
+
 setInterval(() => {
   if (!document.hidden && state.view === "lcd" && state.lcdMode === "pet") {
     syncPetState();
