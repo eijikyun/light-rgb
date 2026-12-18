@@ -353,7 +353,15 @@
               </div>
 
               <div class="pet-selector-row">
-                <select id="pet-select" class="select-input"></select>
+                <div class="custom-select pet-select-wrap" id="pet-dropdown">
+                  <button class="custom-select-trigger" id="pet-dropdown-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+                    <span class="custom-select-value" id="pet-dropdown-current"></span>
+                    <svg class="custom-select-chev" width="14" height="14" viewBox="0 0 16 16" fill="none">
+                      <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
+                  <div class="custom-select-menu hidden" id="pet-dropdown-menu" role="listbox"></div>
+                </div>
                 <button class="icon-btn" id="btn-pet-new-toggle" type="button" title="Crear nueva mascota">
                   <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                     <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -369,13 +377,24 @@
               <!-- Creador inline de nueva mascota -->
               <div class="pet-create-box hidden" id="pet-create-box">
                 <span class="field-label">Nueva mascota</span>
-                <input id="pet-new-name" class="text-input" type="text" placeholder="Nombre (ej. Perrito, Bot, Kirby)" />
-                <input id="pet-new-persona" class="text-input" type="text" placeholder="Personalidad IA (ej. curioso y gamer)" />
+                <div class="pet-create-header">
+                  <button class="pet-avatar-picker" id="btn-pet-new-avatar" type="button" title="Elegir foto de perfil">
+                    <span id="pet-new-avatar-preview" class="pet-avatar-lg">
+                      <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+                        <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                      </svg>
+                    </span>
+                  </button>
+                  <div class="pet-create-fields">
+                    <input id="pet-new-name" class="text-input" type="text" placeholder="Nombre (ej. Perrito, Bot, Kirby)" />
+                    <input id="pet-new-persona" class="text-input" type="text" placeholder="Personalidad IA (ej. curioso y gamer)" />
+                  </div>
+                </div>
                 <div class="file-row">
                   <button class="btn-secondary full-width" id="btn-pet-new-sprite" type="button">Sprite de descanso (GIF/PNG)</button>
                   <button class="btn-primary" id="btn-pet-create-save" type="button">Crear</button>
                 </div>
-                <span class="helper-note" id="pet-new-sprite-note">Opcional: si no eliges sprite, usa la animación integrada.</span>
+                <span class="helper-note" id="pet-new-sprite-note">Opcional: elige foto de perfil y/o sprite inicial.</span>
               </div>
 
               <div class="pet-chat-box" id="pet-chat-box">
@@ -407,6 +426,12 @@
               <details class="pet-details">
                 <summary>Sprites propios (GIF / PNG)</summary>
                 <div class="pet-details-body">
+                  <div class="pet-avatar-row">
+                    <button class="btn-secondary" id="btn-pet-pick-avatar" type="button">Foto de perfil</button>
+                    <button class="icon-btn" id="btn-pet-clear-avatar" type="button" title="Quitar foto de perfil">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    </button>
+                  </div>
                   <select id="pet-sprite-emo" class="select-input">
                     <option value="sleep">Dormir (descanso)</option>
                     <option value="happy">Feliz</option>

@@ -891,9 +891,92 @@ body.is-hidden::before {
 
 .pet-selector-row {
   display: grid;
-  grid-template-columns: 1fr 32px 32px;
+  grid-template-columns: minmax(0, 1fr) 32px 32px;
   gap: 6px;
   align-items: center;
+}
+
+.pet-select-wrap {
+  min-width: 0;
+}
+
+.pet-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 229, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--rgb-cyan);
+  font-size: 11px;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.pet-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pet-create-header {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.pet-create-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pet-avatar-picker {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pet-avatar-lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 229, 255, 0.1);
+  border: 1px dashed rgba(0, 229, 255, 0.45);
+  color: var(--rgb-cyan);
+  overflow: hidden;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.pet-avatar-picker:hover .pet-avatar-lg {
+  border-color: var(--rgb-cyan);
+  background: rgba(0, 229, 255, 0.18);
+}
+
+.pet-avatar-lg img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pet-avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pet-avatar-row .btn-secondary {
+  flex: 1;
 }
 
 .pet-create-box {

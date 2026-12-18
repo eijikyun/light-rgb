@@ -92,6 +92,8 @@ pub struct PetProfile {
     #[serde(default = "default_pet_id")]
     pub builtin_kind: String,
     #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
     pub custom_sprites: HashMap<String, String>,
     #[serde(default)]
     pub app_rules: Vec<PetAppRule>,
@@ -109,6 +111,7 @@ pub fn default_cat_profile() -> PetProfile {
         name: "Gatito".into(),
         personality: default_pet_personality(),
         builtin_kind: "cat".into(),
+        avatar: None,
         custom_sprites: HashMap::new(),
         app_rules: Vec::new(),
         layout: PetLayout::default(),

@@ -53,6 +53,7 @@ const state = {
   activePresetId: null,
   pendingRuleSprite: null,
   pendingNewPetSprite: null,
+  pendingNewPetAvatar: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1021,18 +1022,81 @@ function getActivePet() {
   return found;
 }
 
+function createPetAvatarEl(pet) {
+  const wrap = document.createElement("span");
+  wrap.className = "pet-avatar";
+  const imgPath = pet.avatar || (pet.custom_sprites && pet.custom_sprites.sleep) || null;
+  if (imgPath) {
+    const img = document.createElement("img");
+    img.src = window.__TAURI__.core.convertFileSrc(imgPath);
+    img.alt = pet.name || "";
+    wrap.appendChild(img);
+  } else if (pet.builtin_kind === "cat" || pet.id === "cat") {
+    wrap.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3 6.5L2.6 2.6L6 4.6C6.6 4.4 7.3 4.3 8 4.3C8.7 4.3 9.4 4.4 10 4.6L13.4 2.6L13 6.5C13.6 7.4 14 8.5 14 9.6C14 12.2 11.3 13.8 8 13.8C4.7 13.8 2 12.2 2 9.6C2 8.5 2.4 7.4 3 6.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>`;
+  } else {
+    wrap.textContent = ((pet.name || "?").trim().charAt(0) || "?").toUpperCase();
+  }
+  return wrap;
+}
+
+function closePetDropdown() {
+  const drop = $("pet-dropdown");
+  const menu = $("pet-dropdown-menu");
+  const trig = $("pet-dropdown-trigger");
+  if (!drop || !menu || !trig) return;
+  drop.classList.remove("open");
+  menu.classList.add("hidden");
+  trig.setAttribute("aria-expanded", "false");
+}
+
+function resetNewPetForm() {
+  $("pet-new-name").value = "";
+  $("pet-new-persona").value = "";
+  state.pendingNewPetSprite = null;
+  state.pendingNewPetAvatar = null;
+  const prev = $("pet-new-avatar-preview");
+  if (prev) {
+    prev.innerHTML = `<svg width="18" height="18" viewBox="0 0 16 16" fill="none"><path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  }
+  $("pet-new-sprite-note").textContent = "Opcional: elige foto de perfil y/o sprite inicial.";
+}
+
 function renderPetSelector() {
-  const sel = $("pet-select");
-  if (!sel) return;
-  sel.innerHTML = "";
-  state.petConfig.pets.forEach((p) => {
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    opt.textContent = p.name;
-    sel.appendChild(opt);
-  });
+  const current = $("pet-dropdown-current");
+  const menu = $("pet-dropdown-menu");
+  if (!current || !menu) return;
+
   const active = getActivePet();
-  sel.value = active.id;
+  current.innerHTML = "";
+  current.appendChild(createPetAvatarEl(active));
+  const curName = document.createElement("span");
+  curName.textContent = active.name;
+  current.appendChild(curName);
+
+  menu.innerHTML = "";
+  state.petConfig.pets.forEach((p) => {
+    const opt = document.createElement("button");
+    opt.type = "button";
+    opt.className = `custom-select-option ${p.id === active.id ? "active" : ""}`;
+    opt.setAttribute("role", "option");
+    opt.appendChild(createPetAvatarEl(p));
+    const nm = document.createElement("span");
+    nm.textContent = p.name;
+    opt.appendChild(nm);
+    opt.addEventListener("click", async () => {
+      state.petConfig.pet_id = p.id;
+      closePetDropdown();
+      renderPetSelector();
+      try {
+        await savePetConfigFromUi();
+        setFeedback(`Mascota activa: ${getActivePet().name}.`);
+      } catch (err) {
+        setFeedback(String(err), true);
+      }
+    });
+    menu.appendChild(opt);
+  });
+
   $("btn-pet-delete").disabled = active.id === "cat";
   $("pet-chat-input").placeholder = `Pregúntale a ${active.name}…`;
   applyPetLayout(false);
@@ -1229,21 +1293,84 @@ $("pet-detect-games").addEventListener("change", async () => {
   }
 });
 
-$("pet-select").addEventListener("change", async (e) => {
-  state.petConfig.pet_id = e.target.value;
-  renderPetSelector();
+$("pet-dropdown-trigger").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const drop = $("pet-dropdown");
+  const menu = $("pet-dropdown-menu");
+  const willOpen = menu.classList.contains("hidden");
+  drop.classList.toggle("open", willOpen);
+  menu.classList.toggle("hidden", !willOpen);
+  $("pet-dropdown-trigger").setAttribute("aria-expanded", String(willOpen));
+});
+
+document.addEventListener("click", (e) => {
+  const drop = $("pet-dropdown");
+  if (drop && !drop.contains(e.target)) closePetDropdown();
+
+  const createBox = $("pet-create-box");
+  const newToggle = $("btn-pet-new-toggle");
+  if (createBox && !createBox.classList.contains("hidden")) {
+    if (!createBox.contains(e.target) && (!newToggle || !newToggle.contains(e.target))) {
+      createBox.classList.add("hidden");
+    }
+  }
+});
+
+$("btn-pet-new-toggle").addEventListener("click", (e) => {
+  e.stopPropagation();
+  closePetDropdown();
+  const box = $("pet-create-box");
+  box.classList.toggle("hidden");
+  if (!box.classList.contains("hidden")) $("pet-new-name").focus();
+});
+
+$("btn-pet-new-avatar").addEventListener("click", async () => {
   try {
-    await savePetConfigFromUi();
-    setFeedback(`Mascota activa: ${getActivePet().name}.`);
+    const selected = await dialog.open({
+      multiple: false,
+      filters: [{ name: "Foto de perfil (Imagen / GIF)", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    state.pendingNewPetAvatar = selected;
+    const prev = $("pet-new-avatar-preview");
+    if (prev) {
+      prev.innerHTML = "";
+      const img = document.createElement("img");
+      img.src = window.__TAURI__.core.convertFileSrc(selected);
+      img.alt = "Avatar";
+      prev.appendChild(img);
+    }
+    $("pet-new-sprite-note").textContent = `Foto elegida: ${baseName(selected)}`;
   } catch (err) {
     setFeedback(String(err), true);
   }
 });
 
-$("btn-pet-new-toggle").addEventListener("click", () => {
-  const box = $("pet-create-box");
-  box.classList.toggle("hidden");
-  if (!box.classList.contains("hidden")) $("pet-new-name").focus();
+$("btn-pet-pick-avatar").addEventListener("click", async () => {
+  try {
+    const selected = await dialog.open({
+      multiple: false,
+      filters: [{ name: "Foto de perfil (Imagen / GIF)", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    getActivePet().avatar = selected;
+    renderPetSelector();
+    await savePetConfigFromUi();
+    setFeedback("Foto de perfil actualizada.");
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
+});
+
+$("btn-pet-clear-avatar").addEventListener("click", async () => {
+  getActivePet().avatar = null;
+  renderPetSelector();
+  try {
+    await savePetConfigFromUi();
+    setFeedback("Foto de perfil restablecida.");
+  } catch (err) {
+    setFeedback(String(err), true);
+  }
 });
 
 $("btn-pet-new-sprite").addEventListener("click", async () => {
@@ -1274,15 +1401,13 @@ $("btn-pet-create-save").addEventListener("click", async () => {
     name,
     personality: persona,
     builtin_kind: "custom",
+    avatar: state.pendingNewPetAvatar || null,
     custom_sprites,
     app_rules: [],
     layout: { offset_x: 0, offset_y: 0, scale: 1.0 },
   });
   state.petConfig.pet_id = id;
-  $("pet-new-name").value = "";
-  $("pet-new-persona").value = "";
-  state.pendingNewPetSprite = null;
-  $("pet-new-sprite-note").textContent = "Opcional: si no eliges sprite, usa la animación integrada.";
+  resetNewPetForm();
   $("pet-create-box").classList.add("hidden");
   renderPetSelector();
   try {
