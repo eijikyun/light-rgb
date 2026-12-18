@@ -2020,6 +2020,10 @@ let voiceEventsBound = false;
 function bindNativeVoiceEvents() {
   if (voiceEventsBound || !window.__TAURI__?.event?.listen) return;
   voiceEventsBound = true;
+  window.__TAURI__.event.listen("voice-log", (e) => {
+    const msg = (e?.payload?.message || "").trim();
+    if (msg) pushLog(msg, Boolean(e?.payload?.isError));
+  });
   window.__TAURI__.event.listen("voice-level", (e) => {
     const fill = $("pet-voice-meter-fill");
     if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(e?.payload?.level) || 0))}%`;

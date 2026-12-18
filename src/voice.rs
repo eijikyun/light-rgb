@@ -160,6 +160,13 @@ fn run_capture_loop(
     stream.play()?;
     eprintln!("[Voice] Captura nativa iniciada: {active_dev_name} ({src_rate} Hz, {channels} ch)");
     let _ = app.emit(
+        "voice-log",
+        serde_json::json!({
+            "message": format!("Micrófono activo: {active_dev_name}"),
+            "isError": false
+        }),
+    );
+    let _ = app.emit(
         "voice-state",
         serde_json::json!({ "listening": false, "active": true, "status": "Escuchando nombre…" }),
     );
@@ -335,6 +342,13 @@ fn run_capture_loop(
                                 Err(err) => {
                                     eprintln!("[Voice transcribe error] {err:#}");
                                     let _ = app.emit(
+                                        "voice-log",
+                                        serde_json::json!({
+                                            "message": format!("Error al transcribir voz: {err:#}"),
+                                            "isError": true
+                                        }),
+                                    );
+                                    let _ = app.emit(
                                         "voice-state",
                                         serde_json::json!({ "listening": active_listening, "active": true, "status": "Error al transcribir (ver logs)" }),
                                     );
@@ -509,7 +523,13 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
             )
             .timeout(Duration::from_secs(20))
             .send_bytes(&body)
-            .map_err(|e| anyhow::anyhow!("API Whisper error: {e}"))?;
+            .map_err(|e| match e {
+                ureq::Error::Status(code, r) => {
+                    let body = r.into_string().unwrap_or_default();
+                    anyhow::anyhow!("HTTP {code} ({url}): {body}")
+                }
+                other => anyhow::anyhow!("API Whisper error: {other}"),
+            })?;
         let val: serde_json::Value = resp.into_json()?;
         return Ok(val["text"].as_str().unwrap_or("").to_string());
     }
@@ -555,7 +575,13 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
         .set("X-Title", "Light RGB")
         .timeout(Duration::from_secs(20))
         .send_json(payload)
-        .map_err(|e| anyhow::anyhow!("API audio error: {e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::Status(code, r) => {
+                let body = r.into_string().unwrap_or_default();
+                anyhow::anyhow!("HTTP {code} ({model}): {body}")
+            }
+            other => anyhow::anyhow!("API audio error: {other}"),
+        })?;
     let val: serde_json::Value = resp.into_json()?;
     let txt = val["choices"][0]["message"]["content"]
         .as_str()
