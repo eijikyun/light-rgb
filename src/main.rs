@@ -536,7 +536,7 @@ async fn calendar_list_events(
 
 #[tauri::command]
 async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatReply, String> {
-    let (provider, base_url, api_key, model, pet_name, pet_personality, mut cal_cfg) = {
+    let (provider, base_url, api_key, model, provider_only, pet_name, pet_personality, mut cal_cfg) = {
         let prof = state.profile.lock().unwrap();
         let active = prof.pet.active_pet();
         (
@@ -544,6 +544,7 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
             prof.pet.base_url.clone(),
             prof.pet.api_key.clone(),
             prof.pet.model.clone(),
+            prof.pet.stt_provider_only.clone(),
             active.name,
             active.personality,
             prof.pet.calendar.clone(),
@@ -576,6 +577,7 @@ async fn pet_ask(state: State<'_, AppState>, message: String) -> Result<PetChatR
             &pet_personality,
             &cal_context,
             &message,
+            &provider_only,
         )?;
 
         if cal_cfg.enabled {

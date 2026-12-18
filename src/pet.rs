@@ -582,6 +582,7 @@ pub fn ask_pet_ai(
     pet_personality: &str,
     calendar_context: &str,
     user_message: &str,
+    provider_only: &str,
 ) -> Result<PetChatReply> {
     let endpoint = resolve_endpoint(provider, base_url);
     let key = api_key.trim();
@@ -626,7 +627,7 @@ Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
 \"calendar_action\": {{\"type\": \"list\"}}."
     );
 
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "model": model,
         "messages": [
             { "role": "system", "content": system_prompt },
@@ -635,6 +636,14 @@ Si el usuario pregunta qué tiene pendiente o en el calendario, pon: \
         "temperature": 0.7,
         "max_tokens": 180
     });
+
+    let forced_provider = provider_only.trim();
+    if !forced_provider.is_empty() {
+        payload["provider"] = serde_json::json!({
+            "only": [forced_provider],
+            "allow_fallbacks": false
+        });
+    }
 
     let mut req = ureq::post(&endpoint)
         .set("Content-Type", "application/json")
