@@ -89,18 +89,20 @@ pub fn parse_rfc3339_to_unix(s: &str) -> Option<i64> {
     Some(total)
 }
 
-/// Refresca el access_token si se configuró OAuth2 (client_id + client_secret + refresh_token).
+/// Refresca el access_token si se configuró OAuth2 (client_id + refresh_token, client_secret opcional).
 pub fn ensure_access_token(cfg: &mut CalendarConfig) -> Result<String> {
-    if !cfg.refresh_token.trim().is_empty()
-        && !cfg.client_id.trim().is_empty()
-        && !cfg.client_secret.trim().is_empty()
-    {
-        let form = format!(
-            "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
+    if !cfg.refresh_token.trim().is_empty() && !cfg.client_id.trim().is_empty() {
+        let mut form = format!(
+            "client_id={}&refresh_token={}&grant_type=refresh_token",
             urlencoded(cfg.client_id.trim()),
-            urlencoded(cfg.client_secret.trim()),
             urlencoded(cfg.refresh_token.trim()),
         );
+        if !cfg.client_secret.trim().is_empty() {
+            form.push_str(&format!(
+                "&client_secret={}",
+                urlencoded(cfg.client_secret.trim())
+            ));
+        }
         let resp = ureq::post("https://oauth2.googleapis.com/token")
             .set("Content-Type", "application/x-www-form-urlencoded")
             .timeout(std::time::Duration::from_secs(12))
@@ -115,9 +117,192 @@ pub fn ensure_access_token(cfg: &mut CalendarConfig) -> Result<String> {
 
     let tok = cfg.access_token.trim().to_string();
     if tok.is_empty() {
-        bail!("Falta el token de acceso de Google Calendar en Ajustes.");
+        bail!("Conecta tu cuenta de Google en Ajustes.");
     }
     Ok(tok)
+}
+
+fn urldecode(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn open_system_browser(url: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .context("No se pudo abrir el navegador")?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .context("No se pudo abrir el navegador")?;
+    }
+    Ok(())
+}
+
+/// Flujo OAuth2 de escritorio con servidor loopback local (`http://127.0.0.1:<puerto>/callback`).
+/// Abre el navegador para iniciar sesión en Google y devuelve `(access_token, refresh_token)`.
+pub fn connect_google_oauth(client_id: &str, client_secret: &str) -> Result<(String, Option<String>)> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        bail!("Introduce tu Client ID de Google (tipo Aplicación de escritorio) para iniciar sesión.");
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .context("No se pudo abrir el puerto local para el inicio de sesión")?;
+    let port = listener.local_addr()?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    listener.set_nonblocking(true)?;
+
+    let state = format!(
+        "{:x}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(1)
+    );
+    let scope = "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly";
+    let auth_url = format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&state={}",
+        urlencoded(client_id),
+        urlencoded(&redirect_uri),
+        urlencoded(scope),
+        urlencoded(&state),
+    );
+
+    open_system_browser(&auth_url)?;
+
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let code = loop {
+        if Instant::now() > deadline {
+            bail!("Tiempo de espera agotado al iniciar sesión con Google.");
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+
+                if !path.starts_with("/callback") {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+
+                let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+                let mut found_code: Option<String> = None;
+                let mut found_state: Option<String> = None;
+                let mut found_err: Option<String> = None;
+
+                for pair in query.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        match k {
+                            "code" => found_code = Some(urldecode(v)),
+                            "state" => found_state = Some(urldecode(v)),
+                            "error" => found_err = Some(urldecode(v)),
+                            _ => {}
+                        }
+                    }
+                }
+
+                let (ok, html) = if let Some(ref e) = found_err {
+                    (false, format!("<!doctype html><meta charset=utf-8><body style=\"background:#07090f;color:#e6edf7;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>No se pudo conectar</h2><p>{e}</p><p style=\"opacity:.7\">Puedes cerrar esta pestaña y volver a Light RGB.</p></div></body>"))
+                } else if found_state.as_deref() != Some(state.as_str()) || found_code.is_none() {
+                    (false, "<!doctype html><meta charset=utf-8><body style=\"background:#07090f;color:#e6edf7;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>Respuesta inválida</h2><p style=\"opacity:.7\">Puedes cerrar esta pestaña y volver a Light RGB.</p></div></body>".to_string())
+                } else {
+                    (true, "<!doctype html><meta charset=utf-8><body style=\"background:#07090f;color:#e6edf7;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2 style=\"background:linear-gradient(90deg,#22d3ee,#a855f7,#ec4899);-webkit-background-clip:text;color:transparent\">Google Calendar conectado</h2><p style=\"opacity:.8\">Ya puedes cerrar esta pestaña y volver a Light RGB.</p></div></body>".to_string())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    html.len(),
+                    html
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+
+                if let Some(err) = found_err {
+                    bail!("Google devolvió un error: {err}");
+                }
+                if !ok {
+                    bail!("No se recibió un código válido de Google.");
+                }
+                break found_code.unwrap();
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            Err(e) => bail!("Error escuchando respuesta de Google: {e}"),
+        }
+    };
+
+    let mut form = format!(
+        "code={}&client_id={}&redirect_uri={}&grant_type=authorization_code",
+        urlencoded(&code),
+        urlencoded(client_id),
+        urlencoded(&redirect_uri),
+    );
+    let secret = client_secret.trim();
+    if !secret.is_empty() {
+        form.push_str(&format!("&client_secret={}", urlencoded(secret)));
+    }
+
+    let resp = ureq::post("https://oauth2.googleapis.com/token")
+        .set("Content-Type", "application/x-www-form-urlencoded")
+        .timeout(std::time::Duration::from_secs(15))
+        .send_string(&form)
+        .map_err(|e| anyhow::anyhow!("Error intercambiando código de Google: {e}"))?;
+    let val: serde_json::Value = resp.into_json()?;
+    let access_token = val["access_token"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("Google no devolvió access_token"))?
+        .to_string();
+    let refresh_token = val["refresh_token"].as_str().map(|s| s.to_string());
+
+    Ok((access_token, refresh_token))
 }
 
 fn urlencoded(s: &str) -> String {

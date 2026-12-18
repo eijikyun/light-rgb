@@ -2059,6 +2059,36 @@ $("pet-voice-wake").addEventListener("change", async (e) => {
   try { await savePetConfigFromUi(); } catch (err) { setFeedback(String(err), true); }
 });
 
+$("btn-connect-google").addEventListener("click", async () => {
+  const btn = $("btn-connect-google");
+  const note = $("cal-saved-note");
+  const clientId = $("cal-client-id").value.trim();
+  const clientSecret = $("cal-client-secret").value.trim();
+  if (!clientId) {
+    note.textContent = "Introduce primero tu Client ID de Google.";
+    return;
+  }
+  btn.disabled = true;
+  note.textContent = "Abriendo navegador para iniciar sesión…";
+  try {
+    await invoke("calendar_connect_google", { clientId, clientSecret });
+    $("cal-enabled").checked = true;
+    const cfg = await invoke("pet_get_config");
+    if (cfg && cfg.calendar) {
+      state.petConfig.calendar = cfg.calendar;
+      $("cal-access-token").value = cfg.calendar.access_token || "";
+      $("cal-refresh-token").value = cfg.calendar.refresh_token || "";
+    }
+    note.textContent = "Conectado con Google Calendar.";
+    setTimeout(() => { note.textContent = ""; }, 4000);
+  } catch (err) {
+    note.textContent = "Algo ha salido mal, para ver más información revisa los logs.";
+    setFeedback(String(err), true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $("btn-save-calendar").addEventListener("click", async () => {
   try {
     await savePetConfigFromUi();

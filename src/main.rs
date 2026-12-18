@@ -394,6 +394,36 @@ fn pet_set_listening(state: State<AppState>, listening: bool) -> PetRuntimeState
 }
 
 #[tauri::command]
+async fn calendar_connect_google(
+    client_id: String,
+    client_secret: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let cid = client_id.trim().to_string();
+    let csec = client_secret.trim().to_string();
+    let (access_token, refresh_token) = tauri::async_runtime::spawn_blocking(move || {
+        calendar::connect_google_oauth(&cid, &csec)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let mut profile = state.profile.lock().unwrap();
+    profile.pet.calendar.enabled = true;
+    profile.pet.calendar.client_id = client_id.trim().to_string();
+    profile.pet.calendar.client_secret = client_secret.trim().to_string();
+    profile.pet.calendar.access_token = access_token;
+    if let Some(rt) = refresh_token {
+        profile.pet.calendar.refresh_token = rt;
+    }
+    let pet_cfg = profile.pet.clone();
+    let _ = save_profile(&profile);
+    drop(profile);
+    state.pet.apply_config(&pet_cfg);
+    Ok(true)
+}
+
+#[tauri::command]
 async fn calendar_list_events(
     state: State<'_, AppState>,
 ) -> Result<Vec<calendar::CalendarEvent>, String> {
@@ -1073,6 +1103,7 @@ fn main() {
             pet_trigger_emotion,
             pet_state,
             pet_set_listening,
+            calendar_connect_google,
             calendar_list_events,
             pet_ask,
             rgb_discover,
