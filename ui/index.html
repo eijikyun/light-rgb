@@ -449,12 +449,53 @@
             </div>
 
             <div class="inspector-section">
-              <label class="field-label">Modo de iluminación</label>
-              <div class="mode-grid" id="rgb-mode-grid">
-                <button class="mode-btn active" data-rgb-mode="static" type="button">Estático</button>
-                <button class="mode-btn" data-rgb-mode="breathing" type="button">Pulso</button>
-                <button class="mode-btn" data-rgb-mode="rainbow" type="button">Arcoíris</button>
-                <button class="mode-btn" data-rgb-mode="off" type="button">Apagar</button>
+              <label class="field-label">Efecto de iluminación</label>
+              <div class="custom-select" id="rgb-mode-dropdown">
+                <button class="custom-select-trigger" id="rgb-mode-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+                  <span class="custom-select-value" id="rgb-mode-current">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                      <circle cx="8" cy="8" r="4.5" fill="currentColor"/>
+                    </svg>
+                    <span>Estático</span>
+                  </span>
+                  <svg class="custom-select-chev" width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+                <div class="custom-select-menu hidden" id="rgb-mode-menu" role="listbox">
+                  <button class="custom-select-option active" data-rgb-mode="static" type="button" role="option">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                      <circle cx="8" cy="8" r="4.5" fill="currentColor"/>
+                    </svg>
+                    <span>Estático</span>
+                  </button>
+                  <button class="custom-select-option" data-rgb-mode="breathing" type="button" role="option">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                      <path d="M1.5 9.5C3.2 9.5 3.8 4 5.5 4C7.2 4 7.8 12 9.5 12C11.2 12 11.8 6.5 13.5 6.5H14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span>Pulso</span>
+                  </button>
+                  <button class="custom-select-option" data-rgb-mode="rainbow" type="button" role="option">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                      <defs>
+                        <linearGradient id="icoRainbow" x1="2" y1="12" x2="14" y2="4" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#00E5FF"/>
+                          <stop offset="50%" stop-color="#8B5CF6"/>
+                          <stop offset="100%" stop-color="#FF2A85"/>
+                        </linearGradient>
+                      </defs>
+                      <path d="M2 12A6 6 0 0 1 14 12" stroke="url(#icoRainbow)" stroke-width="1.8" stroke-linecap="round"/>
+                      <path d="M4.5 12A3.5 3.5 0 0 1 11.5 12" stroke="url(#icoRainbow)" stroke-width="1.6" stroke-linecap="round"/>
+                    </svg>
+                    <span>Arcoíris</span>
+                  </button>
+                  <button class="custom-select-option" data-rgb-mode="off" type="button" role="option">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                      <path d="M8 2.2V7.2M4.8 4.2A5.2 5.2 0 1 0 11.2 4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                    </svg>
+                    <span>Apagar</span>
+                  </button>
+                </div>
               </div>
             </div>
 

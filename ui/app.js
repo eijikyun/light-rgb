@@ -303,22 +303,33 @@ function rgbToHex(r, g, b) {
   return `#${h(r)}${h(g)}${h(b)}`.toUpperCase();
 }
 
+function setRgbModeUi(mode) {
+  state.rgbMode = mode || "static";
+  const options = document.querySelectorAll("#rgb-mode-menu .custom-select-option");
+  let activeOpt = null;
+  options.forEach((opt) => {
+    const isMatch = opt.dataset.rgbMode === state.rgbMode;
+    opt.classList.toggle("active", isMatch);
+    if (isMatch) activeOpt = opt;
+  });
+  if (activeOpt) {
+    $("rgb-mode-current").innerHTML = activeOpt.innerHTML;
+  }
+}
+
 function applyRgbStateToUi(devId) {
   const st = state.rgbStates[devId] || (devId === "all" ? state.rgbStates["fury:smbus"] : null);
   if (!st) {
     syncRam3D();
     return;
   }
-  state.rgbMode = st.effect || "static";
+  setRgbModeUi(st.effect || "static");
   if (st.effect !== "off" && (st.r || st.g || st.b)) {
     state.rgbHex = rgbToHex(st.r, st.g, st.b);
   }
   state.rgbBrightness = typeof st.brightness === "number" ? st.brightness : 80;
   state.rgbSpeed = typeof st.speed === "number" ? st.speed : 1;
 
-  document.querySelectorAll("#rgb-mode-grid .mode-btn").forEach((b) =>
-    b.classList.toggle("active", b.dataset.rgbMode === state.rgbMode)
-  );
   $("rgb-hex").value = state.rgbHex;
   $("rgb-picker").value = state.rgbHex;
   document.querySelectorAll("#rgb-swatches .swatch").forEach((b) =>
@@ -356,18 +367,20 @@ function renderDevicesStrip() {
   const strip = $("devices-strip");
   strip.innerHTML = "";
 
-  const lcdBtn = document.createElement("button");
-  lcdBtn.type = "button";
-  lcdBtn.className = `device-item ${state.view === "lcd" ? "active" : ""}`;
-  lcdBtn.innerHTML = `
-    <span class="device-name">Pantalla LCD USB</span>
-    <span class="device-sub">${state.lcdWidth}×${state.lcdHeight} · ${state.lcdConnected ? "Conectada" : "Sin señal"}</span>
-  `;
-  lcdBtn.addEventListener("click", () => {
-    switchView("lcd");
-    renderDevicesStrip();
-  });
-  strip.appendChild(lcdBtn);
+  if (state.lcdConnected) {
+    const lcdBtn = document.createElement("button");
+    lcdBtn.type = "button";
+    lcdBtn.className = `device-item ${state.view === "lcd" ? "active" : ""}`;
+    lcdBtn.innerHTML = `
+      <span class="device-name">Pantalla LCD USB</span>
+      <span class="device-sub">${state.lcdWidth}×${state.lcdHeight} · Conectada</span>
+    `;
+    lcdBtn.addEventListener("click", () => {
+      switchView("lcd");
+      renderDevicesStrip();
+    });
+    strip.appendChild(lcdBtn);
+  }
 
   for (const dev of state.rgbDevices) {
     const btn = document.createElement("button");
@@ -484,6 +497,12 @@ async function refreshStatus() {
   } catch (err) {
     state.lcdConnected = false;
     pushLog(String(err), true);
+  }
+
+  const lcdNavBtn = document.querySelector('.nav-item[data-view="lcd"]');
+  if (lcdNavBtn) lcdNavBtn.classList.toggle("hidden", !state.lcdConnected);
+  if (!state.lcdConnected && state.view === "lcd") {
+    switchView("rgb");
   }
 
   await refreshVddAndMonitors(false);
@@ -777,10 +796,32 @@ $("lcd-preview-pet").addEventListener("pointermove", (e) => {
 });
 $("lcd-preview-pet").addEventListener("pointerup", () => { dragState = null; });
 
-document.querySelectorAll("#rgb-mode-grid .mode-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.rgbMode = btn.dataset.rgbMode;
-    document.querySelectorAll("#rgb-mode-grid .mode-btn").forEach((b) => b.classList.toggle("active", b === btn));
+const rgbDrop = $("rgb-mode-dropdown");
+const rgbDropMenu = $("rgb-mode-menu");
+const rgbDropTrigger = $("rgb-mode-trigger");
+
+function closeRgbModeMenu() {
+  rgbDrop.classList.remove("open");
+  rgbDropMenu.classList.add("hidden");
+  rgbDropTrigger.setAttribute("aria-expanded", "false");
+}
+
+rgbDropTrigger.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const willOpen = rgbDropMenu.classList.contains("hidden");
+  rgbDrop.classList.toggle("open", willOpen);
+  rgbDropMenu.classList.toggle("hidden", !willOpen);
+  rgbDropTrigger.setAttribute("aria-expanded", String(willOpen));
+});
+
+document.addEventListener("click", (e) => {
+  if (!rgbDrop.contains(e.target)) closeRgbModeMenu();
+});
+
+document.querySelectorAll("#rgb-mode-menu .custom-select-option").forEach((opt) => {
+  opt.addEventListener("click", () => {
+    setRgbModeUi(opt.dataset.rgbMode);
+    closeRgbModeMenu();
     syncRam3D();
   });
 });
@@ -888,7 +929,13 @@ $("btn-vdd-action").addEventListener("click", async () => {
     } else if (state.vdd.enabled) {
       btn.textContent = "Desactivando…";
       await invoke("vdd_toggle", { enable: false });
-      await refreshVddAndMonitors(false);
+      const lcdNavBtn = document.querySelector('.nav-item[data-view="lcd"]');
+  if (lcdNavBtn) lcdNavBtn.classList.toggle("hidden", !state.lcdConnected);
+  if (!state.lcdConnected && state.view === "lcd") {
+    switchView("rgb");
+  }
+
+  await refreshVddAndMonitors(false);
       setFeedback("Monitor secundario virtual desactivado.");
     } else {
       btn.textContent = "Activando…";
@@ -898,7 +945,13 @@ $("btn-vdd-action").addEventListener("click", async () => {
     }
   } catch (err) {
     setFeedback(String(err), true);
-    await refreshVddAndMonitors(false);
+    const lcdNavBtn = document.querySelector('.nav-item[data-view="lcd"]');
+  if (lcdNavBtn) lcdNavBtn.classList.toggle("hidden", !state.lcdConnected);
+  if (!state.lcdConnected && state.view === "lcd") {
+    switchView("rgb");
+  }
+
+  await refreshVddAndMonitors(false);
   } finally {
     btn.disabled = false;
   }

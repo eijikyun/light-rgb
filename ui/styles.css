@@ -908,6 +908,107 @@ body.is-hidden::before {
   box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.16);
 }
 
+/* Desplegable personalizado con íconos SVG (Efectos RGB) */
+.custom-select {
+  position: relative;
+}
+
+.custom-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.custom-select-trigger:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.custom-select.open .custom-select-trigger {
+  border-color: var(--rgb-cyan);
+  box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.14);
+}
+
+.custom-select.open .custom-select-chev {
+  transform: rotate(180deg);
+}
+
+.custom-select-chev {
+  color: var(--text-muted);
+  transition: transform 140ms ease;
+}
+
+.custom-select-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.custom-select-value svg {
+  color: var(--rgb-cyan);
+  flex-shrink: 0;
+}
+
+.custom-select-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: #0e121d;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.65);
+}
+
+.custom-select-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.custom-select-option:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text);
+}
+
+.custom-select-option.active {
+  background: var(--rgb-grad-soft);
+  color: #ffffff;
+}
+
+.custom-select-option.active svg {
+  color: var(--rgb-cyan);
+}
+
 .vdd-box {
   background: var(--bg-surface);
   border: 1px solid var(--border);
