@@ -526,6 +526,32 @@ mod win_detect {
         exe_lower: String,
     }
 
+    fn clean_window_title(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut prev_space = false;
+        for ch in raw.chars() {
+            // Eliminar caracteres invisibles / zero-width que usan algunos juegos (ej. ARC Raiders)
+            if matches!(
+                ch,
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+            ) {
+                continue;
+            }
+            if ch.is_whitespace() {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+                prev_space = false;
+            }
+        }
+        out.trim().to_string()
+    }
+
     unsafe extern "system" fn collect_cb(hwnd: isize, lparam: isize) -> i32 {
         unsafe {
             if IsWindowVisible(hwnd) == 0 {
@@ -534,7 +560,8 @@ mod win_detect {
             let mut buf = [0u16; 256];
             let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
             if len > 0 {
-                let title_lower = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+                let raw = String::from_utf16_lossy(&buf[..len as usize]);
+                let title_lower = clean_window_title(&raw);
                 let mut pid: u32 = 0;
                 GetWindowThreadProcessId(hwnd, &mut pid);
                 let exe_lower = process_exe_name(pid).unwrap_or_default();
@@ -565,7 +592,8 @@ mod win_detect {
                 let exe_match = !entry.exe_lower.is_empty()
                     && (entry.exe_lower == needle || entry.exe_lower.contains(&needle));
                 let title_match = entry.title_lower.contains(&needle)
-                    || (!needle_base.is_empty() && entry.title_lower.contains(needle_base));
+                    || (!needle_base.is_empty() && entry.title_lower.contains(needle_base))
+                    || (needle.contains("arc raiders") && entry.exe_lower.contains("pioneergame"));
                 if exe_match || title_match {
                     let emo = PetEmotion::from_str_loose(&rule.emotion);
                     return Some((emo, rule.match_text.trim().to_string(), rule.sprite_path.clone()));
@@ -1899,7 +1927,7 @@ pub fn run_pet_loop(
     let mut last_game_scan = Instant::now() - Duration::from_secs(10);
     let mut usb_packet = Vec::new();
     let mut last_packet: Vec<u8> = Vec::new();
-    let keepalive = Duration::from_millis(1500);
+    let keepalive = Duration::from_millis(900);
     let mut last_sent = Instant::now() - keepalive;
     let frame_interval = Duration::from_millis(66); // ~15 FPS fluidos
     let mut sprite_cache: HashMap<String, Option<CachedSprite>> = HashMap::new();
