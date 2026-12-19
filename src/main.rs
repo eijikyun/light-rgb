@@ -50,9 +50,9 @@ impl AppState {
         }
     }
 
-    fn spawn_lcd<F>(&self, mode_label: impl Into<String>, job: F)
+    fn spawn_lcd<F>(&self, mode_label: impl Into<String>, mut job: F)
     where
-        F: FnOnce(Arc<AtomicBool>) -> anyhow::Result<()> + Send + 'static,
+        F: FnMut(Arc<AtomicBool>) -> anyhow::Result<()> + Send + 'static,
     {
         self.stop_current();
         let running = Arc::new(AtomicBool::new(true));
@@ -60,8 +60,19 @@ impl AppState {
         let label = mode_label.into();
 
         let handle = std::thread::spawn(move || {
-            if let Err(err) = job(flag_clone) {
-                eprintln!("[LCD worker error] {err:#}");
+            let mut backoff_ms = 800u64;
+            while flag_clone.load(Ordering::SeqCst) {
+                match job(flag_clone.clone()) {
+                    Ok(()) => break,
+                    Err(err) => {
+                        eprintln!("[LCD worker error - reintentando] {err:#}");
+                        if !flag_clone.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+                        backoff_ms = (backoff_ms + 400).min(3000);
+                    }
+                }
             }
         });
 
@@ -327,7 +338,7 @@ fn lcd_start_pet(
     state.spawn_lcd("Mascota", move |running| {
         let lcd = ThermalrightLcd::open()?;
         let _ = lcd.handshake();
-        run_pet_loop(&lcd, controller, width, height, rotate, running)
+        run_pet_loop(&lcd, controller.clone(), width, height, rotate, running)
     });
     Ok(())
 }
@@ -863,7 +874,7 @@ async fn preset_apply(state: State<'_, AppState>, id: String) -> Result<UserPres
                 state.spawn_lcd("Mascota", move |running| {
                     let lcd = ThermalrightLcd::open()?;
                     let _ = lcd.handshake();
-                    run_pet_loop(&lcd, controller, width, height, rotate, running)
+                    run_pet_loop(&lcd, controller.clone(), width, height, rotate, running)
                 });
             }
         }
@@ -1104,7 +1115,7 @@ fn main() {
                             state.spawn_lcd("Mascota", move |running| {
                                 let lcd = ThermalrightLcd::open()?;
                                 let _ = lcd.handshake();
-                                run_pet_loop(&lcd, controller, width, height, rotate, running)
+                                run_pet_loop(&lcd, controller.clone(), width, height, rotate, running)
                             });
                         }
                     }

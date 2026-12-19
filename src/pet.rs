@@ -2028,7 +2028,11 @@ pub fn run_pet_loop(
 
         build_rgb565_packet_from_rgba32(final_rgba.as_raw(), width, height, false, &mut usb_packet);
         if usb_packet != last_packet || last_sent.elapsed() >= keepalive {
-            lcd.send_packet(&usb_packet)?;
+            if let Err(err) = lcd.send_packet(&usb_packet) {
+                // Reintento rápido ante un microcorte USB antes de dejar que el supervisor reconecte
+                std::thread::sleep(Duration::from_millis(120));
+                lcd.send_packet(&usb_packet).map_err(|_| err)?;
+            }
             last_packet.clear();
             last_packet.extend_from_slice(&usb_packet);
             last_sent = Instant::now();
