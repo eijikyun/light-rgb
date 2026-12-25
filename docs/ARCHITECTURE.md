@@ -1,0 +1,140 @@
+# Arquitectura de Light RGB
+
+## Qué hace
+
+Es una aplicación de escritorio para Windows, hecha por completo en Rust. La ventana se dibuja con egui, sin HTML ni navegador. Controla:
+
+- una pantalla LCD USB de refrigeración líquida (imagen, GIF, video, mini monitor o mascota);
+- las luces de la memoria RAM DDR5 y de la placa base;
+- una mascota con chat de inteligencia artificial, voz y Google Calendar (opcionales).
+
+## Piezas y comunicación
+
+```mermaid
+flowchart TB
+    subgraph UI["Ventana (src/ui/)"]
+        vistas["mod.rs, lcd.rs, rgb.rs,<br/>pet.rs, settings.rs"]
+        tray["tray.rs<br/>icono de la bandeja"]
+    end
+
+    subgraph RUST["Lógica (src/)"]
+        main["backend.rs<br/>estado y trabajo en segundo plano"]
+        lcd["media.rs y pet.rs<br/>preparan los cuadros"]
+        proto["protocol.rs"]
+        rgb["rgb/"]
+        voz["voice.rs y tts.rs"]
+        cal["calendar.rs"]
+        vdd["vdd.rs"]
+        cfg["config.rs"]
+    end
+
+    subgraph HW["Dispositivos"]
+        pantalla["Pantalla LCD USB<br/>0416:5302"]
+        ram["RAM DDR5 RGB"]
+        placa["Placa base ARGB<br/>MSI, ASUS, Gigabyte, ASRock"]
+        mic["Micrófono"]
+        altavoz["Altavoces"]
+    end
+
+    subgraph EXT["Fuera de la aplicación"]
+        ffmpeg["ffmpeg"]
+        ia["APIs de IA"]
+        google["Google Calendar"]
+        perfil["profile.json"]
+        monitor["Monitor virtual<br/>de Windows"]
+    end
+
+    vistas -- "llamadas a métodos" --> main
+    main -- "eventos (UiEvent)" --> vistas
+    tray --> main
+    main --> lcd
+    lcd --> proto
+    proto -- "USB (rusb / libusb)" --> pantalla
+    lcd -- "solo video" --> ffmpeg
+    main --> rgb
+    rgb -- "SMBus (PawnIO)" --> ram
+    rgb -- "USB HID (hidapi)" --> placa
+    main --> voz
+    mic -- "audio (cpal)" --> voz
+    voz -- "HTTPS" --> ia
+    voz -- "voz de Windows o de la API" --> altavoz
+    lcd -- "chat, HTTPS" --> ia
+    main --> cal
+    cal -- "HTTPS y OAuth" --> google
+    main --> cfg
+    cfg --> perfil
+    main --> vdd
+    vdd -- "PowerShell y pnputil" --> monitor
+```
+
+La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en otros hilos para que la ventana no se congele. Cuando hay algo que contar, `backend.rs` envía un `UiEvent` y la ventana se actualiza.
+
+`backend.rs` no depende de que la ventana esté abierta. Por eso la mascota, la tecla para hablar y los avisos del calendario siguen funcionando desde la bandeja.
+
+## Carpetas y archivos importantes
+
+| Ruta | Para qué sirve |
+| --- | --- |
+| `src/main.rs` | Punto de entrada. Solo llama a `light_rgb::run()`. |
+| `src/lib.rs` | Reúne los módulos en una biblioteca, para poder probarlos sin permisos de administrador. |
+| `src/ui/` | La ventana. `mod.rs` es el marco, `theme.rs` los colores y letras, `widgets.rs` los botones e iconos, `images.rs` las imágenes y `tests.rs` las pruebas. |
+| `src/backend.rs` | Estado, hilo de la pantalla, perfiles, chat y avisos. |
+| `src/system.rs` | Instancia única, inicio con Windows y mostrar o esconder la ventana. |
+| `src/protocol.rs` | Abre la pantalla, hace el saludo inicial y envía los paquetes (RGB565). |
+| `src/media.rs` | Imágenes, GIF, video y captura de monitor. |
+| `src/pet.rs` | Animaciones de la mascota, detección de programas abiertos y chat con IA. |
+| `src/rgb/` | Un controlador por fabricante. `mod.rs` los reúne y `fury.rs` maneja la RAM. |
+| `src/voice.rs` | Tecla para hablar, grabación, transcripción y petición de voz a la API. |
+| `src/tts.rs` | Voz de Windows y reproducción del audio. |
+| `src/calendar.rs` | Conexión con Google Calendar. |
+| `src/config.rs` | Guarda y carga preferencias en `%APPDATA%\LightRGB\profile.json`. |
+| `src/vdd.rs` | Instala y activa el monitor secundario virtual. |
+| `ui/assets/sprites/` | Animaciones de ejemplo de la mascota. Los perfiles guardan la ruta de estos archivos: si se mueven, hay que volver a elegirlos. |
+| `assets/` | `SmbusPIIX4.bin` (módulo de PawnIO que se incluye dentro del ejecutable), fotos de la RAM y los ventiladores (`hw/`) y la imagen del README. |
+| `branding/` | Manual de marca, logotipos, colores y la tipografía del título. |
+| `icons/` | Icono de la aplicación. |
+
+## Recorrido de una orden
+
+Ejemplo: cambiar el color de la RAM.
+
+1. Eliges color y efecto en la ventana.
+2. `src/ui/rgb.rs` llama a `apply_rgb`, en `src/backend.rs`, con los dispositivos y el color.
+3. `apply_rgb` pone la orden en una cola. Un hilo aparte las atiende de una en una.
+4. `apply_to_device`, en `src/rgb/mod.rs`, elige el controlador según el identificador (la RAM es `fury:smbus`).
+5. `src/rgb/fury.rs` usa `PawnIOLib.dll` para escribir en los módulos por SMBus.
+6. Si sale bien, guarda el ajuste en `profile.json` y envía un aviso a la ventana.
+
+Las órdenes de la pantalla (`apply_lcd`) son parecidas, con una diferencia: `backend.rs` arranca un único hilo que sigue enviando cuadros a la pantalla. Una orden nueva detiene el hilo anterior. Si falla la conexión USB, el hilo reintenta.
+
+Al abrir la aplicación se vuelve a aplicar lo guardado. Cerrar la ventana solo la esconde en la bandeja; para salir se usa **Salir** en el icono de la bandeja.
+
+## Ejecutar, compilar y distribuir
+
+Se necesita Windows 10 u 11 de 64 bits y Rust con Cargo. Para usar todo, además [PawnIO](https://pawnio.eu/) (RAM) y `ffmpeg` en el `PATH` (video).
+
+La aplicación pide permisos de administrador, así que para ejecutarla desde el código hay que abrir la terminal como administrador:
+
+```powershell
+cargo run --release
+```
+
+Para compilar:
+
+```powershell
+cargo build --release
+```
+
+El resultado es `target\release\lcd-rgb-ctl.exe`. La ventana, las fotos y el icono van dentro; no hace falta copiar nada más.
+
+Para probar sin tocar el hardware ni la configuración guardada:
+
+```powershell
+cargo test --lib
+```
+
+Estas pruebas también dibujan cada vista en `target\ui-preview`.
+
+Las credenciales de Google Calendar se pueden pasar al compilar; los pasos están en el [README](../README.md).
+
+**Distribución:** no hay instalador; se reparte el ejecutable. Al escribir este documento no había publicaciones (releases) ni etiquetas en el repositorio, ni un proceso automático de publicación. La forma comprobada de obtener la aplicación es compilarla.

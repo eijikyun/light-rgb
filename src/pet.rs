@@ -1622,12 +1622,13 @@ fn render_cat_frame(rig: &CatRig, layout: PetLayout, t: f32, w: u32, h: u32) -> 
  * Caché de sprites personalizados (GIF animado o PNG/JPG) dentro del contenedor
  * ========================================================================== */
 
-struct CachedSprite {
-    frames: Vec<(RgbaImage, Duration)>,
-    total_nanos: u128,
+pub struct CachedSprite {
+    /// Cada cuadro con el instante en que termina
+    pub frames: Vec<(RgbaImage, Duration)>,
+    pub total_nanos: u128,
 }
 
-fn load_sprite_asset(path: &Path) -> Option<CachedSprite> {
+pub fn load_sprite_asset(path: &Path) -> Option<CachedSprite> {
     if !path.exists() {
         return None;
     }
@@ -1909,6 +1910,140 @@ fn draw_speech_bubble(img: &mut RgbaImage, text: &str, t: f32) {
  * Bucle principal en hilo dedicado para transmitir la mascota a la pantalla LCD
  * ========================================================================== */
 
+/// Dibuja la mascota cuadro a cuadro. Lo usan la pantalla LCD y la vista previa de la ventana,
+/// así ambas se ven igual.
+pub struct PetRenderer {
+    rig: CatRig,
+    sprites: HashMap<String, Option<CachedSprite>>,
+    emotion: PetEmotion,
+    sprite_path: Option<String>,
+    start: Instant,
+    last_tick: Instant,
+    sprite_started_ns: u128,
+    prev_cycle_pos: u128,
+}
+
+impl PetRenderer {
+    pub fn new(controller: &PetController) -> Self {
+        let (emotion, _, sprite_path) = controller.current_target();
+        Self {
+            rig: CatRig::default(),
+            sprites: HashMap::new(),
+            emotion,
+            sprite_path,
+            start: Instant::now(),
+            last_tick: Instant::now(),
+            sprite_started_ns: 0,
+            prev_cycle_pos: 0,
+        }
+    }
+
+    fn switch_to(&mut self, controller: &PetController, emotion: PetEmotion, sprite: Option<String>, now_ns: u128) {
+        self.emotion = emotion;
+        let next = if sprite.is_some() {
+            sprite
+        } else if controller.is_builtin_cat() {
+            None
+        } else if self.sprite_path.is_none() {
+            controller.rest_sprite()
+        } else {
+            return;
+        };
+        self.sprite_path = next;
+        self.sprite_started_ns = now_ns;
+        self.prev_cycle_pos = 0;
+    }
+
+    /// Siguiente cuadro, en la orientación en la que se mira la pantalla.
+    pub fn frame(&mut self, controller: &PetController, view_w: u32, view_h: u32) -> RgbaImage {
+        let (desired_emotion, _, desired_sprite) = controller.current_target();
+        let speaking = controller.speaking_text_now();
+        let listening = controller.is_listening();
+        let layout = controller.get_layout();
+        let is_cat = controller.is_builtin_cat();
+
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.01, 0.15);
+        self.last_tick = now;
+        let elapsed_ns = self.start.elapsed().as_nanos();
+        let t = self.start.elapsed().as_secs_f32();
+
+        if let Some(path) = &self.sprite_path {
+            self.sprites
+                .entry(path.clone())
+                .or_insert_with(|| load_sprite_asset(Path::new(path)));
+        }
+        // Posición dentro del ciclo del GIF actual, si es animado
+        let cycle = self
+            .sprite_path
+            .as_ref()
+            .and_then(|p| self.sprites.get(p))
+            .and_then(|s| s.as_ref())
+            .filter(|s| s.frames.len() > 1)
+            .map(|s| {
+                let inside = elapsed_ns.saturating_sub(self.sprite_started_ns);
+                (inside, inside % s.total_nanos, s.total_nanos)
+            });
+
+        // Cambio orgánico: un GIF en reproducción termina su ciclo antes de cambiar
+        if desired_emotion != self.emotion || desired_sprite != self.sprite_path {
+            let mid_cycle = !listening
+                && cycle.is_some_and(|(inside, pos, total)| pos >= self.prev_cycle_pos && inside < total);
+            if mid_cycle {
+                self.prev_cycle_pos = cycle.map_or(0, |c| c.1);
+            } else {
+                self.switch_to(controller, desired_emotion, desired_sprite, elapsed_ns);
+            }
+        } else if let Some((_, pos, _)) = cycle {
+            self.prev_cycle_pos = pos;
+        }
+
+        self.rig.step(self.emotion, t, dt);
+        if speaking.is_some() {
+            // Boca y cabeza en movimiento mientras habla
+            self.rig.mouth_open = 0.25 + (t * 14.0).sin().abs() * 0.7;
+            self.rig.head_y += (t * 9.0).sin() * 2.2;
+        }
+
+        let sprite = self.sprite_path.as_ref().and_then(|p| {
+            self.sprites
+                .entry(p.clone())
+                .or_insert_with(|| load_sprite_asset(Path::new(p)))
+                .as_ref()
+        });
+        let mut img = if let Some(sprite) = sprite {
+            let mut talk_layout = layout;
+            if speaking.is_some() {
+                talk_layout.offset_y += ((t * 9.0).sin() * 0.025).clamp(-0.04, 0.04);
+            }
+            let inside = elapsed_ns.saturating_sub(self.sprite_started_ns);
+            render_sprite_in_container(sprite, talk_layout, inside, view_w, view_h)
+        } else if is_cat {
+            render_cat_frame(&self.rig, layout, t, view_w, view_h)
+        } else {
+            RgbaImage::from_pixel(view_w, view_h, Rgba([7, 9, 15, 255]))
+        };
+
+        if let Some(msg) = &speaking {
+            draw_speech_bubble(&mut img, msg, t);
+        }
+        if listening {
+            draw_listening_dot(&mut img, t);
+        }
+        img
+    }
+}
+
+/// Miniatura fija del gatito con una expresión.
+pub fn cat_thumbnail(emotion: PetEmotion, size: u32) -> RgbaImage {
+    let mut rig = CatRig::default();
+    for _ in 0..20 {
+        rig.step(emotion, 0.8, 0.15);
+    }
+    let img = render_cat_frame(&rig, PetLayout::default(), 0.8, 240, 240);
+    image::imageops::resize(&img, size, size, FilterType::Triangle)
+}
+
 pub fn run_pet_loop(
     lcd: &ThermalrightLcd,
     controller: Arc<PetController>,
@@ -1921,21 +2056,13 @@ pub fn run_pet_loop(
     let view_w = if is_landscape { height as u32 } else { width as u32 };
     let view_h = if is_landscape { width as u32 } else { height as u32 };
 
-    let mut rig = CatRig::default();
-    let start = Instant::now();
-    let mut last_tick = Instant::now();
+    let mut renderer = PetRenderer::new(&controller);
     let mut last_game_scan = Instant::now() - Duration::from_secs(10);
     let mut usb_packet = Vec::new();
     let mut last_packet: Vec<u8> = Vec::new();
     let keepalive = Duration::from_millis(900);
     let mut last_sent = Instant::now() - keepalive;
     let frame_interval = Duration::from_millis(66); // ~15 FPS fluidos
-    let mut sprite_cache: HashMap<String, Option<CachedSprite>> = HashMap::new();
-    let (init_emo, _, init_sp) = controller.current_target();
-    let mut active_emotion = init_emo;
-    let mut active_sprite_path = init_sp;
-    let mut sprite_started_ns: u128 = start.elapsed().as_nanos();
-    let mut prev_cycle_pos: u128 = 0;
 
     while running.load(Ordering::Relaxed) {
         let frame_t0 = Instant::now();
@@ -1955,99 +2082,7 @@ pub fn run_pet_loop(
         // Cambio aleatorio orgánico de ánimo (solo estados que NO dependen de apps)
         controller.tick_random_mood();
 
-        let (desired_emotion, _, desired_sprite_path) = controller.current_target();
-        let speaking_text = controller.speaking_text_now();
-        let layout = controller.get_layout();
-        let now = Instant::now();
-        let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.01, 0.15);
-        last_tick = now;
-        let elapsed_ns = start.elapsed().as_nanos();
-        let t = start.elapsed().as_secs_f32();
-
-        // Cambio orgánico: si hay un GIF animado reproduciéndose, espera a que termine su ciclo actual
-        let wants_change = desired_emotion != active_emotion || desired_sprite_path != active_sprite_path;
-        if wants_change {
-            let mut allow_switch = true;
-            if !controller.is_listening() {
-            if let Some(ref cur_path) = active_sprite_path {
-                let entry = sprite_cache
-                    .entry(cur_path.clone())
-                    .or_insert_with(|| load_sprite_asset(Path::new(cur_path)));
-                if let Some(sprite) = entry.as_ref() {
-                    if sprite.frames.len() > 1 {
-                        let in_sprite = elapsed_ns.saturating_sub(sprite_started_ns);
-                        let cur_pos = in_sprite % sprite.total_nanos;
-                        if cur_pos >= prev_cycle_pos && in_sprite < sprite.total_nanos {
-                            allow_switch = false;
-                            prev_cycle_pos = cur_pos;
-                        }
-                    }
-                }
-            }
-            }
-            if allow_switch {
-                active_emotion = desired_emotion;
-                if let Some(sp) = desired_sprite_path {
-                    active_sprite_path = Some(sp);
-                    sprite_started_ns = elapsed_ns;
-                    prev_cycle_pos = 0;
-                } else if controller.is_builtin_cat() {
-                    active_sprite_path = None;
-                    sprite_started_ns = elapsed_ns;
-                    prev_cycle_pos = 0;
-                } else if active_sprite_path.is_none() {
-                    active_sprite_path = controller.rest_sprite();
-                    sprite_started_ns = elapsed_ns;
-                    prev_cycle_pos = 0;
-                }
-            }
-        } else if let Some(ref cur_path) = active_sprite_path {
-            if let Some(Some(sprite)) = sprite_cache.get(cur_path) {
-                if sprite.frames.len() > 1 {
-                    prev_cycle_pos = elapsed_ns.saturating_sub(sprite_started_ns) % sprite.total_nanos;
-                }
-            }
-        }
-
-        rig.step(active_emotion, t, dt);
-        // Animación de boca hablando cuando responde la mascota
-        if speaking_text.is_some() {
-            rig.mouth_open = 0.25 + (t * 14.0).sin().abs() * 0.7;
-            rig.head_y += (t * 9.0).sin() * 2.2;
-        }
-
-        let mut logical = if let Some(ref sp_path) = active_sprite_path {
-            let entry = sprite_cache
-                .entry(sp_path.clone())
-                .or_insert_with(|| load_sprite_asset(Path::new(sp_path)));
-            if let Some(sprite) = entry.as_ref() {
-                let sprite_elapsed = elapsed_ns.saturating_sub(sprite_started_ns);
-                let mut talk_layout = layout;
-                if speaking_text.is_some() {
-                    talk_layout.offset_y += ((t * 9.0).sin() * 0.025).clamp(-0.04, 0.04);
-                }
-                render_sprite_in_container(sprite, talk_layout, sprite_elapsed, view_w, view_h)
-            } else if controller.is_builtin_cat() {
-                render_cat_frame(&rig, layout, t, view_w, view_h)
-            } else {
-                RgbaImage::from_pixel(view_w, view_h, Rgba([7, 9, 15, 255]))
-            }
-        } else if controller.is_builtin_cat() {
-            render_cat_frame(&rig, layout, t, view_w, view_h)
-        } else {
-            RgbaImage::from_pixel(view_w, view_h, Rgba([7, 9, 15, 255]))
-        };
-
-        // Burbuja de texto visible encima de CUALQUIER mascota cuando habla
-        if let Some(ref msg) = speaking_text {
-            draw_speech_bubble(&mut logical, msg, t);
-        }
-
-        // Puntito rojo en la esquina superior derecha cuando está escuchando
-        if controller.is_listening() {
-            draw_listening_dot(&mut logical, t);
-        }
-
+        let logical = renderer.frame(&controller, view_w, view_h);
         let final_rgba = if rotate != 0 {
             apply_rotation(DynamicImage::ImageRgba8(logical), rotate).to_rgba8()
         } else {

@@ -1,0 +1,778 @@
+//! Estado y operaciones de la aplicación. La interfaz pide trabajo con métodos que vuelven
+//! enseguida; el resultado llega como `UiEvent`. Nada de aquí depende de la ventana, así que la
+//! mascota, la voz y los recordatorios siguen funcionando con la aplicación en la bandeja.
+
+use crate::calendar;
+use crate::config::{CalendarConfig, PetConfig, PetLayout, SavedLcd, SavedProfile, UiPrefs, UserPreset, save_profile};
+use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
+use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
+use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel};
+use crate::rgb::{self, RgbApplyParams, RgbDeviceInfo, RgbEffect};
+use crate::system;
+use crate::tts::{self, Tts};
+use crate::vdd::{self, VddStatus};
+use crate::voice::{self, VoiceController, VoiceCtx};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// Para qué se eligió un archivo en el diálogo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickTarget {
+    Media,
+    ActionSprite,
+    ActionExe,
+    NewPetAvatar,
+    NewPetSprite,
+    PetAvatar,
+}
+
+pub enum UiEvent {
+    Log { msg: String, error: bool },
+    Feedback { msg: String, error: bool },
+    LcdConnected(Option<DeviceInfo>),
+    Live(Option<String>),
+    Vdd(VddStatus),
+    Monitors { list: Vec<MonitorInfo>, select_secondary: bool },
+    VddIdle,
+    RgbDevices(Vec<RgbDeviceInfo>),
+    RgbStates(HashMap<String, RgbApplyParams>),
+    Autostart(bool),
+    RefreshDone,
+    Presets { list: Vec<UserPreset>, active: Option<String> },
+    PresetApplied(Box<UserPreset>),
+    Mics(Vec<String>),
+    Voices(Vec<(String, String)>),
+    VoiceLevel(u32),
+    VoiceState { listening: bool, status: String },
+    Chat { text: String, user: bool },
+    ChatBusy(bool),
+    Calendar(CalendarConfig),
+    CalendarNote { msg: String, needs_client: bool, done: bool },
+    Picked(PickTarget, String),
+}
+
+#[derive(Clone)]
+pub struct EventSink {
+    tx: Sender<UiEvent>,
+    ctx: eframe::egui::Context,
+}
+
+impl EventSink {
+    pub fn new(tx: Sender<UiEvent>, ctx: eframe::egui::Context) -> Self {
+        Self { tx, ctx }
+    }
+
+    pub fn send(&self, ev: UiEvent) {
+        let _ = self.tx.send(ev);
+        self.ctx.request_repaint();
+    }
+
+    pub fn log(&self, msg: impl Into<String>, error: bool) {
+        self.send(UiEvent::Log { msg: msg.into(), error });
+    }
+
+    pub fn feedback(&self, res: Result<String, String>) {
+        let (msg, error) = match res {
+            Ok(m) => (m, false),
+            Err(m) => (m, true),
+        };
+        self.send(UiEvent::Feedback { msg, error });
+    }
+}
+
+struct ActiveLcdTask {
+    running: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+    label: &'static str,
+}
+
+type Job = Box<dyn FnOnce(&Arc<Backend>) + Send>;
+
+pub struct Backend {
+    lcd_task: Mutex<Option<ActiveLcdTask>>,
+    profile: Mutex<SavedProfile>,
+    pub pet: Arc<PetController>,
+    voice: VoiceController,
+    tts: Tts,
+    pub events: EventSink,
+    /// Órdenes de hardware y perfil, en orden y de una en una.
+    jobs: Sender<Job>,
+    /// Órdenes de voz; van aparte porque pueden esperar a una transcripción.
+    voice_jobs: Sender<Job>,
+    /// En `false` (pruebas) no se toca hardware, disco ni red.
+    live: bool,
+}
+
+pub fn lcd_label(cfg: &SavedLcd) -> &'static str {
+    match cfg {
+        SavedLcd::Image { .. } => "Imagen",
+        SavedLcd::Gif { .. } => "GIF",
+        SavedLcd::Video { .. } => "Video",
+        SavedLcd::Monitor { .. } => "Mini monitor",
+        SavedLcd::Pet { .. } => "Mascota",
+    }
+}
+
+fn open_lcd() -> anyhow::Result<ThermalrightLcd> {
+    let lcd = ThermalrightLcd::open()?;
+    let _ = lcd.handshake();
+    Ok(lcd)
+}
+
+impl Backend {
+    pub fn new(events: EventSink, profile: SavedProfile, live: bool) -> Arc<Self> {
+        let (jobs, jobs_rx) = channel::<Job>();
+        let (voice_jobs, voice_rx) = channel::<Job>();
+        let backend = Arc::new(Self {
+            lcd_task: Mutex::new(None),
+            pet: Arc::new(PetController::new(&profile.pet)),
+            profile: Mutex::new(profile),
+            voice: VoiceController::new(),
+            tts: Tts::default(),
+            events,
+            jobs,
+            voice_jobs,
+            live,
+        });
+        if live {
+            for rx in [jobs_rx, voice_rx] {
+                let b = backend.clone();
+                std::thread::spawn(move || {
+                    for job in rx {
+                        job(&b);
+                    }
+                });
+            }
+        }
+        backend
+    }
+
+    fn job(&self, f: impl FnOnce(&Arc<Backend>) + Send + 'static) {
+        let _ = self.jobs.send(Box::new(f));
+    }
+
+    fn voice_job(&self, f: impl FnOnce(&Arc<Backend>) + Send + 'static) {
+        let _ = self.voice_jobs.send(Box::new(f));
+    }
+
+    /// Tareas largas (red, instaladores, diálogos) en su propio hilo.
+    fn detached(self: &Arc<Self>, f: impl FnOnce(&Arc<Backend>) + Send + 'static) {
+        if self.live {
+            let b = self.clone();
+            std::thread::spawn(move || f(&b));
+        }
+    }
+
+    pub fn profile(&self) -> SavedProfile {
+        self.profile.lock().unwrap().clone()
+    }
+
+    fn edit_profile<R>(&self, f: impl FnOnce(&mut SavedProfile) -> R) -> R {
+        let mut prof = self.profile.lock().unwrap();
+        let out = f(&mut prof);
+        if self.live {
+            save_profile(&prof);
+        }
+        out
+    }
+
+    /// Restaura lo último aplicado y arranca la voz y los recordatorios.
+    pub fn start(self: &Arc<Self>) {
+        self.job(|b| {
+            let prof = b.profile();
+            if let Some(lcd) = prof.lcd {
+                let _ = b.start_lcd(lcd);
+            }
+            for (id, params) in prof.rgb {
+                let _ = rgb::apply_to_device(&id, &params);
+            }
+        });
+        if self.profile().pet.voice_wake {
+            self.set_voice_hotkey(true);
+        }
+        self.refresh();
+        self.refresh_mics();
+        self.detached(|b| b.events.send(UiEvent::Voices(tts::list_voices())));
+        self.detached(|b| b.calendar_reminders());
+    }
+
+    /* ---------------------------- Pantalla LCD ---------------------------- */
+
+    pub fn stop_current(&self) {
+        if let Some(task) = self.lcd_task.lock().unwrap().take() {
+            task.running.store(false, Ordering::SeqCst);
+            let _ = task.handle.join();
+        }
+    }
+
+    fn spawn_lcd<F>(&self, label: &'static str, mut job: F)
+    where
+        F: FnMut(&ThermalrightLcd, Arc<AtomicBool>) -> anyhow::Result<()> + Send + 'static,
+    {
+        self.stop_current();
+        let running = Arc::new(AtomicBool::new(true));
+        let flag = running.clone();
+        let handle = std::thread::spawn(move || {
+            let mut backoff_ms = 800u64;
+            while flag.load(Ordering::SeqCst) {
+                match open_lcd().and_then(|lcd| job(&lcd, flag.clone())) {
+                    Ok(()) => break,
+                    Err(err) => {
+                        eprintln!("[LCD worker error - reintentando] {err:#}");
+                        if !flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(backoff_ms));
+                        backoff_ms = (backoff_ms + 400).min(3000);
+                    }
+                }
+            }
+        });
+        *self.lcd_task.lock().unwrap() = Some(ActiveLcdTask { running, handle, label });
+    }
+
+    fn start_lcd(&self, cfg: SavedLcd) -> Result<(), String> {
+        let label = lcd_label(&cfg);
+        if let SavedLcd::Image { path, .. } | SavedLcd::Gif { path, .. } | SavedLcd::Video { path, .. } = &cfg {
+            if !PathBuf::from(path).exists() {
+                return Err(format!("No existe el archivo: {path}"));
+            }
+        }
+        match cfg {
+            SavedLcd::Image { path, width, height, transform } => self.spawn_lcd(label, move |lcd, running| {
+                let raw = image::open(&path)?;
+                let filter = image::imageops::FilterType::Lanczos3;
+                let img = prepare_image_for_panel(&raw, width, height, &transform, filter);
+                hold_static_image(lcd, &img, width, height, FrameFormat::Rgb565, running)
+            }),
+            SavedLcd::Gif { path, width, height, transform, speed } => self.spawn_lcd(label, move |lcd, running| {
+                play_gif(lcd, path.as_ref(), width, height, transform, FrameFormat::Rgb565, speed, running)
+            }),
+            SavedLcd::Video { path, width, height, rotate, fps, loop_video } => {
+                self.spawn_lcd(label, move |lcd, running| {
+                    play_video(lcd, path.as_ref(), width, height, rotate, fps, loop_video, running)
+                })
+            }
+            SavedLcd::Monitor { monitor_index, width, height, rotate, fps, crop } => {
+                self.spawn_lcd(label, move |lcd, running| {
+                    stream_monitor(lcd, monitor_index, width, height, rotate, fps, crop, running)
+                })
+            }
+            SavedLcd::Pet { width, height, rotate } => {
+                let pet = self.pet.clone();
+                self.spawn_lcd(label, move |lcd, running| {
+                    run_pet_loop(lcd, pet.clone(), width, height, rotate, running)
+                })
+            }
+        }
+        Ok(())
+    }
+
+    pub fn apply_lcd(&self, cfg: SavedLcd, done: &'static str) {
+        self.job(move |b| {
+            let label = lcd_label(&cfg);
+            let res = b.start_lcd(cfg.clone());
+            if res.is_ok() {
+                b.edit_profile(|p| p.lcd = Some(cfg));
+                b.events.send(UiEvent::Live(Some(label.into())));
+            }
+            b.events.feedback(res.map(|_| done.into()));
+        });
+    }
+
+    pub fn test_pattern(&self, width: u16, height: u16) {
+        self.job(move |b| {
+            let label = "Patrón de prueba";
+            b.spawn_lcd(label, move |lcd, running| {
+                let img = generate_test_pattern(width as u32, height as u32);
+                hold_static_image(lcd, &img, width, height, FrameFormat::Rgb565, running)
+            });
+            b.events.send(UiEvent::Live(Some(label.into())));
+            b.events.feedback(Ok("Patrón de prueba enviado.".into()));
+        });
+    }
+
+    pub fn stop_lcd(&self) {
+        self.job(|b| {
+            b.stop_current();
+            b.edit_profile(|p| p.lcd = None);
+            b.events.send(UiEvent::Live(None));
+            b.events.feedback(Ok("Transmisión detenida.".into()));
+        });
+    }
+
+    fn active_label(&self) -> Option<&'static str> {
+        let mut guard = self.lcd_task.lock().unwrap();
+        if guard.as_ref().is_some_and(|t| t.handle.is_finished()) {
+            guard.take();
+        }
+        guard.as_ref().map(|t| t.label)
+    }
+
+    /* ------------------------------ Hardware ------------------------------ */
+
+    pub fn refresh(&self) {
+        self.job(|b| {
+            // Con una transmisión activa la pantalla está ocupada: no se vuelve a abrir.
+            if let Some(label) = b.active_label() {
+                b.events.send(UiEvent::Live(Some(label.into())));
+                b.events.log("Pantalla LCD USB conectada.", false);
+            } else {
+                match ThermalrightLcd::open().and_then(|lcd| lcd.handshake()) {
+                    Ok(info) => {
+                        b.events.send(UiEvent::LcdConnected(Some(info)));
+                        b.events.log("Pantalla LCD USB conectada.", false);
+                    }
+                    Err(e) => {
+                        b.events.send(UiEvent::LcdConnected(None));
+                        b.events.log(e.to_string(), true);
+                    }
+                }
+            }
+
+            b.send_vdd_and_monitors(false);
+
+            let devices = rgb::discover_all();
+            b.events.log(format!("Detectados {} dispositivos RGB nativos.", devices.len()), false);
+            b.events.send(UiEvent::RgbDevices(devices));
+            b.events.send(UiEvent::RgbStates(b.rgb_states()));
+            b.events.send(UiEvent::Autostart(system::autostart_enabled()));
+            b.events.send(UiEvent::RefreshDone);
+        });
+    }
+
+    fn send_vdd_and_monitors(&self, select_secondary: bool) {
+        self.events.send(UiEvent::Vdd(vdd::get_vdd_status()));
+        if let Ok(list) = get_monitors() {
+            self.events.send(UiEvent::Monitors { list, select_secondary });
+        }
+    }
+
+    fn rgb_states(&self) -> HashMap<String, RgbApplyParams> {
+        let mut map = self.profile().rgb;
+        if let Some(live) = rgb::fury::read_current_state() {
+            map.insert("fury:smbus".into(), live);
+        } else {
+            map.entry("fury:smbus".into()).or_insert(RgbApplyParams {
+                zone: None,
+                effect: RgbEffect::Off,
+                r: 0,
+                g: 229,
+                b: 255,
+                brightness: 80,
+                speed: 1,
+            });
+        }
+        map
+    }
+
+    pub fn apply_rgb(&self, ids: Vec<String>, params: RgbApplyParams, note: String) {
+        self.job(move |b| {
+            let mut ok = Vec::new();
+            let mut msgs = Vec::new();
+            let mut errors = Vec::new();
+            for id in ids {
+                match rgb::apply_to_device(&id, &params) {
+                    Ok(msg) => {
+                        ok.push(id);
+                        msgs.push(msg);
+                    }
+                    Err(e) => errors.push(format!("{id}: {e}")),
+                }
+            }
+            if ok.is_empty() {
+                return b.events.feedback(Err(errors.join(" | ")));
+            }
+            let states = b.edit_profile(|p| {
+                for id in ok {
+                    p.rgb.insert(id, params.clone());
+                }
+                p.rgb.clone()
+            });
+            b.events.send(UiEvent::RgbStates(states));
+            let warn = if errors.is_empty() {
+                String::new()
+            } else {
+                format!(" (Aviso: {})", errors.join(" | "))
+            };
+            b.events.feedback(Ok(format!("{}{warn} ({note}).", msgs.join(" · "))));
+        });
+    }
+
+    /// Instala el monitor virtual si falta; si ya está, lo activa o desactiva.
+    pub fn vdd_action(self: &Arc<Self>, status: VddStatus) {
+        self.detached(move |b| {
+            let (res, done, select) = if !status.installed {
+                (vdd::install_vdd(), "Monitor secundario virtual instalado y listo.", true)
+            } else if status.enabled {
+                (vdd::toggle_vdd(false), "Monitor secundario virtual desactivado.", false)
+            } else {
+                (vdd::toggle_vdd(true), "Monitor secundario virtual activado y seleccionado.", true)
+            };
+            b.send_vdd_and_monitors(select && res.is_ok());
+            b.events.send(UiEvent::VddIdle);
+            b.events.feedback(res.map(|_| done.into()).map_err(|e| e.to_string()));
+        });
+    }
+
+    pub fn set_autostart(&self, enabled: bool) {
+        self.job(move |b| {
+            let res = system::set_autostart(enabled);
+            b.events.send(UiEvent::Autostart(*res.as_ref().unwrap_or(&!enabled)));
+            b.events.feedback(res.map(|on| {
+                if on { "Inicio automático activado." } else { "Inicio automático desactivado." }.into()
+            }));
+        });
+    }
+
+    pub fn save_ui_prefs(&self, prefs: UiPrefs) {
+        self.job(move |b| b.edit_profile(|p| p.ui = prefs));
+    }
+
+    /* ------------------------------ Perfiles ------------------------------ */
+
+    fn send_presets(&self) {
+        let p = self.profile();
+        self.events.send(UiEvent::Presets { list: p.presets, active: p.active_preset_id });
+    }
+
+    pub fn save_preset(&self, name: String) {
+        self.job(move |b| {
+            b.edit_profile(|p| {
+                let millis = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis());
+                let id = format!("preset_{millis}");
+                p.presets.push(UserPreset {
+                    id: id.clone(),
+                    name: name.clone(),
+                    lcd: p.lcd.clone(),
+                    rgb: p.rgb.clone(),
+                });
+                p.active_preset_id = Some(id);
+            });
+            b.send_presets();
+            b.events.feedback(Ok(format!("Perfil \"{name}\" guardado.")));
+        });
+    }
+
+    pub fn delete_preset(&self, preset: UserPreset) {
+        self.job(move |b| {
+            b.edit_profile(|p| {
+                p.presets.retain(|x| x.id != preset.id);
+                if p.active_preset_id.as_ref() == Some(&preset.id) {
+                    p.active_preset_id = None;
+                }
+            });
+            b.send_presets();
+            b.events.feedback(Ok(format!("Perfil \"{}\" eliminado.", preset.name)));
+        });
+    }
+
+    pub fn apply_preset(&self, preset: UserPreset) {
+        self.job(move |b| {
+            b.edit_profile(|p| {
+                p.lcd = preset.lcd.clone();
+                if !preset.rgb.is_empty() {
+                    p.rgb = preset.rgb.clone();
+                }
+                p.active_preset_id = Some(preset.id.clone());
+            });
+            if let Some(lcd) = preset.lcd.clone() {
+                match b.start_lcd(lcd) {
+                    Ok(()) => b.events.send(UiEvent::Live(b.active_label().map(Into::into))),
+                    Err(e) => b.events.log(e, true),
+                }
+            }
+            for (id, params) in &preset.rgb {
+                if let Err(e) = rgb::apply_to_device(id, params) {
+                    b.events.log(format!("{id}: {e}"), true);
+                }
+            }
+            b.send_presets();
+            b.events.feedback(Ok(format!("Perfil \"{}\" aplicado.", preset.name)));
+            b.events.send(UiEvent::PresetApplied(Box::new(preset)));
+        });
+    }
+
+    /* ------------------------------- Mascota ------------------------------ */
+
+    pub fn save_pet_config(&self, mut cfg: PetConfig, done: Option<String>) {
+        cfg.ensure_valid();
+        self.pet.apply_config(&cfg);
+        // En el momento, para que lo que venga después (voz, calendario) ya use lo nuevo.
+        self.edit_profile(|p| p.pet = cfg);
+        if let Some(msg) = done {
+            self.events.feedback(Ok(msg));
+        }
+    }
+
+    pub fn save_pet_layout(&self, layout: PetLayout) {
+        self.job(move |b| {
+            b.edit_profile(|p| {
+                let id = p.pet.pet_id.clone();
+                if let Some(pet) = p.pet.pets.iter_mut().find(|x| x.id == id) {
+                    pet.layout = layout;
+                }
+            });
+        });
+    }
+
+    pub fn ask(self: &Arc<Self>, message: String) {
+        self.events.send(UiEvent::Chat { text: message.clone(), user: true });
+        self.detached(move |b| {
+            b.events.send(UiEvent::ChatBusy(true));
+            b.pet.set_listening(false);
+            b.pet.trigger_emotion(PetEmotion::Thinking, Duration::from_secs(25));
+            match b.ask_blocking(&message) {
+                Ok(reply) => {
+                    b.pet.trigger_emotion(reply.emotion, Duration::from_secs(7));
+                    b.pet.set_speaking(Some(reply.reply.clone()), Duration::from_secs(6));
+                    b.events.send(UiEvent::Chat { text: reply.reply.clone(), user: false });
+                    b.speak(reply.reply, false);
+                }
+                Err(e) => {
+                    b.pet.trigger_emotion(PetEmotion::Sleep, Duration::from_secs(1));
+                    b.events.send(UiEvent::Chat {
+                        text: "No pude conectar ahora mismo. Revisa la configuración en Ajustes.".into(),
+                        user: false,
+                    });
+                    b.events.feedback(Err(e.to_string()));
+                }
+            }
+            b.events.send(UiEvent::ChatBusy(false));
+        });
+    }
+
+    fn ask_blocking(&self, message: &str) -> anyhow::Result<PetChatReply> {
+        let cfg = self.profile().pet;
+        let active = cfg.active_pet();
+        let mut cal = cfg.calendar.clone();
+
+        let cal_context = if !cal.enabled {
+            String::new()
+        } else {
+            match calendar::list_upcoming_events(&mut cal, 8) {
+                Ok(evts) if evts.is_empty() => "SIN_EVENTOS".into(),
+                Ok(evts) => evts
+                    .iter()
+                    .map(|e| format!("- {} ({})", e.summary, calendar::format_event_time_local(&e.start)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Err(_) => String::new(),
+            }
+        };
+
+        let mut reply = ask_pet_ai(
+            &cfg.provider,
+            &cfg.base_url,
+            &cfg.api_key,
+            &cfg.model,
+            &active.name,
+            &active.personality,
+            &cal_context,
+            message,
+            &self.pet.get_history(),
+            &cfg.chat_provider_only,
+            cfg.web_search,
+        )?;
+        self.pet.push_history(message, &reply.reply);
+
+        if let (true, Some(action)) = (cal.enabled, reply.calendar_action.clone()) {
+            let has_data = !action.title.trim().is_empty() && !action.start.trim().is_empty();
+            match action.kind.as_str() {
+                "create" if has_data => {
+                    if !pet::user_explicitly_requested_calendar_create(message) {
+                        eprintln!("[Security] Bloqueada creación de evento no solicitada por el usuario.");
+                    } else {
+                        let clean = |s: &str, max| s.chars().filter(|c| !c.is_control()).take(max).collect::<String>();
+                        let (title, desc) = (clean(&action.title, 80), clean(&action.description, 240));
+                        reply.reply = match calendar::create_event(
+                            &mut cal,
+                            &title,
+                            &action.start,
+                            action.duration_minutes,
+                            &desc,
+                        ) {
+                            Ok(ev) => format!(
+                                "{} (Agendado: {} · {})",
+                                reply.reply,
+                                ev.summary,
+                                calendar::format_event_time_local(&ev.start)
+                            ),
+                            Err(e) => format!("No pude agendarlo: {e}"),
+                        };
+                    }
+                }
+                "list" if !cal_context.is_empty() && cal_context != "SIN_EVENTOS" => {
+                    reply.reply = format!("{}\n{}", reply.reply, cal_context);
+                }
+                _ => {}
+            }
+        }
+        self.store_access_token(cal.access_token);
+        Ok(reply)
+    }
+
+    /// Lee en voz alta si está activado en Ajustes (o siempre, con `force`).
+    pub fn speak(self: &Arc<Self>, text: String, force: bool) {
+        self.detached(move |b| {
+            let cfg = b.profile().pet;
+            if !force && !cfg.voice_speak {
+                return;
+            }
+            let res = if cfg.tts_mode == "api" {
+                voice::synthesize_tts(&cfg, &text).and_then(|(bytes, mime)| b.tts.play_bytes(&bytes, mime))
+            } else {
+                b.tts.speak_windows(&text, &cfg.tts_voice, cfg.tts_rate, cfg.tts_pitch)
+            };
+            if let Err(e) = res {
+                b.events.log(format!("Error al reproducir voz: {e:#}"), true);
+            }
+        });
+    }
+
+    /* --------------------------------- Voz -------------------------------- */
+
+    fn voice_ctx(self: &Arc<Self>) -> VoiceCtx {
+        let (for_cfg, for_text) = (self.clone(), self.clone());
+        VoiceCtx {
+            events: self.events.clone(),
+            pet: self.pet.clone(),
+            cfg: Arc::new(move || for_cfg.profile().pet),
+            on_transcript: Arc::new(move |text| for_text.ask(text)),
+        }
+    }
+
+    pub fn set_voice_hotkey(&self, enabled: bool) {
+        self.voice_job(move |b| {
+            if enabled {
+                if b.voice.is_running() {
+                    b.voice.emit_current_state(&b.events);
+                } else {
+                    b.voice.start(b.voice_ctx());
+                }
+            } else {
+                b.voice.stop();
+                b.pet.set_listening(false);
+                b.events.send(UiEvent::VoiceLevel(0));
+                b.events.send(UiEvent::VoiceState { listening: false, status: "Inactivo".into() });
+            }
+        });
+    }
+
+    /// Reinicia el atajo para que tome la tecla o el micrófono nuevos.
+    pub fn restart_voice_hotkey(&self) {
+        self.voice_job(|b| {
+            b.voice.stop();
+            b.voice.start(b.voice_ctx());
+        });
+    }
+
+    pub fn toggle_record(&self) {
+        self.voice_job(|b| b.voice.toggle_record(b.voice_ctx()));
+    }
+
+    pub fn cancel_record(&self) {
+        self.voice_job(|b| b.voice.cancel_recording());
+    }
+
+    pub fn refresh_mics(self: &Arc<Self>) {
+        self.detached(|b| b.events.send(UiEvent::Mics(voice::list_input_devices())));
+    }
+
+    /* --------------------------- Google Calendar -------------------------- */
+
+    fn store_access_token(&self, token: String) {
+        if token.is_empty() || self.profile().pet.calendar.access_token == token {
+            return;
+        }
+        let cal = self.edit_profile(|p| {
+            p.pet.calendar.access_token = token;
+            p.pet.calendar.clone()
+        });
+        self.events.send(UiEvent::Calendar(cal));
+    }
+
+    pub fn connect_google(self: &Arc<Self>) {
+        self.detached(|b| {
+            let note = |msg: &str, needs_client, done| {
+                b.events.send(UiEvent::CalendarNote { msg: msg.into(), needs_client, done });
+            };
+            note("Abriendo navegador para iniciar sesión…", false, false);
+            let cal = b.profile().pet.calendar;
+            let or_default = |v: &str, d: &str| if v.trim().is_empty() { d.to_string() } else { v.trim().to_string() };
+            let id = or_default(&cal.client_id, calendar::default_client_id());
+            let secret = or_default(&cal.client_secret, calendar::default_client_secret());
+            match calendar::connect_google_oauth(&id, &secret) {
+                Ok((access, refresh)) => {
+                    let pet_cfg = b.edit_profile(|p| {
+                        let cal = &mut p.pet.calendar;
+                        cal.enabled = true;
+                        cal.access_token = access;
+                        if let Some(r) = refresh {
+                            cal.refresh_token = r;
+                        }
+                        p.pet.clone()
+                    });
+                    b.pet.apply_config(&pet_cfg);
+                    b.events.send(UiEvent::Calendar(pet_cfg.calendar));
+                    note("Conectado con Google Calendar.", false, true);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("Client ID") {
+                        note("Configura tu Client ID en Configuración avanzada (ver README).", true, true);
+                    } else {
+                        note("Algo ha salido mal, para ver más información revisa los logs.", false, true);
+                    }
+                    b.events.feedback(Err(msg));
+                }
+            }
+        });
+    }
+
+    fn calendar_reminders(self: &Arc<Self>) {
+        let mut notified = HashSet::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+            let mut cal = self.profile().pet.calendar;
+            if !cal.enabled {
+                continue;
+            }
+            let Ok(events) = calendar::list_upcoming_events(&mut cal, 8) else {
+                continue;
+            };
+            let remind_secs = cal.remind_minutes_before.max(1) as i64 * 60;
+            self.store_access_token(cal.access_token);
+            for ev in events {
+                let Some(start) = calendar::parse_rfc3339_to_unix(&ev.start) else {
+                    continue;
+                };
+                let left = start - calendar::now_unix();
+                if left > -60 && left <= remind_secs && notified.insert(ev.id) {
+                    let msg = format!("Recordatorio: {}", ev.summary);
+                    self.events.send(UiEvent::Chat { text: msg.clone(), user: false });
+                    self.pet.trigger_emotion(PetEmotion::Surprised, Duration::from_secs(8));
+                    self.pet.set_speaking(Some(msg.clone()), Duration::from_secs(8));
+                    self.speak(msg, false);
+                }
+            }
+        }
+    }
+
+    /* ------------------------------- Archivos ----------------------------- */
+
+    pub fn pick_file(self: &Arc<Self>, target: PickTarget, filter: &'static str, ext: &'static [&'static str]) {
+        self.detached(move |b| {
+            if let Some(path) = rfd::FileDialog::new().add_filter(filter, ext).pick_file() {
+                b.events.send(UiEvent::Picked(target, path.display().to_string()));
+            }
+        });
+    }
+}

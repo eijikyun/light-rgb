@@ -1,12 +1,18 @@
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=icons/icon.ico");
-    println!("cargo:rerun-if-changed=icons/icon.png");
     println!("cargo:rerun-if-env-changed=LIGHT_RGB_GOOGLE_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=LIGHT_RGB_GOOGLE_CLIENT_SECRET");
 
-    let windows = tauri_build::WindowsAttributes::new()
-        .window_icon_path("icons/icon.ico")
-        .app_manifest(
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon("icons/icon.ico");
+    res.set("ProductName", "Light RGB");
+    res.set("FileDescription", "Light RGB");
+    res.set_manifest(
         r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
     <dependentAssembly>
@@ -29,7 +35,7 @@ fn main() {
   </trustInfo>
 </assembly>"#,
     );
-
-    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
-        .expect("Error ejecutando tauri-build");
+    // Solo para el ejecutable: las pruebas no deben pedir permisos de administrador.
+    res.compile_for("lcd-rgb-ctl")
+        .expect("No se pudieron compilar los recursos de Windows");
 }

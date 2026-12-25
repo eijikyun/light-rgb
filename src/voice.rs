@@ -1,13 +1,22 @@
-﻿use crate::config::PetConfig;
+use crate::backend::{EventSink, UiEvent};
+use crate::config::PetConfig;
 use crate::pet::PetController;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const MAX_RECORD_SECS: usize = 25;
+
+/// Lo que necesita la grabación: a dónde avisar, la mascota y la configuración vigente.
+#[derive(Clone)]
+pub struct VoiceCtx {
+    pub events: EventSink,
+    pub pet: Arc<PetController>,
+    pub cfg: Arc<dyn Fn() -> PetConfig + Send + Sync>,
+    pub on_transcript: Arc<dyn Fn(String) + Send + Sync>,
+}
 
 struct ActiveRecording {
     stop_flag: Arc<AtomicBool>,
@@ -45,32 +54,29 @@ impl VoiceController {
             .unwrap_or(false)
     }
 
-    pub fn emit_current_state(&self, app: &AppHandle) {
+    pub fn emit_current_state(&self, events: &EventSink) {
         let (listening, status) = self.last_state.lock().unwrap().clone();
-        emit_state(app, listening, self.is_running(), &status);
+        emit_state(events, listening, &status);
     }
 
     pub fn start(
         &self,
-        app: AppHandle,
-        pet: Arc<PetController>,
-        cfg_getter: Arc<dyn Fn() -> PetConfig + Send + Sync>,
+        ctx: VoiceCtx,
     ) {
         self.stop();
         self.hotkey_running.store(true, Ordering::SeqCst);
         let flag = self.hotkey_running.clone();
         let last_state = self.last_state.clone();
-        let key_name = cfg_getter().ptt_key;
+        let key_name = (ctx.cfg)().ptt_key;
         let idle = format!("Listo (pulsa {})", if key_name.trim().is_empty() { "F8" } else { key_name.trim() });
         *last_state.lock().unwrap() = (false, idle.clone());
-        emit_state(&app, false, true, &idle);
+        emit_state(&ctx.events, false, &idle);
 
-        let app_clone = app.clone();
         let jh = std::thread::spawn(move || {
             #[cfg(windows)]
-            run_hotkey_loop(app_clone, pet, cfg_getter, flag, last_state);
+            run_hotkey_loop(ctx, flag, last_state);
             #[cfg(not(windows))]
-            let _ = (app_clone, pet, cfg_getter, flag, last_state);
+            let _ = (ctx, flag, last_state);
         });
         *self.hotkey_handle.lock().unwrap() = Some(jh);
     }
@@ -80,28 +86,31 @@ impl VoiceController {
         if let Some(jh) = self.hotkey_handle.lock().unwrap().take() {
             let _ = jh.join();
         }
-        self.stop_recording(true);
+        self.cancel_recording();
     }
 
     pub fn toggle_record(
         &self,
-        app: AppHandle,
-        pet: Arc<PetController>,
-        cfg_getter: Arc<dyn Fn() -> PetConfig + Send + Sync>,
+        ctx: VoiceCtx,
     ) {
         if self.is_recording() {
-            self.stop_recording(false);
+            self.finish_recording();
             return;
         }
-        self.start_recording(app, pet, cfg_getter);
+        self.start_recording(ctx);
     }
 
-    pub fn stop_recording(&self, cancel: bool) {
+    /// Deja de grabar y transcribe lo dicho, sin esperar a que termine la transcripción.
+    fn finish_recording(&self) {
+        if let Some(rec) = self.recording.lock().unwrap().as_ref() {
+            rec.stop_flag.store(false, Ordering::SeqCst);
+        }
+    }
+
+    pub fn cancel_recording(&self) {
         let taken = self.recording.lock().unwrap().take();
         if let Some(rec) = taken {
-            if cancel {
-                rec.cancel_flag.store(true, Ordering::SeqCst);
-            }
+            rec.cancel_flag.store(true, Ordering::SeqCst);
             rec.stop_flag.store(false, Ordering::SeqCst);
             let _ = rec.handle.join();
         }
@@ -109,11 +118,9 @@ impl VoiceController {
 
     fn start_recording(
         &self,
-        app: AppHandle,
-        pet: Arc<PetController>,
-        cfg_getter: Arc<dyn Fn() -> PetConfig + Send + Sync>,
+        ctx: VoiceCtx,
     ) {
-        self.stop_recording(true);
+        self.cancel_recording();
         let stop_flag = Arc::new(AtomicBool::new(true));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let s_clone = stop_flag.clone();
@@ -122,9 +129,9 @@ impl VoiceController {
 
         let handle = std::thread::spawn(move || {
             #[cfg(windows)]
-            run_record_once(app, pet, cfg_getter, s_clone, c_clone, last_state);
+            run_record_once(ctx, s_clone, c_clone, last_state);
             #[cfg(not(windows))]
-            let _ = (app, pet, cfg_getter, s_clone, c_clone, last_state);
+            let _ = (ctx, s_clone, c_clone, last_state);
         });
 
         *self.recording.lock().unwrap() = Some(ActiveRecording {
@@ -157,11 +164,11 @@ pub fn list_input_devices() -> Vec<String> {
     Vec::new()
 }
 
-fn emit_state(app: &AppHandle, listening: bool, active: bool, status: &str) {
-    let _ = app.emit(
-        "voice-state",
-        serde_json::json!({ "listening": listening, "active": active, "status": status }),
-    );
+fn emit_state(events: &EventSink, listening: bool, status: &str) {
+    events.send(UiEvent::VoiceState {
+        listening,
+        status: status.to_string(),
+    });
 }
 
 #[cfg(windows)]
@@ -220,17 +227,41 @@ fn parse_hotkey(spec: &str) -> (bool, bool, bool, i32) {
     (ctrl, alt, shift, vk)
 }
 
+/// Nombre de una tecla en el formato que entiende `parse_hotkey`.
+pub fn hotkey_name(vk: i32, ctrl: bool, alt: bool, shift: bool) -> String {
+    let key = match vk {
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        0x30..=0x39 | 0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x20 => "SPACE".into(),
+        0x09 => "TAB".into(),
+        0x14 => "CAPSLOCK".into(),
+        0x2D => "INSERT".into(),
+        0x24 => "HOME".into(),
+        0x23 => "END".into(),
+        0x21 => "PAGEUP".into(),
+        0x22 => "PAGEDOWN".into(),
+        0xC1 => "K56".into(),
+        0xE2 => "OEM102".into(),
+        _ => format!("VK:0X{vk:X}"),
+    };
+    let mut out = String::new();
+    for (on, name) in [(ctrl, "CTRL+"), (alt, "ALT+"), (shift, "SHIFT+")] {
+        if on {
+            out.push_str(name);
+        }
+    }
+    out + &key
+}
+
 #[cfg(windows)]
-fn is_vk_down(vk: i32) -> bool {
+pub fn is_vk_down(vk: i32) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
 }
 
 #[cfg(windows)]
 fn run_hotkey_loop(
-    app: AppHandle,
-    pet: Arc<PetController>,
-    cfg_getter: Arc<dyn Fn() -> PetConfig + Send + Sync>,
+    ctx: VoiceCtx,
     running: Arc<AtomicBool>,
     last_state: Arc<Mutex<(bool, String)>>,
 ) {
@@ -254,7 +285,7 @@ fn run_hotkey_loop(
             active_cancel = None;
         }
 
-        let cfg = cfg_getter();
+        let cfg = (ctx.cfg)();
         let (need_ctrl, need_alt, need_shift, vk) = parse_hotkey(&cfg.ptt_key);
         let ctrl_ok = !need_ctrl || is_vk_down(0x11);
         let alt_ok = !need_alt || is_vk_down(0x12);
@@ -283,12 +314,10 @@ fn run_hotkey_loop(
                 let cancel_flag = Arc::new(AtomicBool::new(false));
                 let s_clone = stop_flag.clone();
                 let c_clone = cancel_flag.clone();
-                let app_r = app.clone();
-                let pet_r = pet.clone();
-                let cfg_r = cfg_getter.clone();
+                let ctx_r = ctx.clone();
                 let ls_r = last_state.clone();
                 let handle = std::thread::spawn(move || {
-                    run_record_once(app_r, pet_r, cfg_r, s_clone, c_clone, ls_r);
+                    run_record_once(ctx_r, s_clone, c_clone, ls_r);
                 });
                 active_stop = Some(stop_flag);
                 active_cancel = Some(cancel_flag);
@@ -313,9 +342,7 @@ fn run_hotkey_loop(
 
 #[cfg(windows)]
 fn run_record_once(
-    app: AppHandle,
-    pet: Arc<PetController>,
-    cfg_getter: Arc<dyn Fn() -> PetConfig + Send + Sync>,
+    ctx: VoiceCtx,
     running: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     last_state: Arc<Mutex<(bool, String)>>,
@@ -323,7 +350,7 @@ fn run_record_once(
     use cpal::SampleFormat;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-    let cfg = cfg_getter();
+    let cfg = (ctx.cfg)();
     let key_label = if cfg.ptt_key.trim().is_empty() {
         "F8"
     } else {
@@ -342,20 +369,14 @@ fn run_record_once(
         host.default_input_device()
     };
     let Some(device) = device else {
-        let _ = app.emit(
-            "voice-log",
-            serde_json::json!({ "message": "No se encontró micrófono", "isError": true }),
-        );
+        ctx.events.log("No se encontró micrófono", true);
         return;
     };
 
     let supported = match device.default_input_config() {
         Ok(c) => c,
         Err(e) => {
-            let _ = app.emit(
-                "voice-log",
-                serde_json::json!({ "message": format!("Error abriendo micrófono: {e}"), "isError": true }),
-            );
+            ctx.events.log(format!("Error abriendo micrófono: {e}"), true);
             return;
         }
     };
@@ -372,7 +393,7 @@ fn run_record_once(
 
     let push_mono = {
         let samples = samples.clone();
-        let app = app.clone();
+        let events = ctx.events.clone();
         let last_emit = last_emit.clone();
         move |mono: Vec<f32>| {
             if mono.is_empty() {
@@ -387,10 +408,7 @@ fn run_record_once(
                 *t = Instant::now();
                 drop(t);
                 let level = ((rms / 0.08).clamp(0.0, 1.0) * 100.0).round() as u32;
-                let _ = app.emit(
-                    "voice-level",
-                    serde_json::json!({ "level": level, "speaking": rms >= 0.015 }),
-                );
+                events.send(UiEvent::VoiceLevel(level));
             }
         }
     };
@@ -453,19 +471,13 @@ fn run_record_once(
             )
         }
         _ => {
-            let _ = app.emit(
-                "voice-log",
-                serde_json::json!({ "message": "Formato de micrófono no soportado", "isError": true }),
-            );
+            ctx.events.log("Formato de micrófono no soportado", true);
             return;
         }
     };
 
     let Ok(stream) = stream else {
-        let _ = app.emit(
-            "voice-log",
-            serde_json::json!({ "message": "No se pudo iniciar la grabación de audio", "isError": true }),
-        );
+        ctx.events.log("No se pudo iniciar la grabación de audio", true);
         return;
     };
 
@@ -473,9 +485,9 @@ fn run_record_once(
         return;
     }
 
-    pet.set_listening(true);
+    ctx.pet.set_listening(true);
     *last_state.lock().unwrap() = (true, "Grabando…".to_string());
-    emit_state(&app, true, true, "Grabando…");
+    emit_state(&ctx.events, true, "Grabando…");
 
     let start = Instant::now();
     while running.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(MAX_RECORD_SECS as u64) {
@@ -483,19 +495,19 @@ fn run_record_once(
     }
 
     drop(stream);
-    pet.set_listening(false);
-    let _ = app.emit("voice-level", serde_json::json!({ "level": 0, "speaking": false }));
+    ctx.pet.set_listening(false);
+    ctx.events.send(UiEvent::VoiceLevel(0));
 
     if cancelled.load(Ordering::SeqCst) {
         *last_state.lock().unwrap() = (false, idle_status.clone());
-        emit_state(&app, false, true, &idle_status);
+        emit_state(&ctx.events, false, &idle_status);
         return;
     }
 
     let raw = samples.lock().unwrap().clone();
     if raw.len() < (src_rate as usize / 4) {
         *last_state.lock().unwrap() = (false, idle_status.clone());
-        emit_state(&app, false, true, &idle_status);
+        emit_state(&ctx.events, false, &idle_status);
         return;
     }
 
@@ -503,12 +515,9 @@ fn run_record_once(
     let sum_sq: f64 = raw.iter().map(|&s| (s as f64) * (s as f64)).sum();
     let clip_rms = (sum_sq / raw.len() as f64).sqrt();
     if clip_rms < 0.004 {
-        let _ = app.emit(
-            "voice-log",
-            serde_json::json!({ "message": "Audio en silencio descartado (0 tokens).", "isError": false }),
-        );
+        ctx.events.log("Audio en silencio descartado (0 tokens).", false);
         *last_state.lock().unwrap() = (false, idle_status.clone());
-        emit_state(&app, false, true, &idle_status);
+        emit_state(&ctx.events, false, &idle_status);
         return;
     }
 
@@ -523,39 +532,27 @@ fn run_record_once(
     }
 
     let wav = encode_wav_16k_mono(&pcm16);
-    let cfg = cfg_getter();
+    let cfg = (ctx.cfg)();
 
     *last_state.lock().unwrap() = (false, "Transcribiendo…".to_string());
-    emit_state(&app, false, true, "Transcribiendo…");
+    emit_state(&ctx.events, false, "Transcribiendo…");
 
     match transcribe_via_api(&cfg, &wav) {
         Ok(text) => {
             let trimmed = text.trim();
             if is_valid_transcript(trimmed) {
-                let _ = app.emit(
-                    "voice-log",
-                    serde_json::json!({ "message": format!("Voz oída: \"{trimmed}\""), "isError": false }),
-                );
-                let _ = app.emit("voice-transcript", serde_json::json!({ "text": trimmed }));
+                ctx.events.log(format!("Voz oída: \"{trimmed}\""), false);
+                (ctx.on_transcript)(trimmed.to_string());
             } else if !trimmed.is_empty() {
-                let _ = app.emit(
-                    "voice-log",
-                    serde_json::json!({ "message": "Sin habla clara detectada.", "isError": false }),
-                );
+                ctx.events.log("Sin habla clara detectada.", false);
             }
             *last_state.lock().unwrap() = (false, idle_status.clone());
-            emit_state(&app, false, true, &idle_status);
+            emit_state(&ctx.events, false, &idle_status);
         }
         Err(err) => {
-            let _ = app.emit(
-                "voice-log",
-                serde_json::json!({
-                    "message": format!("Error al transcribir voz: {err:#}"),
-                    "isError": true
-                }),
-            );
+            ctx.events.log(format!("Error al transcribir voz: {err:#}"), true);
             *last_state.lock().unwrap() = (false, "Error al transcribir (ver logs)".to_string());
-            emit_state(&app, false, true, "Error al transcribir (ver logs)");
+            emit_state(&ctx.events, false, "Error al transcribir (ver logs)");
         }
     }
 }
@@ -720,7 +717,8 @@ fn transcribe_via_api(cfg: &PetConfig, wav: &[u8]) -> anyhow::Result<String> {
 }
 
 /// Sintetiza voz mediante `/audio/speech` (OpenRouter / OpenAI compatible) y devuelve un data URL listo para reproducir (`mp3` o `pcm`→`wav`).
-pub fn synthesize_tts_mp3(cfg: &PetConfig, text: &str) -> anyhow::Result<String> {
+/// Pide el audio a la API y lo devuelve con su tipo MIME.
+pub fn synthesize_tts(cfg: &PetConfig, text: &str) -> anyhow::Result<(Vec<u8>, &'static str)> {
     let api_key = cfg.api_key.trim();
     if api_key.is_empty() {
         anyhow::bail!("Falta API Key en Ajustes.");
@@ -795,10 +793,9 @@ pub fn synthesize_tts_mp3(cfg: &PetConfig, text: &str) -> anyhow::Result<String>
     }
 
     if used_fmt == "pcm" {
-        let wav = wrap_pcm16_mono_wav(&bytes, 44_100);
-        Ok(format!("data:audio/wav;base64,{}", base64_encode(&wav)))
+        Ok((wrap_pcm16_mono_wav(&bytes, 44_100), "audio/wav"))
     } else {
-        Ok(format!("data:audio/mpeg;base64,{}", base64_encode(&bytes)))
+        Ok((bytes, "audio/mpeg"))
     }
 }
 
@@ -821,4 +818,17 @@ fn wrap_pcm16_mono_wav(pcm_bytes: &[u8], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(&data_len.to_le_bytes());
     out.extend_from_slice(pcm_bytes);
     out
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toda_tecla_asignable_se_vuelve_a_leer_igual() {
+        for vk in 0x08..=0xFE {
+            let name = hotkey_name(vk, true, false, true);
+            assert_eq!(parse_hotkey(&name), (true, false, true, vk), "{name}");
+        }
+    }
 }

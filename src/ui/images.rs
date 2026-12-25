@@ -1,0 +1,195 @@
+//! Imágenes de la ventana. Todo se abre y se reduce en un hilo aparte para no congelarla.
+
+use crate::pet::{self, PetController, PetEmotion, PetRenderer};
+use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
+use image::{DynamicImage, RgbaImage};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+const THUMB: u32 = 96;
+const MEDIA_MAX: u32 = 720;
+const GIF_MAX: u32 = 400;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// Miniatura cuadrada de un archivo
+    Thumb(String),
+    /// Miniatura del gatito con una expresión
+    Cat(&'static str),
+    /// Archivo elegido para la pantalla, con todos sus cuadros
+    Media(String),
+}
+
+type Frames = Vec<(ColorImage, Duration)>;
+
+struct Loaded {
+    tex: TextureHandle,
+    frames: Frames,
+    shown: usize,
+    size: Vec2,
+}
+
+pub enum Picture {
+    Loading,
+    Failed,
+    Ready(TextureId, Vec2),
+}
+
+pub struct Images {
+    tx: Sender<Key>,
+    rx: Receiver<(Key, Option<Frames>)>,
+    /// `None` mientras carga; `Some(None)` si no se pudo abrir.
+    map: HashMap<Key, Option<Option<Loaded>>>,
+    start: Instant,
+}
+
+pub fn texture_options() -> TextureOptions {
+    TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR }
+}
+
+pub fn to_color_image(img: &RgbaImage) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+fn load(key: &Key) -> Option<Frames> {
+    let still = |img: RgbaImage| vec![(to_color_image(&img), Duration::ZERO)];
+    match key {
+        Key::Thumb(path) => {
+            let img = image::open(path).ok()?;
+            Some(still(img.resize_to_fill(THUMB, THUMB, image::imageops::FilterType::Triangle).to_rgba8()))
+        }
+        Key::Cat(name) => Some(still(pet::cat_thumbnail(PetEmotion::from_str_loose(name), THUMB))),
+        Key::Media(path) => {
+            let sprite = pet::load_sprite_asset(Path::new(path))?;
+            let max = if sprite.frames.len() > 1 { GIF_MAX } else { MEDIA_MAX };
+            let frames = sprite.frames.into_iter().map(|(img, end)| {
+                let img = if img.width().max(img.height()) > max {
+                    DynamicImage::ImageRgba8(img).thumbnail(max, max).to_rgba8()
+                } else {
+                    img
+                };
+                (to_color_image(&img), end)
+            });
+            Some(frames.collect())
+        }
+    }
+}
+
+impl Images {
+    pub fn new(ctx: &Context) -> Self {
+        let (tx, job_rx) = channel::<Key>();
+        let (done_tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for key in job_rx {
+                let frames = load(&key);
+                if done_tx.send((key, frames)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self { tx, rx, map: HashMap::new(), start: Instant::now() }
+    }
+
+    pub fn poll(&mut self, ctx: &Context) {
+        while let Ok((key, frames)) = self.rx.try_recv() {
+            let loaded = frames.filter(|f| !f.is_empty()).map(|frames| {
+                let size = vec2(frames[0].0.width() as f32, frames[0].0.height() as f32);
+                let tex = ctx.load_texture("imagen", frames[0].0.clone(), texture_options());
+                Loaded { tex, frames, shown: 0, size }
+            });
+            // Si mientras tanto se eligió otro archivo, este ya no hace falta.
+            if let Some(slot) = self.map.get_mut(&key) {
+                *slot = Some(loaded);
+            }
+        }
+    }
+
+    /// Imagen lista para dibujar; la pide si hace falta. `speed` solo afecta a los GIF.
+    pub fn get(&mut self, ctx: &Context, key: &Key, speed: f32) -> Picture {
+        if !self.map.contains_key(key) {
+            if matches!(key, Key::Media(_)) {
+                self.map.retain(|k, _| !matches!(k, Key::Media(_)));
+            }
+            self.map.insert(key.clone(), None);
+            let _ = self.tx.send(key.clone());
+        }
+        let l = match self.map.get_mut(key) {
+            Some(Some(Some(l))) => l,
+            Some(Some(None)) => return Picture::Failed,
+            _ => return Picture::Loading,
+        };
+        if l.frames.len() > 1 {
+            let total = l.frames[l.frames.len() - 1].1.as_secs_f32();
+            let pos = (self.start.elapsed().as_secs_f32() * speed) % total;
+            let idx = l.frames.partition_point(|(_, end)| end.as_secs_f32() <= pos).min(l.frames.len() - 1);
+            if idx != l.shown {
+                l.shown = idx;
+                l.tex.set(l.frames[idx].0.clone(), texture_options());
+            }
+            let wait = (l.frames[idx].1.as_secs_f32() - pos).max(0.0) / speed;
+            ctx.request_repaint_after(Duration::from_secs_f32(wait.clamp(0.016, 1.0)));
+        }
+        Picture::Ready(l.tex.id(), l.size)
+    }
+
+    /// Miniatura fija, si ya está lista.
+    pub fn thumb(&mut self, ctx: &Context, key: Key) -> Option<TextureId> {
+        match self.get(ctx, &key, 1.0) {
+            Picture::Ready(id, _) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// Vista previa de la mascota: el mismo dibujo que sale en la pantalla LCD.
+pub struct PetPreview {
+    ask: Sender<(u32, u32)>,
+    frames: Receiver<ColorImage>,
+    tex: Option<TextureHandle>,
+    waiting: bool,
+    last_ask: Instant,
+}
+
+impl PetPreview {
+    pub fn new(ctx: &Context, pet: Arc<PetController>) -> Self {
+        let (ask, asked) = channel::<(u32, u32)>();
+        let (tx, frames) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut renderer = PetRenderer::new(&pet);
+            for (w, h) in asked {
+                if tx.send(to_color_image(&renderer.frame(&pet, w, h))).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self { ask, frames, tex: None, waiting: false, last_ask: Instant::now() - Duration::from_secs(1) }
+    }
+
+    pub fn texture(&mut self, ctx: &Context, w: u32, h: u32) -> Option<TextureId> {
+        const FRAME: Duration = Duration::from_millis(66);
+        while let Ok(img) = self.frames.try_recv() {
+            self.waiting = false;
+            match &mut self.tex {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => self.tex = Some(ctx.load_texture("mascota", img, TextureOptions::LINEAR)),
+            }
+        }
+        if !self.waiting {
+            let since = self.last_ask.elapsed();
+            if since >= FRAME {
+                self.waiting = self.ask.send((w, h)).is_ok();
+                self.last_ask = Instant::now();
+            } else {
+                ctx.request_repaint_after(FRAME - since);
+            }
+        }
+        self.tex.as_ref().map(TextureHandle::id)
+    }
+}

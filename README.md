@@ -4,7 +4,7 @@
 
 # Light RGB
 
-Aplicación nativa de escritorio para Windows escrita en Rust y Tauri v2 para controlar pantallas LCD USB de enfriamiento líquido, iluminación RGB de memoria RAM DDR5, ventiladores ARGB de placa base y una mascota interactiva con inteligencia artificial.
+Aplicación nativa de escritorio para Windows escrita por completo en Rust, con interfaz en [egui](https://github.com/emilk/egui) y sin navegador web, para controlar pantallas LCD USB de enfriamiento líquido, iluminación RGB de memoria RAM DDR5, ventiladores ARGB de placa base y una mascota interactiva con inteligencia artificial.
 
 Nació para reemplazar varios programas pesados en segundo plano con una sola herramienta ligera, sin procesos innecesarios y con control directo sobre el hardware.
 
@@ -43,6 +43,14 @@ cargo build --release
 
 El ejecutable final se genera en `target\release\lcd-rgb-ctl.exe` con manifiesto de administrador, bloqueo de instancia única e inicio opcional con Windows en segundo plano.
 
+### Pruebas
+
+```powershell
+cargo test --lib
+```
+
+No tocan el hardware ni tu configuración. También dibujan cada vista en `target\ui-preview`.
+
 ## Google Calendar (opcional)
 
 La integración con Google Calendar usa OAuth 2.0 de escritorio con redirección local, de modo que cada usuario conecta su propia cuenta desde el botón **Conectar con Google** en **Ajustes**.
@@ -61,9 +69,15 @@ Si prefieres compilar sin variables de entorno, puedes introducir tu **Client ID
 
 ## Estructura del proyecto
 
-- `src/protocol.rs`: protocolo USB HID para paneles LCD 240x320 en RGB565.
+- `src/ui/`: ventana dibujada con egui (pantalla, RGB, mascota, ajustes y bandeja).
+- `src/backend.rs`: estado de la aplicación y trabajo en segundo plano.
+- `src/protocol.rs`: protocolo USB para paneles LCD en RGB565.
 - `src/media.rs`: procesamiento de imágenes, GIFs, video y captura de monitor con cursor en vivo.
 - `src/pet.rs`: motor de animaciones orgánicas, sprites personalizados, detección de ventanas y cliente de IA.
 - `src/rgb/`: controladores nativos para RAM DDR5 y placas base por USB HID.
+- `src/voice.rs` y `src/tts.rs`: tecla para hablar, transcripción y voz de la mascota.
+- `src/calendar.rs`: conexión con Google Calendar.
 - `src/vdd.rs`: gestión de monitor secundario virtual.
-- `ui/`: interfaz web local sin dependencias externas en tiempo de ejecución.
+- `ui/assets/sprites/`: animaciones de ejemplo para la mascota.
+
+Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

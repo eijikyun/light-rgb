@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"Permisos por defecto para LumaCTL (ventana y selector de archivos)","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}
