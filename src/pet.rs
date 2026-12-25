@@ -526,6 +526,63 @@ mod win_detect {
         exe_lower: String,
     }
 
+    const KNOWN_GAMES: &[(&str, &str)] = &[
+        ("arc raiders", "ARC Raiders"),
+        ("pioneergame", "ARC Raiders"),
+        ("valorant", "VALORANT"),
+        ("counter-strike", "Counter-Strike 2"),
+        ("league of legends", "League of Legends"),
+        ("fortnite", "Fortnite"),
+        ("elden ring", "Elden Ring"),
+        ("cyberpunk 2077", "Cyberpunk 2077"),
+        ("grand theft auto", "GTA V"),
+        ("hollow knight", "Hollow Knight"),
+        ("stardew valley", "Stardew Valley"),
+        ("terraria", "Terraria"),
+        ("rocket league", "Rocket League"),
+        ("apex legends", "Apex Legends"),
+        ("overwatch", "Overwatch 2"),
+        ("roblox", "Roblox"),
+        ("genshin impact", "Genshin Impact"),
+        ("dota 2", "Dota 2"),
+    ];
+
+    /// Programas cuyo título puede nombrar un juego sin serlo (una guía, un chat, una carpeta).
+    const NOT_GAMES: &[&str] = &[
+        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "discord.exe",
+        "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "explorer.exe", "obs64.exe", "spotify.exe",
+        "claude.exe", "lcd-rgb-ctl.exe",
+    ];
+
+    /// Nombre del juego conocido que está abierto, si hay alguno.
+    pub fn game_running() -> Option<String> {
+        let mut entries: Vec<WindowEntry> = Vec::new();
+        unsafe {
+            EnumWindows(collect_cb, (&mut entries as *mut Vec<WindowEntry>) as isize);
+        }
+        find_game(&entries)
+    }
+
+    fn find_game(entries: &[WindowEntry]) -> Option<String> {
+        let minecraft = ("minecraft", "Minecraft");
+        entries.iter().filter(|e| !NOT_GAMES.contains(&e.exe_lower.as_str())).find_map(|e| {
+            KNOWN_GAMES
+                .iter()
+                .chain([&minecraft])
+                .find(|(needle, _)| e.title_lower.contains(needle) || e.exe_lower.contains(needle))
+                .map(|(_, pretty)| (*pretty).to_string())
+        })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn una_guia_en_el_navegador_no_es_un_juego() {
+        let w = |title: &str, exe: &str| [WindowEntry { title_lower: title.into(), exe_lower: exe.into() }];
+        assert_eq!(find_game(&w("arc raiders wiki", "chrome.exe")), None);
+        assert_eq!(find_game(&w("sin título", "notepad.exe")), None);
+        assert_eq!(find_game(&w("", "pioneergame.exe")).as_deref(), Some("ARC Raiders"));
+    }
+
     fn clean_window_title(raw: &str) -> String {
         let mut out = String::with_capacity(raw.len());
         let mut prev_space = false;
@@ -614,28 +671,8 @@ mod win_detect {
         }
 
         // Prioridad 3: Otros juegos populares
-        let known_games: &[(&str, &str)] = &[
-            ("arc raiders", "ARC Raiders"),
-            ("pioneergame", "ARC Raiders"),
-            ("valorant", "VALORANT"),
-            ("counter-strike", "Counter-Strike 2"),
-            ("league of legends", "League of Legends"),
-            ("fortnite", "Fortnite"),
-            ("elden ring", "Elden Ring"),
-            ("cyberpunk 2077", "Cyberpunk 2077"),
-            ("grand theft auto", "GTA V"),
-            ("hollow knight", "Hollow Knight"),
-            ("stardew valley", "Stardew Valley"),
-            ("terraria", "Terraria"),
-            ("rocket league", "Rocket League"),
-            ("apex legends", "Apex Legends"),
-            ("overwatch", "Overwatch 2"),
-            ("roblox", "Roblox"),
-            ("genshin impact", "Genshin Impact"),
-            ("dota 2", "Dota 2"),
-        ];
         for entry in &entries {
-            for (needle, pretty) in known_games {
+            for (needle, pretty) in KNOWN_GAMES {
                 if entry.title_lower.contains(needle) || entry.exe_lower.contains(needle) {
                     return Some((PetEmotion::Gaming, (*pretty).to_string(), None));
                 }
@@ -652,7 +689,12 @@ mod win_detect {
     pub fn detect_running_app(_rules: &[PetAppRule]) -> Option<(PetEmotion, String, Option<String>)> {
         None
     }
+    pub fn game_running() -> Option<String> {
+        None
+    }
 }
+
+pub use win_detect::game_running;
 
 /* ============================================================================
  * Cliente Multi-Proveedor OpenAI-compatible (OpenRouter, NanoGPT, OpenAI,
@@ -2062,7 +2104,7 @@ pub fn run_pet_loop(
     let mut last_packet: Vec<u8> = Vec::new();
     let keepalive = Duration::from_millis(900);
     let mut last_sent = Instant::now() - keepalive;
-    let frame_interval = Duration::from_millis(66); // ~15 FPS fluidos
+    let frame_interval = Duration::from_millis(1000 / crate::protocol::MAX_FPS as u64);
 
     while running.load(Ordering::Relaxed) {
         let frame_t0 = Instant::now();

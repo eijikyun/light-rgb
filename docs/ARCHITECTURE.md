@@ -80,6 +80,7 @@ La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en o
 | `src/ui/` | La ventana. `mod.rs` es el marco, `theme.rs` los colores y letras, `widgets.rs` los botones e iconos, `images.rs` las imágenes y `tests.rs` las pruebas. |
 | `src/backend.rs` | Estado, hilo de la pantalla, perfiles, chat y avisos. |
 | `src/system.rs` | Instancia única, inicio con Windows y mostrar o esconder la ventana. |
+| `src/lcd_guard.rs` | Pausa la pantalla cuando falla durante un juego. |
 | `src/protocol.rs` | Abre la pantalla, hace el saludo inicial y envía los paquetes (RGB565). |
 | `src/media.rs` | Imágenes, GIF, video y captura de monitor. |
 | `src/pet.rs` | Animaciones de la mascota, detección de programas abiertos y chat con IA. |
@@ -105,7 +106,9 @@ Ejemplo: cambiar el color de la RAM.
 5. `src/rgb/fury.rs` usa `PawnIOLib.dll` para escribir en los módulos por SMBus.
 6. Si sale bien, guarda el ajuste en `profile.json` y envía un aviso a la ventana.
 
-Las órdenes de la pantalla (`apply_lcd`) son parecidas, con una diferencia: `backend.rs` arranca un único hilo que sigue enviando cuadros a la pantalla. Una orden nueva detiene el hilo anterior. Si falla la conexión USB, el hilo reintenta.
+Las órdenes de la pantalla (`apply_lcd`) son parecidas, con una diferencia: `backend.rs` arranca un único hilo que sigue enviando cuadros a la pantalla. Una orden nueva detiene el hilo anterior. La pantalla admite unos 12 cuadros por segundo. Si falla la conexión USB, el hilo reintenta cada vez más despacio (de 1 a 30 segundos) y lo anota en el registro de actividad.
+
+Si la pantalla falla tres veces seguidas con un juego conocido abierto, `src/lcd_guard.rs` la desactiva en Windows y la vuelve a activar unos 10 segundos después de cerrar el juego. Mientras tanto existe el archivo `lcd-en-pausa` junto a `profile.json`; si la aplicación se cierra antes, la reactiva la próxima vez que se abra.
 
 Al abrir la aplicación se vuelve a aplicar lo guardado. Cerrar la ventana solo la esconde en la bandeja; para salir se usa **Salir** en el icono de la bandeja.
 

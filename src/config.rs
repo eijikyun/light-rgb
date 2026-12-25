@@ -431,6 +431,11 @@ fn profile_path() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("LightRGB").join("profile.json"))
 }
 
+/// Marca de que la aplicación dejó desactivada la pantalla LCD.
+pub fn lcd_pause_marker() -> Option<PathBuf> {
+    Some(profile_path()?.with_file_name("lcd-en-pausa"))
+}
+
 fn legacy_profile_path() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(base).join("LightVoltio").join("profile.json"))

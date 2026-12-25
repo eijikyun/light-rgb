@@ -9,6 +9,8 @@ pub const VID: u16 = 0x0416; // 1046 (Winbond / Thermalright USBDISPLAY)
 pub const PID: u16 = 0x5302; // 21250
 pub const MAGIC: [u8; 4] = [0xDA, 0xDB, 0xDC, 0xDD];
 pub const PACKET_ALIGN: usize = 512;
+/// La pantalla tarda unos 80 ms en recibir un cuadro: pedir más solo acumula retraso y ocupa el USB.
+pub const MAX_FPS: u32 = 12;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -482,4 +484,104 @@ pub fn generate_test_pattern(width: u32, height: u32) -> DynamicImage {
         }
     }
     DynamicImage::ImageRgb8(img)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn frame(shade: u8) -> Vec<u8> {
+        let rgb: Vec<u8> = (0..240 * 320).flat_map(|i| [shade, (i % 240) as u8, 90]).collect();
+        let mut out = Vec::new();
+        build_rgb565_packet_from_rgb24(&rgb, 240, 320, false, &mut out);
+        out
+    }
+
+    /// Diagnóstico con la pantalla real. La aplicación tiene que estar cerrada:
+    /// `cargo test --lib diagnostico_lcd -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "usa la pantalla real"]
+    fn diagnostico_lcd() {
+        let t0 = Instant::now();
+        let log = |s: String| eprintln!("[{:6.2}s] {s}", t0.elapsed().as_secs_f32());
+        let open = || {
+            let t = Instant::now();
+            loop {
+                match ThermalrightLcd::open() {
+                    Ok(l) => return Some((l, t.elapsed())),
+                    Err(e) if t.elapsed().as_secs() > 10 => {
+                        eprintln!("no abre: {e:#}");
+                        return None;
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        };
+        // Envía `secs` segundos a 15 cuadros/s; devuelve si aguantó.
+        let stream = |lcd: &ThermalrightLcd, name: &str, secs: u64| {
+            let (t, mut n, mut max, mut sum) = (Instant::now(), 0u32, 0f64, 0f64);
+            while t.elapsed().as_secs() < secs {
+                let f = frame((n * 8) as u8);
+                let t1 = Instant::now();
+                let res = lcd.send_packet(&f);
+                let ms = t1.elapsed().as_secs_f64() * 1000.0;
+                if let Err(e) = res {
+                    log(format!("{name}: FALLA en el cuadro {n} tras {ms:.0} ms: {e:#}"));
+                    return false;
+                }
+                (n, max, sum) = (n + 1, max.max(ms), sum + ms);
+                std::thread::sleep(Duration::from_millis(66).saturating_sub(t1.elapsed()));
+            }
+            log(format!("{name}: bien, {n} cuadros, media {:.1} ms, peor {max:.1} ms", sum / n as f64));
+            true
+        };
+        let (mut lcd, _) = open().expect("cierra la aplicación");
+        log(format!("abierta: iface {} out {:#x} {:?} in {:#x} {:?}", lcd.interface_num, lcd.ep_out, lcd.ep_out_type, lcd.ep_in, lcd.ep_in_type));
+        stream(&lcd, "sin saludo, trozos de 512", 8);
+        for gap in [1000u64, 2000, 3500, 6000] {
+            std::thread::sleep(Duration::from_millis(gap));
+            if !stream(&lcd, &format!("tras {gap} ms de silencio"), 2) {
+                drop(lcd);
+                let Some((l, t)) = open() else { return };
+                log(format!("reabierta en {t:?}"));
+                lcd = l;
+                stream(&lcd, "reabierta sin saludo", 3);
+                break;
+            }
+        }
+        for i in 1..=2 {
+            let r = lcd.handshake();
+            log(format!("saludo {i}: {:?}", r.map(|d| (d.pm, d.sub, d.width, d.height)).map_err(|e| format!("{e:#}"))));
+            if !stream(&lcd, "despues del saludo", 7) {
+                drop(lcd);
+                let Some((l, t)) = open() else { return };
+                log(format!("reabierta en {t:?}"));
+                lcd = l;
+                stream(&lcd, "reabierta sin saludo", 4);
+            }
+        }
+        drop(lcd);
+        let (lcd, _) = open().unwrap();
+        stream(&lcd, "cerrar y abrir sin saludo", 4);
+    }
+
+    #[test]
+    #[ignore = "usa la pantalla real"]
+    fn descriptores_lcd() {
+        for d in UsbContext::new().unwrap().devices().unwrap().iter() {
+            let desc = d.device_descriptor().unwrap();
+            if desc.vendor_id() != VID || desc.product_id() != PID {
+                continue;
+            }
+            let c = d.active_config_descriptor().unwrap();
+            eprintln!("velocidad {:?}, usb {:?}, version {:?}, consumo declarado {} mA", d.speed(), desc.usb_version(), desc.device_version(), c.max_power());
+            for i in c.interfaces().flat_map(|i| i.descriptors().collect::<Vec<_>>()) {
+                eprintln!("interfaz {} clase {:#x}", i.interface_number(), i.class_code());
+                for e in i.endpoint_descriptors() {
+                    eprintln!("  {:#x} {:?} max {} intervalo {}", e.address(), e.transfer_type(), e.max_packet_size(), e.interval());
+                }
+            }
+        }
+    }
 }

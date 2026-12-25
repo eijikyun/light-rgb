@@ -7,7 +7,7 @@ use super::{App, View};
 use crate::backend::{PickTarget, lcd_label};
 use crate::config::{PetLayout, SavedLcd, UiPrefs};
 use crate::media::{CropRect, MonitorInfo};
-use crate::protocol::{FitMode, ImageTransform};
+use crate::protocol::{MAX_FPS, FitMode, ImageTransform};
 use crate::vdd::VddStatus;
 use eframe::egui::{
     self, Align, Align2, Color32, DragValue, FontId, Frame, Layout, Margin, Painter, Rect, RichText, Sense, Stroke,
@@ -90,11 +90,11 @@ impl LcdState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             gif_speed: 1.0,
-            video_fps: 20,
+            video_fps: MAX_FPS,
             video_loop: true,
             monitors: Vec::new(),
             monitor: 0,
-            monitor_fps: 15,
+            monitor_fps: MAX_FPS,
             crop_on: false,
             crop: CropRect { x: 0, y: 0, w: 640, h: 480 },
             vdd: None,
@@ -130,14 +130,14 @@ impl LcdState {
             SavedLcd::Video { path, rotate, fps, loop_video, .. } => {
                 self.file = path.clone();
                 self.rotate = *rotate;
-                self.video_fps = *fps;
+                self.video_fps = (*fps).min(MAX_FPS);
                 self.video_loop = *loop_video;
                 self.set_mode(Mode::Video);
             }
             SavedLcd::Monitor { monitor_index, rotate, fps, crop, .. } => {
                 self.monitor = *monitor_index;
                 self.rotate = *rotate;
-                self.monitor_fps = *fps;
+                self.monitor_fps = (*fps).min(MAX_FPS);
                 self.crop_on = crop.is_some();
                 self.crop = crop.unwrap_or(self.crop);
                 self.set_mode(Mode::Monitor);
@@ -500,7 +500,7 @@ impl App {
             }
             Mode::Video => {
                 self.file_row(ui);
-                slider(ui, "Fotogramas por segundo", &mut self.lcd.video_fps, 5..=30, 1.0, |v| format!("{v} FPS"));
+                slider(ui, "Fotogramas por segundo", &mut self.lcd.video_fps, 5..=MAX_FPS, 1.0, |v| format!("{v} FPS"));
                 ui.checkbox(&mut self.lcd.video_loop, "Repetir en bucle");
             }
             Mode::Monitor => self.monitor_options(ui),
@@ -592,7 +592,7 @@ impl App {
                 ui.selectable_value(&mut self.lcd.monitor, m.index, title(m));
             }
         });
-        slider(ui, "Frecuencia de captura", &mut self.lcd.monitor_fps, 5..=30, 1.0, |v| format!("{v} FPS"));
+        slider(ui, "Frecuencia de captura", &mut self.lcd.monitor_fps, 5..=MAX_FPS, 1.0, |v| format!("{v} FPS"));
         ui.checkbox(&mut self.lcd.crop_on, "Recortar región específica");
         if self.lcd.crop_on {
             let w = half_width(ui);

@@ -3,7 +3,8 @@
 //! mascota, la voz y los recordatorios siguen funcionando con la aplicación en la bandeja.
 
 use crate::calendar;
-use crate::config::{CalendarConfig, PetConfig, PetLayout, SavedLcd, SavedProfile, UiPrefs, UserPreset, save_profile};
+use crate::config::{CalendarConfig, PetConfig, PetLayout, SavedLcd, SavedProfile, UiPrefs, UserPreset, lcd_pause_marker, save_profile};
+use crate::lcd_guard::{LcdGuard, MAX_FAILURES, PAUSED_LABEL};
 use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
 use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel};
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Para qué se eligió un archivo en el diálogo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +96,7 @@ type Job = Box<dyn FnOnce(&Arc<Backend>) + Send>;
 
 pub struct Backend {
     lcd_task: Mutex<Option<ActiveLcdTask>>,
+    lcd_guard: LcdGuard,
     profile: Mutex<SavedProfile>,
     pub pet: Arc<PetController>,
     voice: VoiceController,
@@ -118,6 +120,15 @@ pub fn lcd_label(cfg: &SavedLcd) -> &'static str {
     }
 }
 
+/// Tiempo sin fallos para dar por buena la conexión.
+const STABLE: Duration = Duration::from_secs(60);
+
+/// Espera entre reintentos: 1, 2, 4, 8, 16 y 30 s. Buscar la pantalla recorre todos los
+/// aparatos USB, así que con una conexión inestable insistir molesta al teclado y al ratón.
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_secs((1u64 << failures.clamp(1, 6).saturating_sub(1)).min(30))
+}
+
 fn open_lcd() -> anyhow::Result<ThermalrightLcd> {
     let lcd = ThermalrightLcd::open()?;
     let _ = lcd.handshake();
@@ -130,6 +141,7 @@ impl Backend {
         let (voice_jobs, voice_rx) = channel::<Job>();
         let backend = Arc::new(Self {
             lcd_task: Mutex::new(None),
+            lcd_guard: LcdGuard::new(if live { lcd_pause_marker() } else { None }),
             pet: Arc::new(PetController::new(&profile.pet)),
             profile: Mutex::new(profile),
             voice: VoiceController::new(),
@@ -183,6 +195,7 @@ impl Backend {
 
     /// Restaura lo último aplicado y arranca la voz y los recordatorios.
     pub fn start(self: &Arc<Self>) {
+        self.lcd_guard.resume(&self.events);
         self.job(|b| {
             let prof = b.profile();
             if let Some(lcd) = prof.lcd {
@@ -217,19 +230,49 @@ impl Backend {
         self.stop_current();
         let running = Arc::new(AtomicBool::new(true));
         let flag = running.clone();
+        let events = self.events.clone();
+        let guard = self.lcd_guard.clone();
         let handle = std::thread::spawn(move || {
-            let mut backoff_ms = 800u64;
+            let mut failures = 0u32;
+            let mut told = false;
+            let mut was_connected = false;
+            let mut was_paused = false;
             while flag.load(Ordering::SeqCst) {
-                match open_lcd().and_then(|lcd| job(&lcd, flag.clone())) {
-                    Ok(()) => break,
-                    Err(err) => {
-                        eprintln!("[LCD worker error - reintentando] {err:#}");
-                        if !flag.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(backoff_ms));
-                        backoff_ms = (backoff_ms + 400).min(3000);
-                    }
+                if guard.paused() {
+                    was_paused = true;
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                if std::mem::take(&mut was_paused) {
+                    (failures, told) = (0, false);
+                    events.send(UiEvent::Live(Some(label.into())));
+                }
+                let opened = open_lcd();
+                let since = Instant::now();
+                let connected = opened.is_ok();
+                was_connected |= connected;
+                if connected && told {
+                    events.log("Pantalla LCD USB conectada de nuevo.", false);
+                    told = false;
+                }
+                let Err(err) = opened.and_then(|lcd| job(&lcd, flag.clone())) else { break };
+                if !flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                failures = if connected && since.elapsed() >= STABLE { 1 } else { failures + 1 };
+                // Un archivo dañado o un monitor que ya no existe no son culpa de la conexión.
+                let lost = !connected || err.chain().any(|c| c.is::<rusb::Error>());
+                if failures == MAX_FAILURES && was_connected && lost && guard.pause(&events) {
+                    continue;
+                }
+                let wait = retry_delay(failures);
+                if !told {
+                    events.log(format!("Se perdió la pantalla LCD. Reintento en {} s. {err:#}", wait.as_secs()), true);
+                    told = true;
+                }
+                let until = Instant::now() + wait;
+                while flag.load(Ordering::SeqCst) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(50));
                 }
             }
         });
@@ -319,7 +362,10 @@ impl Backend {
     pub fn refresh(&self) {
         self.job(|b| {
             // Con una transmisión activa la pantalla está ocupada: no se vuelve a abrir.
-            if let Some(label) = b.active_label() {
+            if b.lcd_guard.paused() {
+                b.events.send(UiEvent::Live(Some(PAUSED_LABEL.into())));
+                b.events.log("Pantalla LCD en pausa hasta que cierres el juego.", false);
+            } else if let Some(label) = b.active_label() {
                 b.events.send(UiEvent::Live(Some(label.into())));
                 b.events.log("Pantalla LCD USB conectada.", false);
             } else {
@@ -774,5 +820,14 @@ impl Backend {
                 b.events.send(UiEvent::Picked(target, path.display().to_string()));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn los_reintentos_se_espacian() {
+        let secs: Vec<u64> = (1..=8).map(|n| super::retry_delay(n).as_secs()).collect();
+        assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30, 30]);
     }
 }

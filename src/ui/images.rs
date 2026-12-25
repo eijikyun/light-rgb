@@ -1,5 +1,6 @@
 //! Imágenes de la ventana. Todo se abre y se reduce en un hilo aparte para no congelarla.
 
+use crate::protocol::MAX_FPS;
 use crate::pet::{self, PetController, PetEmotion, PetRenderer};
 use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
 use image::{DynamicImage, RgbaImage};
@@ -152,7 +153,6 @@ pub struct PetPreview {
     frames: Receiver<ColorImage>,
     tex: Option<TextureHandle>,
     waiting: bool,
-    last_ask: Instant,
 }
 
 impl PetPreview {
@@ -161,19 +161,32 @@ impl PetPreview {
         let (tx, frames) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            const FRAME: Duration = Duration::from_millis(1000 / MAX_FPS as u64);
+            const IDLE: Duration = Duration::from_secs(1);
             let mut renderer = PetRenderer::new(&pet);
+            let mut last = RgbaImage::new(0, 0);
             for (w, h) in asked {
-                if tx.send(to_color_image(&renderer.frame(&pet, w, h))).is_err() {
+                // El ritmo se lleva aquí: la ventana solo se redibuja si el cuadro cambió.
+                let asked_at = Instant::now();
+                loop {
+                    std::thread::sleep(FRAME);
+                    let img = renderer.frame(&pet, w, h);
+                    if img != last || asked_at.elapsed() >= IDLE {
+                        last = img;
+                        break;
+                    }
+                }
+                if tx.send(to_color_image(&last)).is_err() {
                     break;
                 }
-                ctx.request_repaint();
+                // Con espera mínima egui dibuja una vez; con `request_repaint` dibuja dos.
+                ctx.request_repaint_after(Duration::from_millis(1));
             }
         });
-        Self { ask, frames, tex: None, waiting: false, last_ask: Instant::now() - Duration::from_secs(1) }
+        Self { ask, frames, tex: None, waiting: false }
     }
 
     pub fn texture(&mut self, ctx: &Context, w: u32, h: u32) -> Option<TextureId> {
-        const FRAME: Duration = Duration::from_millis(66);
         while let Ok(img) = self.frames.try_recv() {
             self.waiting = false;
             match &mut self.tex {
@@ -182,13 +195,7 @@ impl PetPreview {
             }
         }
         if !self.waiting {
-            let since = self.last_ask.elapsed();
-            if since >= FRAME {
-                self.waiting = self.ask.send((w, h)).is_ok();
-                self.last_ask = Instant::now();
-            } else {
-                ctx.request_repaint_after(FRAME - since);
-            }
+            self.waiting = self.ask.send((w, h)).is_ok();
         }
         self.tex.as_ref().map(TextureHandle::id)
     }

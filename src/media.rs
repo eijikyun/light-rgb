@@ -1,5 +1,5 @@
 use crate::protocol::{
-    FrameFormat, ImageTransform, ThermalrightLcd, apply_rotation, build_packet_from_image,
+    FrameFormat, ImageTransform, MAX_FPS, ThermalrightLcd, apply_rotation, build_packet_from_image,
     build_rgb565_packet_from_rgb24, build_rgb565_packet_from_rgba32, prepare_image_for_panel,
 };
 use anyhow::{Context, Result, bail};
@@ -67,7 +67,7 @@ pub fn hold_static_image(
     let mut last_sent = Instant::now();
     while running.load(Ordering::Relaxed) {
         if last_sent.elapsed() >= keepalive {
-            let _ = lcd.send_packet(&packet);
+            lcd.send_packet(&packet)?;
             last_sent = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -128,7 +128,7 @@ pub fn play_gif(
         let mut last_sent = Instant::now();
         while running.load(Ordering::Relaxed) {
             if last_sent.elapsed() >= keepalive {
-                let _ = lcd.send_packet(packet);
+                lcd.send_packet(packet)?;
                 last_sent = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -185,7 +185,7 @@ pub fn play_video(
     loop_video: bool,
     running: Arc<AtomicBool>,
 ) -> Result<()> {
-    let fps = fps.clamp(1, 30);
+    let fps = fps.clamp(1, MAX_FPS);
     let mut vf_parts = Vec::new();
     match rotate {
         90 => vf_parts.push("transpose=1".to_string()),
@@ -347,7 +347,7 @@ pub fn stream_monitor(
     let view_w = if is_landscape { height as u32 } else { width as u32 };
     let view_h = if is_landscape { width as u32 } else { height as u32 };
 
-    let fps = fps.clamp(1, 30);
+    let fps = fps.clamp(1, MAX_FPS);
     let frame_interval = Duration::from_secs_f64(1.0 / fps as f64);
     let keepalive = Duration::from_millis(1500);
     let mut usb_packet = Vec::new();

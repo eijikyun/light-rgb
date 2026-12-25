@@ -1,6 +1,7 @@
 mod backend;
 mod calendar;
 mod config;
+mod lcd_guard;
 mod media;
 mod pet;
 mod protocol;
