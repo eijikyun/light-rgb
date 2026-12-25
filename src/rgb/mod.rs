@@ -200,7 +200,13 @@ impl RgbApplyParams {
 
     /// La RAM no lo sabe hacer bien sola y se le dibuja LED a LED. El resto lo hace ella, más fluido.
     pub fn drawn_on_ram(&self) -> bool {
-        self.effect == RgbEffect::Fill || self.painted().is_some()
+        matches!(self.effect, RgbEffect::Fill | RgbEffect::Heartbeat) || self.bounces() || self.painted().is_some()
+    }
+
+    /// Una luz que va y viene, sin ser un dibujo. La RAM por su cuenta solo la mueve hacia un lado.
+    pub fn bounces(&self) -> bool {
+        let custom = self.custom.as_ref().is_some_and(|c| c.paint.is_none() && c.motion == Motion::Bounce);
+        self.effect == RgbEffect::Bounce || (self.effect == RgbEffect::Custom && custom)
     }
 
     /// Movimiento del efecto pintado LED a LED, si lo es.

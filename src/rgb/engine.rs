@@ -298,7 +298,9 @@ impl Worker {
                     slot.last.clear();
                     slot.retry_at = Instant::now() + RETRY;
                 }
-                if Instant::now() < slot.retry_at || self.ram.busy() {
+                // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
+                let wait = slot.params.effect == RgbEffect::Screen && self.ram.busy();
+                if Instant::now() < slot.retry_at || wait {
                     continue;
                 }
                 let zone = slot.params.zone.clone();
@@ -407,11 +409,16 @@ mod tests {
             out += &format!("{effect:?}: {seen:?}\n");
             assert_eq!(seen, (effect, [255, 40, 0]));
         }
-        w.start_mood(light(RgbEffect::Fill), &["msi:0db0:0076".into()]);
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(6) {
-            w.draw(start.elapsed().as_secs_f64());
-            std::thread::sleep(FRAME);
+        for effect in [RgbEffect::Fill, RgbEffect::Heartbeat, RgbEffect::Bounce] {
+            w.start_mood(light(effect), &["msi:0db0:0076".into()]);
+            let (start, mut sent) = (Instant::now(), 0);
+            while start.elapsed() < Duration::from_secs(6) {
+                let before = w.slots[RAM].last.clone();
+                w.draw(start.elapsed().as_secs_f64());
+                sent += (w.slots[RAM].last != before) as u32;
+                std::thread::sleep(FRAME);
+            }
+            out += &format!("{effect:?}: {:.1} cambios por segundo\n", sent as f32 / 6.0);
         }
         w.end_mood();
         let seen = look(&w);

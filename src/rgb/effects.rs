@@ -152,12 +152,23 @@ fn custom(c: &CustomEffect, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
     }
 }
 
+/// Si un LED de la RAM está en el bloque que va y viene. Avanza de LED en LED: cada paso enciende uno y
+/// apaga otro, y son tan pocos datos que no da tirones.
+fn in_block(ring: f32, t: f64) -> bool {
+    const BLOCK: usize = 3;
+    let go = 1.0 - (2.0 * turn(t, 0.3) - 1.0).abs();
+    let first = (go * (MODULE_LEDS - BLOCK + 1) as f32).min((MODULE_LEDS - BLOCK) as f32) as usize;
+    (first..first + BLOCK).contains(&((ring * MODULE_LEDS as f32) as usize).min(MODULE_LEDS - 1))
+}
+
 /// Tiempo del efecto según su velocidad.
 fn pace(p: &RgbApplyParams, part: Part, t: f64) -> f64 {
     // La RAM recibe pocos datos por segundo: más despacio se ve continuo.
     let slow = match p.painted() {
         _ if part == Part::Fan => 1.0,
         _ if p.effect == RgbEffect::Fill => 0.65,
+        _ if p.bounces() => 0.7,
+        _ if p.effect == RgbEffect::Heartbeat => 0.8,
         Some(Motion::Spin | Motion::Wave | Motion::Bounce | Motion::Twinkle) => 0.35,
         _ => 1.0,
     };
@@ -168,6 +179,11 @@ fn pace(p: &RgbApplyParams, part: Part, t: f64) -> f64 {
 fn pulse(p: &RgbApplyParams, t: f64) -> f32 {
     match p.effect {
         RgbEffect::Fill => ((1.0 - turn(t, 0.3)) / 0.2).min(1.0),
+        RgbEffect::Heartbeat => {
+            let x = turn(t, 0.75);
+            let beat = |at: f32| (-((x - at) / 0.06).powi(2)).exp();
+            0.06 + 0.94 * (beat(0.12) + 0.65 * beat(0.34)).min(1.0)
+        }
         _ if p.painted() == Some(Motion::Pulse) => 0.12 + 0.88 * swing(turn(t, 0.4)),
         _ => 1.0,
     }
@@ -184,9 +200,14 @@ fn shape(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f3
     let ring = if p.reverse { 1.0 - ring } else { ring };
     let (c1, c2) = (rgb([p.r, p.g, p.b]), rgb(p.color2));
     let led = (unit * 64 + (ring * p.leds.max(1) as f32) as usize) as u32;
+    if part == Part::Ram && p.bounces() {
+        let color = p.custom.as_ref().filter(|_| p.effect == RgbEffect::Custom).map_or(c1, |c| palette(c, ring));
+        return if in_block(ring, t) { color } else { [0.0; 3] };
+    }
     match p.effect {
         RgbEffect::Off => [0.0; 3],
-        RgbEffect::Static => c1,
+        // El latido va en `pulse`.
+        RgbEffect::Static | RgbEffect::Heartbeat => c1,
         RgbEffect::Breathing => dim(c1, 0.6 + 0.4 * (t as f32 * 2.2).sin()),
         RgbEffect::Rainbow => hue(turn(t, 0.2) + ring + unit as f32 * 0.2),
         RgbEffect::Spin => dim(c1, tail(turn(t, 0.55), ring, 0.65)),
@@ -196,11 +217,6 @@ fn shape(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f3
             std::array::from_fn(|i| (c1[i] * a + c2[i] * b).min(1.0))
         }
         RgbEffect::RainbowSpin => hue(ring - turn(t, 0.4)),
-        RgbEffect::Heartbeat => {
-            let x = turn(t, 0.75);
-            let beat = |at: f32| (-((x - at) / 0.06).powi(2)).exp();
-            dim(c1, 0.06 + 0.94 * (beat(0.12) + 0.65 * beat(0.34)).min(1.0))
-        }
         RgbEffect::Cycle => hue(turn(t, 0.08)),
         RgbEffect::Wave => mix(c1, c2, swing(ring + unit as f32 * 0.25 - turn(t, 0.3))),
         RgbEffect::Bounce => {
@@ -338,6 +354,39 @@ mod tests {
         let empty = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![], motion: Motion::Wave, smooth: true, width: 40, paint: Some(Paint::default()) };
         let p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(empty), ..Default::default() };
         assert_eq!(color(&p, &DARK, Part::Fan, 1, 0.3, 1.0), [0.0; 3], "sin dibujo, apagado");
+    }
+
+    #[test]
+    fn el_vaiven_de_la_ram_va_y_vuelve() {
+        let p = RgbApplyParams { effect: RgbEffect::Bounce, r: 255, g: 255, b: 255, speed: 2, ..Default::default() };
+        let lap = 1.0 / (0.3 * 0.7 * 2.0);
+        let mut path: Vec<usize> = Vec::new();
+        for i in 0..200 {
+            let (leds, _) = ram_frame(&p, &DARK, lap * i as f64 / 200.0);
+            let lit: Vec<usize> = (0..MODULE_LEDS).filter(|&l| leds[l] != [0; 3]).collect();
+            assert!(lit.len() == 3 && lit[2] == lit[0] + 2, "un bloque entero: {lit:?}");
+            if path.last() != Some(&lit[0]) {
+                path.push(lit[0]);
+            }
+        }
+        let there_and_back: Vec<usize> = (0..=9).chain((0..9).rev()).collect();
+        assert_eq!(path, there_and_back, "de LED en LED, hasta el final y de vuelta");
+        // Dos LEDs de tres colores más abrir, cerrar y elegir módulo caben en lo que dura un paso.
+        assert!(lap / 20.0 > 8.0 * 0.014, "a la RAM le da tiempo");
+    }
+
+    #[test]
+    fn el_latido_de_la_ram_da_dos_golpes() {
+        for speed in 0..3 {
+            let p = RgbApplyParams { effect: RgbEffect::Heartbeat, brightness: 100, speed, ..Default::default() };
+            let lap = 1.0 / (0.75 * 0.8 * [0.6, 1.15, 2.0][speed as usize]);
+            // Como llega a la RAM: un dato cada 60 ms o algo menos.
+            let frames: Vec<_> = (0..(lap / 0.06) as usize).map(|i| ram_frame(&p, &DARK, i as f64 * 0.06)).collect();
+            assert!(frames.iter().all(|f| f.0 == frames[0].0), "solo cambia el brillo");
+            let level = |i: usize| frames.get(i).map_or(0, |f| f.1);
+            let peaks = (1..frames.len()).filter(|&i| level(i) > 25 && level(i) > level(i - 1) && level(i) >= level(i + 1)).count();
+            assert_eq!(peaks, 2, "velocidad {speed}: {:?}", frames.iter().map(|f| f.1).collect::<Vec<_>>());
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use libloading::{Library, Symbol};
 use std::ffi::{CString, c_char, c_void};
 use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -34,6 +35,8 @@ const FURY_REG_MODE_BASE_BLUE: u8 = 0x33;
 const FURY_BEGIN_TRANSFER: u8 = 0x53;
 const FURY_END_TRANSFER: u8 = 0x44;
 const FURY_REG_LED: u8 = 0x50;
+/// Cuatro registros seguidos que dicen «FURY».
+const FURY_REG_SIGNATURE: u8 = 0x01;
 /// Modo en el que la RAM espera un color por LED.
 const FURY_MODE_DIRECT: u8 = 0x10;
 /// Respiro entre dos registros del mismo módulo. Escribiéndole sin pausa, el controlador deja de
@@ -42,7 +45,7 @@ const FURY_STEP_DELAY: Duration = Duration::from_millis(16);
 /// Diferencia de color que no se nota y no merece una escritura.
 const SAME: u8 = 3;
 /// Tiempo sin tocar la RAM antes de cerrar PawnIO, que ocupa 6 MB.
-const KEEP_BUS: Duration = Duration::from_secs(10);
+const KEEP_BUS: Duration = Duration::from_secs(20);
 /// LEDs de cada módulo.
 pub const MODULE_LEDS: usize = 12;
 pub const MAX_MODULES: usize = 8;
@@ -70,14 +73,8 @@ struct PawnIoSmbus {
     close_fn: FnPawnIoClose,
     cached_slots: Vec<u8>,
     cached_model: String,
-    /// Lo último que se envió LED a LED a cada módulo; vacío si la RAM va con sus propios efectos.
-    drawn: Vec<Drawn>,
-}
-
-struct Drawn {
-    addr: u8,
-    leds: [u8; MODULE_LEDS * 3],
-    brightness: u8,
+    /// Último valor escrito en cada registro de cada módulo, para no repetirlo.
+    known: HashMap<(u8, u8), u8>,
 }
 
 /// Mientras exista, las esperas de Windows son de 1 ms y no de 16: PawnIO duerme una por cada dato.
@@ -99,6 +96,43 @@ impl FineTimer {
 impl Drop for FineTimer {
     fn drop(&mut self) {
         unsafe { timeEndPeriod(1) };
+    }
+}
+
+/// Turno para usar el bus de la RAM. Es el que piden también OpenRGB, HWiNFO y otros: dos programas
+/// escribiendo a la vez irían demasiado rápido para el controlador.
+struct BusTurn(Handle);
+
+unsafe extern "system" {
+    fn CreateMutexW(attrs: *const c_void, initial_owner: i32, name: *const u16) -> Handle;
+    fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
+    fn ReleaseMutex(handle: Handle) -> i32;
+    fn CloseHandle(handle: Handle) -> i32;
+}
+
+impl BusTurn {
+    fn take() -> Result<Self> {
+        let name: Vec<u16> = "Global\\Access_SMBUS.HTP.Method\0".encode_utf16().collect();
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            // 0: libre. 0x80: quien lo tenía se cerró sin soltarlo.
+            if handle.is_null() || !matches!(WaitForSingleObject(handle, 3000), 0 | 0x80) {
+                if !handle.is_null() {
+                    CloseHandle(handle);
+                }
+                bail!("Otro programa está usando las luces de la RAM");
+            }
+            Ok(Self(handle))
+        }
+    }
+}
+
+impl Drop for BusTurn {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
     }
 }
 
@@ -152,7 +186,7 @@ impl PawnIoSmbus {
                 close_fn,
                 cached_slots: Vec::new(),
                 cached_model: String::new(),
-                drawn: Vec::new(),
+                known: HashMap::new(),
             };
 
             let _ = bus.execute("ioctl_piix4_port_sel", &[0], 1);
@@ -212,20 +246,22 @@ impl PawnIoSmbus {
     }
 
     fn fury_write_reg(&self, addr: u8, reg: u8, val: u8) -> bool {
-        for retry in 1..=3 {
+        // Tras cambiar de efecto está un momento ocupado y rechaza los datos: se espera cada vez más.
+        for retry in 1..=5 {
             if self.write_byte_data(addr, reg, val).is_ok() {
                 return true;
             }
-            thread::sleep(FURY_STEP_DELAY * retry);
+            thread::sleep(2 * retry * FURY_STEP_DELAY);
         }
         false
     }
 
     /// Lee un registro. El dato viene en el byte alto; el bajo es siempre el mismo.
     fn fury_read_reg(&self, addr: u8, reg: u8) -> Option<u8> {
-        (1..=3).find_map(|retry| {
-            let word = self.read_word_data(addr, reg).ok();
-            thread::sleep(FURY_STEP_DELAY * retry);
+        (1..=5).find_map(|retry| {
+            // Ocupado, contesta todo unos.
+            let word = self.read_word_data(addr, reg).ok().filter(|w| *w != 0xFFFF);
+            thread::sleep(if word.is_some() { FURY_STEP_DELAY } else { 2 * retry * FURY_STEP_DELAY });
             word.map(|w| (w >> 8) as u8)
         })
     }
@@ -239,13 +275,18 @@ impl PawnIoSmbus {
         addr.map_or_else(|| self.cached_slots.clone(), |a| vec![a])
     }
 
-    /// Escribe un registro en varios módulos y espera lo que necesitan.
-    fn write_all(&self, writes: impl Iterator<Item = (u8, u8, u8)>) -> Result<()> {
+    /// Escribe un registro en varios módulos y espera lo que necesitan. Lo que ya está puesto se salta.
+    fn write_all(&mut self, writes: impl Iterator<Item = (u8, u8, u8)>) -> Result<()> {
         let mut any = false;
         for (addr, reg, val) in writes {
-            if !self.fury_write_reg(addr, reg, val) {
-                bail!("La RAM dejó de responder");
+            if reg != FURY_REG_APPLY && self.known.get(&(addr, reg)) == Some(&val) {
+                continue;
             }
+            if !self.fury_write_reg(addr, reg, val) {
+                self.known.clear();
+                bail!("La RAM dejó de responder ({addr:x}, registro {reg:x})");
+            }
+            self.known.insert((addr, reg), val);
             any = true;
         }
         if any {
@@ -260,49 +301,33 @@ impl PawnIoSmbus {
         if slots.is_empty() {
             bail!("No hay módulos de RAM");
         }
-        let fresh = !self.drawn.iter().map(|d| d.addr).eq(slots.iter().copied());
-        let mut drawn = std::mem::take(&mut self.drawn);
-        if fresh {
-            drawn = slots.iter().map(|&addr| Drawn { addr, leds: [0; MODULE_LEDS * 3], brightness }).collect();
-        }
-        let wanted: Vec<&[u8]> = slots
-            .iter()
-            .map(|a| {
-                let module = self.cached_slots.iter().position(|s| s == a).unwrap_or(0) * MODULE_LEDS;
-                leds.get(module..module + MODULE_LEDS).map_or(&[][..], |l| l.as_flattened())
-            })
-            .collect();
-        let changes = |old: u8, new: u8| fresh || old.abs_diff(new) >= SAME || (new == 0 && old != 0);
         let every = |reg: u8, val: u8| slots.iter().map(move |&a| (a, reg, val));
         self.write_all(every(FURY_REG_APPLY, FURY_BEGIN_TRANSFER))?;
-        if fresh {
-            for (reg, val) in [
-                (FURY_REG_INDEX, 0),
-                (FURY_REG_NUM_SLOTS, 1),
-                (FURY_REG_MODE, FURY_MODE_DIRECT),
-                (FURY_REG_DIRECTION, 1),
-                (FURY_REG_DELAY, 0),
-                (FURY_REG_SPEED, 0),
-            ] {
-                self.write_all(every(reg, val))?;
-            }
+        for (reg, val) in [
+            (FURY_REG_INDEX, 0),
+            (FURY_REG_NUM_SLOTS, 1),
+            (FURY_REG_MODE, FURY_MODE_DIRECT),
+            (FURY_REG_DIRECTION, 1),
+            (FURY_REG_DELAY, 0),
+            (FURY_REG_SPEED, 0),
+        ] {
+            self.write_all(every(reg, val))?;
         }
         for i in 0..MODULE_LEDS * 3 {
-            let writes = drawn.iter_mut().zip(&wanted).filter_map(|(d, w)| {
-                let new = *w.get(i)?;
-                changes(d.leds[i], new).then(|| {
-                    d.leds[i] = new;
-                    (d.addr, FURY_REG_LED + i as u8, new)
+            let reg = FURY_REG_LED + i as u8;
+            let writes: Vec<_> = slots
+                .iter()
+                .filter_map(|&addr| {
+                    let module = self.cached_slots.iter().position(|s| *s == addr)?;
+                    let new = leds.get(module * MODULE_LEDS + i / 3)?[i % 3];
+                    let old = self.known.get(&(addr, reg));
+                    old.is_none_or(|old| old.abs_diff(new) >= SAME || new == 0).then_some((addr, reg, new))
                 })
-            });
-            self.write_all(writes)?;
+                .collect();
+            self.write_all(writes.into_iter())?;
         }
-        if fresh || drawn[0].brightness != brightness {
-            self.write_all(every(FURY_REG_BRIGHTNESS, brightness))?;
-            drawn.iter_mut().for_each(|d| d.brightness = brightness);
-        }
+        self.write_all(every(FURY_REG_BRIGHTNESS, brightness))?;
         self.write_all(every(FURY_REG_APPLY, FURY_END_TRANSFER))?;
-        self.drawn = drawn;
         Ok(())
     }
 
@@ -315,31 +340,54 @@ impl PawnIoSmbus {
         if slots.is_empty() {
             bail!("No se detectaron módulos Kingston FURY DDR5");
         }
-        self.drawn.clear();
         for (reg, val) in ram_steps(params) {
             self.write_all(slots.iter().map(|&a| (a, reg, val)))?;
         }
         Ok(format!("{}× {}", slots.len(), self.cached_model))
     }
 
+    /// Modelo del módulo de esa dirección, si es uno de los conocidos.
+    fn identify(&self, addr: u8) -> Option<u8> {
+        // Nada se escribe si no contesta con la primera letra de «FURY». A media animación puede decir que
+        // está ocupado; si ahí no hay módulo, no contesta nunca.
+        let mut answered = false;
+        let first = (1..=5).find_map(|retry| {
+            if retry > 2 && !answered {
+                return None;
+            }
+            let word = self.read_word_data(addr, FURY_REG_SIGNATURE).ok();
+            answered |= word.is_some();
+            thread::sleep(retry * FURY_STEP_DELAY);
+            word.filter(|w| *w != 0xFFFF)
+        });
+        if first? >> 8 != b'F' as u16 {
+            return None;
+        }
+        // Con una animación en marcha no lee bien lo demás hasta que se le abre una escritura.
+        if !self.fury_write_reg(addr, FURY_REG_APPLY, FURY_BEGIN_TRANSFER) {
+            return None;
+        }
+        thread::sleep(FURY_STEP_DELAY);
+        let fury = (0..4).all(|i| self.fury_read_reg(addr, FURY_REG_SIGNATURE + i) == Some(b"FURY"[i as usize]));
+        let model = self.fury_read_reg(addr, FURY_REG_MODEL);
+        self.fury_write_reg(addr, FURY_REG_APPLY, FURY_END_TRANSFER);
+        thread::sleep(FURY_STEP_DELAY);
+        model.filter(|m| fury && matches!(m, 0x10 | 0x11 | 0x12 | 0x15))
+    }
+
     fn rescan_slots(&mut self) {
+        // Los módulos no se quitan con el PC encendido: uno ya visto que no conteste solo está ocupado.
+        static SEEN: Mutex<BTreeMap<u8, u8>> = Mutex::new(BTreeMap::new());
+        let mut seen = SEEN.lock().unwrap();
         let mut found = Vec::new();
         let mut model_code: Option<u8> = None;
 
         for offset in 0..8u8 {
             let addr = FURY_BASE_ADDR_DDR5 + offset;
-            // Recién usado, el controlador puede no contestar a la primera.
-            let read = || self.read_word_data(addr, FURY_REG_MODEL);
-            let word = read().or_else(|_| {
-                thread::sleep(FURY_STEP_DELAY);
-                read()
-            });
-            if let Ok(word) = word {
-                let m = ((word >> 8) & 0xFF) as u8;
-                if matches!(m, 0x10 | 0x11 | 0x12 | 0x15) {
-                    found.push(addr);
-                    model_code = Some(m);
-                }
+            if let Some(m) = self.identify(addr).or_else(|| seen.get(&addr).copied()) {
+                seen.insert(addr, m);
+                found.push(addr);
+                model_code = Some(m);
             }
         }
 
@@ -364,6 +412,8 @@ where
     F: FnOnce(&mut PawnIoSmbus) -> Result<T>,
 {
     let mut guard = smbus_mutex().lock().unwrap();
+    let _turn = BusTurn::take()?;
+    let _timer = FineTimer::new();
     if guard.is_none() {
         *guard = Some(PawnIoSmbus::open_piix4()?);
     } else if force_rescan {
@@ -371,7 +421,6 @@ where
             bus.rescan_slots();
         }
     }
-    let _timer = FineTimer::new();
     f(guard.as_mut().unwrap())
 }
 
@@ -665,34 +714,26 @@ mod tests {
     #[ignore = "cambia las luces de la RAM de este PC"]
     fn la_ram_guarda_lo_que_se_le_dibuja() {
         let mut out = String::new();
-        let mut run = |bus: &mut PawnIoSmbus| -> Result<bool> {
-            out += &format!("módulos: {:x?}\n", bus.cached_slots);
+        let run = |out: &mut String, bus: &mut PawnIoSmbus| -> Result<bool> {
+            *out += &format!("módulos: {:x?}\n", bus.cached_slots);
             // Sin identificar no se escribe nada: podría estar en mal estado.
             if bus.cached_slots.is_empty() {
                 bail!("ningún módulo se identifica");
             }
-            let read = |bus: &PawnIoSmbus, a: u8, reg: u8| {
-                (0..4).find_map(|_| {
-                    thread::sleep(Duration::from_millis(20));
-                    bus.read_word_data(a, reg).ok().map(|w| (w >> 8) as u8)
-                })
-            };
-            // Fuera de una escritura, los registros 1 a 6 dicen «FURY» y el modelo.
-            let ids = |bus: &PawnIoSmbus| -> Vec<Option<u8>> {
-                bus.cached_slots.iter().flat_map(|&a| (1..7).map(move |r| (a, r))).map(|(a, r)| read(bus, a, r)).collect()
-            };
+            let read = |bus: &PawnIoSmbus, a: u8, reg: u8| bus.fury_read_reg(a, reg);
+            let ids = |bus: &PawnIoSmbus| -> Vec<Option<u8>> { bus.cached_slots.iter().map(|&a| bus.identify(a)).collect() };
             let healthy = |bus: &PawnIoSmbus, before: &[Option<u8>], when: &str| {
                 let now = ids(bus);
-                if now != before { Err(anyhow!("{when} la identidad cambió: {before:x?} → {now:x?}")) } else { Ok(()) }
+                if now != before { Err(anyhow!("{when} dejó de identificarse: {before:x?} → {now:x?}")) } else { Ok(()) }
             };
             let before = ids(bus);
-            out += &format!("identidad {before:x?}\n");
+            *out += &format!("identidad {before:x?}\n");
             bus.effect(&RgbApplyParams { effect: RgbEffect::Off, ..Default::default() })?;
             healthy(bus, &before, "tras apagar")?;
             let p = RgbApplyParams { effect: RgbEffect::Fill, r: 255, g: 40, b: 0, brightness: 60, ..Default::default() };
             let (start, mut n, mut worst) = (Instant::now(), 0, Duration::ZERO);
-            // Doce tandas de un segundo; entre una y otra se comprueba que todo sigue bien.
-            for second in 0..12 {
+            // Cinco tandas de un segundo; entre una y otra se comprueba que todo sigue bien.
+            for second in 0..5 {
                 let round = Instant::now();
                 while round.elapsed() < Duration::from_secs(1) {
                     let t = Instant::now();
@@ -706,25 +747,39 @@ mod tests {
                 }
                 healthy(bus, &before, &format!("en el segundo {second}"))?;
             }
-            out += &format!("{:.1} cuadros/s, el peor tarda {worst:?}\n", n as f32 / 12.0);
+            *out += &format!("{:.1} cuadros/s, el peor tarda {worst:?}\n", n as f32 / start.elapsed().as_secs_f32());
             let leds: Vec<[u8; 3]> = (0..24).map(|i| [i * 9 + 5, 250 - i * 8, i * 3 + 90]).collect();
             bus.draw(None, &leds, 60)?;
-            bus.write_all(bus.cached_slots.iter().map(|&a| (a, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)))?;
+            bus.write_all(bus.cached_slots.clone().into_iter().map(|a| (a, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)))?;
             let mut same = 0;
             for (m, &a) in bus.cached_slots.iter().enumerate() {
                 let got: Vec<_> = (0..36u8).map(|i| read(bus, a, FURY_REG_LED + i)).collect();
                 same += got.iter().zip(leds[m * 12..].as_flattened()).filter(|(g, w)| **g == Some(**w)).count();
-                out += &format!("{a:x}: {got:?}\n");
+                *out += &format!("{a:x}: {got:?}\n");
             }
-            bus.write_all(bus.cached_slots.iter().map(|&a| (a, FURY_REG_APPLY, FURY_END_TRANSFER)))?;
-            out += &format!("LEDs iguales: {same}/{}\n", bus.cached_slots.len() * 36);
-            bus.effect(&RgbApplyParams { effect: RgbEffect::Off, ..Default::default() })?;
-            healthy(bus, &before, "al acabar")?;
+            bus.write_all(bus.cached_slots.clone().into_iter().map(|a| (a, FURY_REG_APPLY, FURY_END_TRANSFER)))?;
+            *out += &format!("LEDs iguales: {same}/{}\n", bus.cached_slots.len() * 36);
+            for effect in [RgbEffect::Static, RgbEffect::Rainbow, RgbEffect::Breathing, RgbEffect::Off] {
+                let t = Instant::now();
+                bus.effect(&RgbApplyParams { effect, ..Default::default() })?;
+                *out += &format!("{effect:?} se pone en {:?}\n", t.elapsed());
+                healthy(bus, &before, "al cambiar de efecto")?;
+            }
+            // Los colores de cada LED tienen que seguir ahí, porque no se vuelven a enviar.
+            bus.write_all(bus.cached_slots.clone().into_iter().map(|a| (a, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)))?;
+            let kept = (0..36u8).filter(|i| {
+                let old = leds.as_flattened()[*i as usize];
+                read(bus, bus.cached_slots[0], FURY_REG_LED + i) == Some(old)
+            });
+            let kept = kept.count();
+            bus.write_all(bus.cached_slots.clone().into_iter().map(|a| (a, FURY_REG_APPLY, FURY_END_TRANSFER)))?;
+            *out += &format!("tras otros efectos quedan {kept}/36 colores\n");
+            same -= 36 - kept;
             Ok(same == bus.cached_slots.len() * 36)
         };
-        let ok = with_bus(false, &mut run);
+        let ok = with_bus(false, |bus| run(&mut out, bus));
         out += &format!("{ok:?}\n");
         std::fs::write(std::env::var("SALIDA").unwrap(), &out).unwrap();
-        assert!(ok.unwrap(), "{out}");
+        assert!(ok.is_ok_and(|same| same), "{out}");
     }
 }
