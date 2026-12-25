@@ -240,7 +240,8 @@ impl Backend {
             }
             rgb::fury::release();
         });
-        if self.profile().pet.voice_wake {
+        let pet = self.profile().pet;
+        if pet.voice_wake && !pet.no_ai {
             self.set_voice_hotkey(true);
         }
         let b = self.clone();
@@ -639,6 +640,9 @@ impl Backend {
     }
 
     pub fn ask(self: &Arc<Self>, message: String) {
+        if self.profile().pet.no_ai {
+            return;
+        }
         self.events.send(UiEvent::Chat { text: message.clone(), user: true });
         self.detached(move |b| {
             b.events.send(UiEvent::ChatBusy(true));
@@ -738,7 +742,7 @@ impl Backend {
     pub fn speak(self: &Arc<Self>, text: String, force: bool) {
         self.detached(move |b| {
             let cfg = b.profile().pet;
-            if !force && !cfg.voice_speak {
+            if !force && (!cfg.voice_speak || cfg.no_ai) {
                 return;
             }
             let res = if cfg.tts_mode == "api" {
@@ -855,8 +859,9 @@ impl Backend {
     fn calendar_reminders(self: &Arc<Self>) {
         loop {
             std::thread::sleep(Duration::from_secs(60));
-            let mut cal = self.profile().pet.calendar;
-            if !cal.enabled {
+            let pet = self.profile().pet;
+            let mut cal = pet.calendar;
+            if !cal.enabled || pet.no_ai {
                 continue;
             }
             let Ok(events) = calendar::list_upcoming_events(&mut cal, 8) else {

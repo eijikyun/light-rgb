@@ -121,6 +121,7 @@ struct PetInner {
     reaction: Option<(PetEmotion, Option<String>, Instant, Duration)>,
     speaking: Option<(String, Instant, Duration)>,
     listening: bool,
+    no_ai: bool,
     random_moods: bool,
     mood_candidates: Vec<(PetEmotion, Option<String>)>,
     next_mood_at: Instant,
@@ -132,6 +133,28 @@ struct PetInner {
     layout: PetLayout,
     active_pet_id: String,
     history: Vec<(String, String)>,
+}
+
+impl PetInner {
+    /// Pone una expresión unos segundos y deja la siguiente para dentro de un rato.
+    fn express(&mut self, emotion: PetEmotion, sprite: Option<String>) {
+        self.reaction = Some((emotion, sprite, Instant::now(), MIN_EXPRESSION));
+        self.next_mood_at = Instant::now() + quiet_gap();
+    }
+
+    /// Sin IA: la cara del programa abierto o, si no hay ninguno, una al azar.
+    fn quiet_expression(&mut self) {
+        let faces: Vec<_> = self.mood_candidates.iter().filter(|(emo, _)| *emo != PetEmotion::Sleep).collect();
+        let face = match &self.detected_match {
+            Some((emo, _, sprite)) if self.detect_games => Some((*emo, sprite.clone())),
+            _ if self.random_moods && !faces.is_empty() => Some(faces[pseudo_rand_u64() as usize % faces.len()].clone()),
+            _ => None,
+        };
+        match face {
+            Some((emotion, sprite)) => self.express(emotion, sprite),
+            None => self.next_mood_at = Instant::now() + quiet_gap(),
+        }
+    }
 }
 
 fn pseudo_rand_u64() -> u64 {
@@ -149,6 +172,16 @@ fn pseudo_rand_u64() -> u64 {
 fn next_random_mood_interval() -> Duration {
     let secs = 150 + (pseudo_rand_u64() % 180); // 2.5..5.5 minutos orgánico
     Duration::from_secs(secs)
+}
+
+/// Sin IA: lo que se ve cada expresión. Entre esos límites, la corta el final de su animación.
+const MIN_EXPRESSION: Duration = Duration::from_secs(3);
+const MAX_EXPRESSION: Duration = Duration::from_secs(5);
+
+/// Sin IA: descanso entre dos expresiones, siempre distinto y de más de 20 segundos (los 10 de más
+/// cubren lo que tarda en acabar el reposo y la propia expresión).
+fn quiet_gap() -> Duration {
+    Duration::from_millis(31_000 + pseudo_rand_u64() % 32_000)
 }
 
 fn first_person_mood_phrase(emo: PetEmotion) -> &'static str {
@@ -221,9 +254,10 @@ impl PetController {
                 reaction: None,
                 speaking: None,
                 listening: false,
+                no_ai: cfg.no_ai,
                 random_moods: cfg.random_moods,
                 mood_candidates,
-                next_mood_at: Instant::now() + next_random_mood_interval(),
+                next_mood_at: Instant::now() + if cfg.no_ai { quiet_gap() } else { next_random_mood_interval() },
                 detect_games: cfg.detect_games,
                 builtin_kind: active.builtin_kind.clone(),
                 detected_match: None,
@@ -266,6 +300,12 @@ impl PetController {
         if let Ok(mut g) = self.inner.lock() {
             g.detect_games = cfg.detect_games;
             g.random_moods = cfg.random_moods;
+            if g.no_ai != cfg.no_ai {
+                g.no_ai = cfg.no_ai;
+                g.reaction = None;
+                g.speaking = None;
+                g.next_mood_at = Instant::now() + if cfg.no_ai { quiet_gap() } else { next_random_mood_interval() };
+            }
             g.mood_candidates = mood_candidates;
             g.builtin_kind = active.builtin_kind;
             g.custom_sprites = custom_sprites;
@@ -323,7 +363,7 @@ impl PetController {
 
     pub fn set_speaking(&self, text: Option<String>, duration: Duration) {
         if let Ok(mut g) = self.inner.lock() {
-            if let Some(t) = text.filter(|s| !s.trim().is_empty()) {
+            if let Some(t) = text.filter(|s| !s.trim().is_empty() && !g.no_ai) {
                 g.speaking = Some((t.trim().to_string(), Instant::now(), duration));
             } else {
                 g.speaking = None;
@@ -347,6 +387,12 @@ impl PetController {
     /// Selecciona un estado de ánimo aleatorio no dependiente de apps cuando la mascota está libre.
     pub fn tick_random_mood(&self) {
         if let Ok(mut g) = self.inner.lock() {
+            if g.no_ai {
+                if g.reaction.is_none() && Instant::now() >= g.next_mood_at {
+                    g.quiet_expression();
+                }
+                return;
+            }
             if !g.random_moods || g.listening || g.reaction.is_some() || g.detected_match.is_some() {
                 return;
             }
@@ -363,6 +409,10 @@ impl PetController {
             g.speaking = Some((phrase, Instant::now(), Duration::from_secs(5)));
             g.next_mood_at = Instant::now() + next_random_mood_interval();
         }
+    }
+
+    pub fn no_ai(&self) -> bool {
+        self.inner.lock().is_ok_and(|g| g.no_ai)
     }
 
     pub fn is_builtin_cat(&self) -> bool {
@@ -407,6 +457,8 @@ impl PetController {
         if let Ok(mut g) = self.inner.lock() {
             if emotion == PetEmotion::Sleep && sprite_override.is_none() {
                 g.reaction = None;
+            } else if g.no_ai {
+                g.express(emotion, sprite_override);
             } else {
                 g.reaction = Some((emotion, sprite_override, Instant::now(), duration));
             }
@@ -415,7 +467,12 @@ impl PetController {
 
     pub fn update_detected_match(&self, detected: Option<(PetEmotion, String, Option<String>)>) {
         if let Ok(mut g) = self.inner.lock() {
+            let name = |m: &Option<(PetEmotion, String, Option<String>)>| m.as_ref().map(|m| m.1.clone());
+            let opened = detected.is_some() && name(&detected) != name(&g.detected_match);
             g.detected_match = detected;
+            if g.no_ai && opened {
+                g.quiet_expression();
+            }
         }
     }
 
@@ -434,6 +491,9 @@ impl PetController {
             }
             if g.detect_games {
                 if let Some((emo, name, rule_sprite)) = g.detected_match.clone() {
+                    if g.no_ai {
+                        return (PetEmotion::Sleep, Some(name), g.custom_sprites.get("sleep").cloned());
+                    }
                     let sprite = rule_sprite
                         .filter(|s| !s.trim().is_empty())
                         .or_else(|| g.custom_sprites.get(emo.key_name()).cloned());
@@ -455,7 +515,10 @@ impl PetController {
             label: if listening {
                 "Escuchando…".to_string()
             } else {
-                emotion.label_es().to_string()
+                match emotion {
+                    PetEmotion::Sleep if self.inner.lock().is_ok_and(|g| g.no_ai) => "En reposo".to_string(),
+                    _ => emotion.label_es().to_string(),
+                }
             },
             detected_game,
             active_sprite,
@@ -1676,7 +1739,7 @@ struct PanelFrame {
     pixels: Vec<u16>,
 }
 
-const BACKGROUND: Rgba<u8> = Rgba([7, 9, 15, 255]);
+const BACKGROUND: Rgba<u8> = Rgba([0, 0, 0, 255]);
 
 impl PanelFrame {
     fn new(mut img: RgbaImage) -> Self {
@@ -1965,7 +2028,12 @@ pub struct PetRenderer {
     start: Instant,
     last_tick: Instant,
     sprite_started_ns: u128,
-    prev_cycle_pos: u128,
+    /// Lo último que se pidió y ya se está enseñando.
+    current: (PetEmotion, Option<String>),
+    /// Lo que se enseñará cuando acabe la animación actual.
+    pending: Option<(PetEmotion, Option<String>)>,
+    /// Vueltas completas que lleva la animación actual.
+    loops: u128,
 }
 
 #[derive(PartialEq, Clone)]
@@ -1986,6 +2054,7 @@ struct Shown {
 impl PetRenderer {
     pub fn new(controller: &PetController) -> Self {
         let (emotion, _, sprite_path) = controller.current_target();
+        let current = (emotion, sprite_path.clone());
         Self {
             rig: CatRig::default(),
             sprite: None,
@@ -1996,12 +2065,15 @@ impl PetRenderer {
             start: Instant::now(),
             last_tick: Instant::now(),
             sprite_started_ns: 0,
-            prev_cycle_pos: 0,
+            current,
+            pending: None,
+            loops: 0,
         }
     }
 
     fn switch_to(&mut self, controller: &PetController, emotion: PetEmotion, sprite: Option<String>, now_ns: u128) {
         self.emotion = emotion;
+        self.current = (emotion, sprite.clone());
         let next = if sprite.is_some() {
             sprite
         } else if controller.is_builtin_cat() {
@@ -2013,7 +2085,7 @@ impl PetRenderer {
         };
         self.sprite_path = next;
         self.sprite_started_ns = now_ns;
-        self.prev_cycle_pos = 0;
+        self.loops = 0;
     }
 
     /// Último cuadro dibujado, en la orientación en la que se mira la pantalla.
@@ -2037,24 +2109,29 @@ impl PetRenderer {
         let t = self.start.elapsed().as_secs_f32();
 
         self.load_sprite(layout, view);
-        // Posición dentro del ciclo del GIF actual, si es animado
-        let cycle = self.sprite.as_ref().and_then(|(_, s)| s.as_ref()).filter(|s| s.frames.len() > 1).map(|s| {
-            let inside = elapsed_ns.saturating_sub(self.sprite_started_ns);
-            (inside, inside % s.total_nanos, s.total_nanos)
-        });
-
-        // Cambio orgánico: un GIF en reproducción termina su ciclo antes de cambiar
-        if desired_emotion != self.emotion || desired_sprite != self.sprite_path {
-            let mid_cycle = !listening
-                && cycle.is_some_and(|(inside, pos, total)| pos >= self.prev_cycle_pos && inside < total);
-            if mid_cycle {
-                self.prev_cycle_pos = cycle.map_or(0, |c| c.1);
-            } else {
-                self.switch_to(controller, desired_emotion, desired_sprite, elapsed_ns);
+        // Una animación siempre llega a su último cuadro antes de dar paso a otra. Lo que se pida
+        // mientras tanto espera su turno, aunque entretanto haya caducado.
+        let desired = (desired_emotion, desired_sprite);
+        if desired != self.current {
+            self.pending = Some(desired);
+        }
+        let inside = Duration::from_nanos(elapsed_ns.saturating_sub(self.sprite_started_ns) as u64);
+        let cycle = self.sprite.as_ref().and_then(|(_, s)| s.as_ref()).filter(|s| s.frames.len() > 1);
+        let cycle = cycle.map_or(Duration::ZERO, |s| Duration::from_nanos(s.total_nanos as u64));
+        let loops = if cycle.is_zero() { 0 } else { inside.as_nanos() / cycle.as_nanos() };
+        let ended = cycle.is_zero() || std::mem::replace(&mut self.loops, loops) != loops;
+        if let Some((emotion, _)) = &self.pending {
+            let resting = self.current.0 == PetEmotion::Sleep;
+            // Otra mascota u otra imagen de reposo: no hay nada que enlazar.
+            let replaced = resting && *emotion == PetEmotion::Sleep;
+            // Sin IA, una expresión corta se repite hasta que da tiempo a verla.
+            let seen = resting || !controller.no_ai() || inside >= MIN_EXPRESSION || inside + cycle > MAX_EXPRESSION;
+            if (replaced || ended && seen)
+                && let Some((emotion, sprite)) = self.pending.take()
+            {
+                self.switch_to(controller, emotion, sprite, elapsed_ns);
                 self.load_sprite(layout, view);
             }
-        } else if let Some((_, pos, _)) = cycle {
-            self.prev_cycle_pos = pos;
         }
 
         // El mismo tono que sale en la pantalla, para que no se note el borde del sprite.
@@ -2228,6 +2305,67 @@ mod tests {
         });
         #[cfg(windows)]
         time("mirar una tecla", 1000, &mut || _ = crate::voice::is_vk_down(0x77));
+    }
+
+    #[test]
+    fn sin_ia_solo_cambia_de_cara_un_momento() {
+        let mut cfg = PetConfig::default();
+        cfg.ensure_valid();
+        cfg.no_ai = true;
+        let pet = PetController::new(&cfg);
+        let wait = |pet: &PetController| pet.inner.lock().unwrap().next_mood_at - Instant::now();
+        let resting = |pet: &PetController| pet.current_target().0 == PetEmotion::Sleep;
+        assert!(resting(&pet) && wait(&pet) > Duration::from_secs(20));
+        for _ in 0..50 {
+            pet.inner.lock().unwrap().next_mood_at = Instant::now();
+            pet.tick_random_mood();
+            assert!(!resting(&pet), "toca una expresión");
+            let lasts = pet.inner.lock().unwrap().reaction.take().unwrap().3;
+            assert!(lasts <= MAX_EXPRESSION && wait(&pet) > Duration::from_secs(30));
+        }
+        pet.set_speaking(Some("hola".into()), Duration::from_secs(5));
+        assert!(pet.speaking_text_now().is_none(), "no dice frases");
+
+        let game = Some((PetEmotion::Gaming, "Juego".to_string(), None));
+        pet.update_detected_match(game.clone());
+        assert!(pet.current_target().0 == PetEmotion::Gaming, "reacciona al abrirlo");
+        pet.inner.lock().unwrap().reaction = None;
+        pet.update_detected_match(game);
+        assert!(resting(&pet), "seguir abierto no la mantiene puesta");
+
+        cfg.no_ai = false;
+        pet.apply_config(&cfg);
+        assert!(pet.current_target().0 == PetEmotion::Gaming, "con IA sigue como siempre");
+    }
+
+    #[test]
+    fn una_animacion_no_se_corta() {
+        let sprite = |name: &str| format!("{}/ui/assets/sprites/{name}", env!("CARGO_MANIFEST_DIR"));
+        let mut cfg = PetConfig::default();
+        cfg.ensure_valid();
+        cfg.random_moods = false;
+        cfg.pets[0].builtin_kind = "custom".into();
+        cfg.pets[0].custom_sprites.insert("sleep".into(), sprite("happy.gif"));
+        let pet = PetController::new(&cfg);
+        let mut r = PetRenderer::new(&pet);
+        r.frame(&pet, 320, 240);
+        std::thread::sleep(Duration::from_millis(200));
+        // Dura menos de lo que falta para acabar el reposo: aun así se tiene que ver entera.
+        pet.trigger_emotion_with_sprite(PetEmotion::Love, Some(sprite("love.gif")), Duration::from_millis(50));
+        let mut seen: Vec<(PetEmotion, usize)> = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(3500) {
+            r.frame(&pet, 320, 240);
+            let now = (r.emotion, r.shown.as_ref().unwrap().frame);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let cuts: Vec<_> = seen.windows(2).filter(|w| w[0].0 != w[1].0).collect();
+        assert_eq!(cuts.len(), 2, "va y vuelve: {seen:?}");
+        assert_eq!((cuts[0][0].1, cuts[0][1]), (3, (PetEmotion::Love, 0)), "sale del último cuadro del reposo");
+        assert_eq!((cuts[1][0].1, cuts[1][1]), (11, (PetEmotion::Sleep, 0)), "y del último de la expresión");
     }
 
     #[test]

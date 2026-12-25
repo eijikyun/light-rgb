@@ -127,6 +127,12 @@ fn capturas_mascota() {
         tx.send(UiEvent::Chat { text: text.into(), user }).unwrap();
     }
     shot(&mut h, "mascota");
+    click(&mut h, "Desactivar la IA");
+    assert!(h.state().backend.profile().pet.no_ai, "se guarda");
+    assert!(h.query_by_label("Enviar").is_none(), "se esconde el chat");
+    shot(&mut h, "mascota-sin-ia");
+    click(&mut h, "Desactivar la IA");
+    assert!(!h.state().backend.profile().pet.no_ai && h.query_by_label("Enviar").is_some());
     click(&mut h, "Editar acción Feliz");
     shot(&mut h, "mascota-editor");
 }

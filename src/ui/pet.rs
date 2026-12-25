@@ -226,7 +226,23 @@ impl App {
         label_value(ui, "Mascota activa", &status);
         self.pet_selector(ui);
         self.new_pet_box(ui);
-        self.chat(ui);
+        let toggled = ui.horizontal(|ui| {
+            let on = switch(ui, &mut self.pet.no_ai, "Desactivar la IA").changed();
+            ui.label("Sin IA: solo expresiones");
+            on
+        });
+        if toggled.inner {
+            self.save_pet(None);
+            if self.pet.no_ai {
+                self.backend.cancel_record();
+            }
+            self.backend.set_voice_hotkey(self.pet.voice_wake && !self.pet.no_ai);
+        }
+        if self.pet.no_ai {
+            note(ui, "Reacciona a los programas que abres y cambia de cara cada 20 a 60 segundos. Sin chat, voz, frases ni recordatorios.");
+        } else {
+            self.chat(ui);
+        }
 
         ui.add_space(6.0);
         self.actions(ui);
@@ -235,8 +251,10 @@ impl App {
         ui.add_space(6.0);
         self.pet_dirty |= ui.checkbox(&mut self.pet.detect_games, "Detectar programas y juegos abiertos").changed();
         self.pet_dirty |= ui.checkbox(&mut self.pet.random_moods, "Cambios de ánimo aleatorios").changed();
-        self.voice_controls(ui);
-        self.pet_dirty |= ui.checkbox(&mut self.pet.voice_speak, "Hablar en voz alta").changed();
+        if !self.pet.no_ai {
+            self.voice_controls(ui);
+            self.pet_dirty |= ui.checkbox(&mut self.pet.voice_speak, "Hablar en voz alta").changed();
+        }
 
         ui.horizontal(|ui| {
             let w = ui.available_width() - 40.0;
@@ -249,7 +267,7 @@ impl App {
             }
         });
         note(ui, "Usa Editar arriba para mover y escalar la mascota en la pantalla.");
-        if link(ui, "Configurar proveedor de IA en Ajustes").clicked() {
+        if !self.pet.no_ai && link(ui, "Configurar proveedor de IA en Ajustes").clicked() {
             self.open_view(View::Settings);
         }
     }

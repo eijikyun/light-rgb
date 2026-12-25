@@ -235,6 +235,9 @@ pub struct PetConfig {
     pub detect_games: bool,
     #[serde(default = "default_true")]
     pub random_moods: bool,
+    /// Sin chat, voz, frases ni recordatorios: la mascota solo reacciona a programas y cambia de cara.
+    #[serde(default)]
+    pub no_ai: bool,
     #[serde(default)]
     pub voice_wake: bool,
     #[serde(default)]
@@ -354,6 +357,7 @@ impl Default for PetConfig {
             model: default_pet_model(),
             detect_games: true,
             random_moods: true,
+            no_ai: false,
             voice_wake: false,
             voice_speak: false,
             mic_device: String::new(),
