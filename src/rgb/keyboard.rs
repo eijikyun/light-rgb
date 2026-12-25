@@ -59,9 +59,9 @@ const PAUSE: Duration = Duration::from_millis(5);
 /// Sin este respiro entre paquetes rechaza uno de cada tres cuadros.
 const PACKET_PAUSE: Duration = Duration::from_millis(1);
 
-/// Cada cuánto se mira si sigue enchufado cuando no hay nada que mandar. El color no se repite: al recibir
-/// un cuadro tras un rato quieto, el teclado parpadea.
-const CHECK: Duration = Duration::from_secs(5);
+/// El teclado suelta el color en vivo entre 4 y 5 s después del último cuadro y vuelve a su propio efecto.
+/// Un color quieto se repasa antes: si se llega tarde, parpadea.
+const HOLD: Duration = Duration::from_secs(2);
 
 struct Keyboard {
     dev: HidDevice,
@@ -159,20 +159,20 @@ impl KeyboardDirect {
 }
 
 fn serve(keyboard: &Keyboard, (desk, bell): &(Mutex<Desk>, Condvar)) -> Result<()> {
+    let mut last: Option<Vec<[u8; 3]>> = None;
     loop {
-        let (mut d, _) = bell.wait_timeout_while(desk.lock().unwrap(), CHECK, |d| d.frame.is_none() && !d.closed).unwrap();
+        let (mut d, _) = bell.wait_timeout_while(desk.lock().unwrap(), HOLD, |d| d.frame.is_none() && !d.closed).unwrap();
         // Al cerrar, antes se manda lo que quede.
         if d.closed && d.frame.is_none() {
             return Ok(());
         }
-        let frame = d.frame.take();
+        let frame = d.frame.take().or(last.take());
         drop(d);
-        let Some(frame) = frame else {
-            keyboard.read()?;
-            continue;
-        };
-        if !keyboard.show(&frame)? {
-            desk.lock().unwrap().frame.get_or_insert(frame);
+        if let Some(frame) = frame {
+            if !keyboard.show(&frame)? {
+                desk.lock().unwrap().frame.get_or_insert_with(|| frame.clone());
+            }
+            last = Some(frame);
         }
     }
 }
@@ -182,7 +182,7 @@ impl Direct for KeyboardDirect {
         Ok(())
     }
 
-    /// Los colores en vivo se quedan puestos: su efecto anterior solo vuelve al desenchufarlo o con Fn.
+    /// No hay nada que devolver: al dejar de mandarle colores, vuelve solo a su efecto.
     fn leave(&mut self) -> Result<bool> {
         Ok(false)
     }
@@ -267,7 +267,7 @@ mod tests {
         }
     }
 
-    /// Mueve un arcoíris, comprueba que llega y deja las teclas de un color fijo.
+    /// Mueve un arcoíris, comprueba que llega y que un color fijo se mantiene.
     #[test]
     #[ignore = "cambia las luces del teclado de este PC"]
     fn el_teclado_sigue_los_colores() {
@@ -287,14 +287,16 @@ mod tests {
         assert!(taken > 75 && direct.alive());
         let last: Vec<[u8; 3]> = (0..80).map(|i| [i * 3, 90, 200 - i * 2]).collect();
         direct.send(&last).unwrap();
-        // Quieto no se le manda nada más y el color aguanta.
-        thread::sleep(CHECK * 2 + Duration::from_secs(2));
+        // Aguanta quieto más de lo que dura un cuadro suelto.
+        thread::sleep(HOLD * 5 + Duration::from_secs(1));
         assert!(direct.alive());
         drop(direct);
         thread::sleep(Duration::from_millis(400));
         assert_eq!(Keyboard::open().unwrap().shown().unwrap(), last, "cada tecla enseña su color");
         KeyboardBackend.apply(ID, &RgbApplyParams { r: 255, g: 255, b: 255, brightness: 50, ..Default::default() }).unwrap();
         assert_eq!(Keyboard::open().unwrap().shown().unwrap(), vec![[128; 3]; 80]);
-        KeyboardBackend.apply(ID, &RgbApplyParams { r: 255, g: 0, b: 0, brightness: 35, ..Default::default() }).unwrap();
+        // Sin repaso, lo suelta.
+        thread::sleep(Duration::from_secs(6));
+        assert_ne!(Keyboard::open().unwrap().shown().unwrap(), vec![[128; 3]; 80]);
     }
 }

@@ -530,7 +530,7 @@ impl Worker {
             {
                 let _ = direct.leave();
                 drop(direct);
-                // El teclado se queda como está: parar su efecto sería guardar otro en él.
+                // El teclado vuelve solo a su efecto: parar el suyo sería guardar otro en él.
                 if !keyboard::is(&id) {
                     let _ = super::apply_to_device(&id, &self.balanced(&id, &slot.params));
                 }
@@ -628,7 +628,7 @@ mod tests {
             assert!(w.mood.contains(RAM));
             let seen = look(&w);
             out += &format!("{effect:?}: {seen:?}\n");
-            assert_eq!(seen, (effect, [255, 40, 0]));
+            assert_eq!(seen, (effect, balance([255, 40, 0], DEFAULT_WHITE)));
         }
         for effect in [RgbEffect::Fill, RgbEffect::Heartbeat, RgbEffect::Bounce] {
             w.start_mood(light(effect), &["msi:0db0:0076".into()]);
@@ -655,7 +655,8 @@ mod tests {
             std::thread::sleep(FRAME);
         }
         out += &format!("transición: {} pasos en {:.1} s: {path:?}\n", path.len(), start.elapsed().as_secs_f32());
-        assert_eq!(look(&w), (RgbEffect::Static, [0, 40, 255]));
+        assert!(path.iter().all(|c| c[0] < 20 || c[2] < 20), "por el medio no sale rosa: {path:?}");
+        assert_eq!(look(&w), (RgbEffect::Static, balance([0, 40, 255], DEFAULT_WHITE)));
         w.end_mood();
         let seen = look(&w);
         out += &format!("al acabar: {seen:?}\n");
