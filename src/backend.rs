@@ -322,6 +322,9 @@ impl Backend {
     }
 
     fn restore_rgb(&self, states: &HashMap<String, RgbApplyParams>) {
+        for (id, white) in self.profile().rgb_white {
+            self.rgb.white(&id, white, false);
+        }
         for (id, params) in states {
             if let Err(e) = self.rgb.apply(id, params) {
                 self.events.log(format!("{id}: {e}"), true);
@@ -573,6 +576,14 @@ impl Backend {
 
     pub fn rgb_screen(&self) -> Option<rgb::effects::Sectors> {
         self.rgb.screen()
+    }
+
+    /// Corrige el blanco de un aparato. Con `show` lo enseña para ajustarlo a ojo; sin él, se guarda.
+    pub fn rgb_white(&self, id: &str, white: rgb::White, show: bool) {
+        self.rgb.white(id, white, show);
+        if !show {
+            self.edit_profile(|p| p.rgb_white.insert(id.into(), white));
+        }
     }
 
     pub fn save_rgb_effects(&self, list: Vec<CustomEffect>, done: String) {

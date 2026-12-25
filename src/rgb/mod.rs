@@ -128,6 +128,18 @@ pub struct Paint {
     pub fans: Vec<Vec<[u8; 3]>>,
 }
 
+/// Parte de cada color, en %, con la que un aparato enseña un blanco de verdad.
+pub type White = [u8; 3];
+
+/// Los LEDs de los ventiladores dan mucho más verde y azul que rojo: a partes iguales, el blanco sale turquesa.
+pub fn default_white(device_id: &str) -> White {
+    if device_id.starts_with("fury:") { [100; 3] } else { [100, 72, 70] }
+}
+
+pub fn balance(c: [u8; 3], white: White) -> [u8; 3] {
+    std::array::from_fn(|k| (c[k] as u16 * white[k].min(100) as u16).div_ceil(100) as u8)
+}
+
 fn default_color2() -> [u8; 3] {
     [0x8B, 0x5C, 0xF6]
 }
@@ -196,6 +208,17 @@ pub trait RgbBackend: Send + Sync {
 impl RgbApplyParams {
     pub fn color(&self) -> [u8; 3] {
         [self.r, self.g, self.b]
+    }
+
+    /// Los mismos colores, corregidos para que ese aparato los enseñe bien.
+    pub fn balanced(&self, white: White) -> Self {
+        let mut p = self.clone();
+        p.set_color(balance(p.color(), white));
+        p.color2 = balance(p.color2, white);
+        if let Some(c) = &mut p.custom {
+            c.colors.iter_mut().for_each(|c| *c = balance(*c, white));
+        }
+        p
     }
 
     /// La RAM no lo sabe hacer bien sola y se le dibuja LED a LED. El resto lo hace ella, más fluido.

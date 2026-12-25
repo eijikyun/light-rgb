@@ -439,6 +439,9 @@ pub struct SavedProfile {
     /// Estado RGB guardado por ID de dispositivo (ej. "fury:smbus", "msi:0db0:0076", "asus:...")
     #[serde(default)]
     pub rgb: HashMap<String, RgbApplyParams>,
+    /// Blanco ajustado a ojo en cada aparato.
+    #[serde(default)]
+    pub rgb_white: HashMap<String, [u8; 3]>,
     /// Efectos RGB creados por el usuario.
     #[serde(default)]
     pub rgb_effects: Vec<CustomEffect>,

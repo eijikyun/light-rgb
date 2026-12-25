@@ -6,7 +6,7 @@ use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, effects::{self, Part}};
+use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, White, default_white, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -62,7 +62,7 @@ const SWATCHES: [(&str, [u8; 3]); 6] = [
     ("Magenta", [0xFF, 0x2A, 0x85]),
     ("Menta", [0x00, 0xFF, 0xA3]),
     ("Ámbar", [0xFF, 0x6B, 0x00]),
-    ("Blanco puro", [0xEC, 0xEF, 0xF1]),
+    ("Blanco puro", [0xFF; 3]),
 ];
 
 pub struct RgbState {
@@ -70,6 +70,9 @@ pub struct RgbState {
     pub states: HashMap<String, RgbApplyParams>,
     pub target: String,
     pub customs: Vec<CustomEffect>,
+    pub white: HashMap<String, White>,
+    /// Aparato que enseña el blanco mientras se ajusta.
+    tuning: Option<String>,
     /// Lo que marcan los controles; la zona vacía es «todo».
     pub(super) zone: String,
     pub(super) edit: RgbApplyParams,
@@ -104,6 +107,8 @@ impl RgbState {
             states: HashMap::new(),
             target: ALL.into(),
             customs: Vec::new(),
+            white: HashMap::new(),
+            tuning: None,
             zone: String::new(),
             hex: to_hex(edit.color()),
             hex2: to_hex(edit.color2),
@@ -326,7 +331,50 @@ impl RgbState {
 }
 
 impl App {
+    /// Deja de enseñar el blanco y guarda el ajuste.
+    pub(super) fn end_white(&mut self) {
+        if let Some(id) = self.rgb.tuning.take() {
+            let white = self.rgb.white.get(&id).copied().unwrap_or_else(|| default_white(&id));
+            self.backend.rgb_white(&id, white, false);
+        }
+    }
+
+    /// Ajuste a ojo del blanco: cada marca de LED mezcla los colores de una forma.
+    fn white_controls(&mut self, ui: &mut Ui) {
+        let id = self.rgb.target.clone();
+        if self.rgb.tuning.as_ref().is_some_and(|t| *t != id) {
+            self.end_white();
+        }
+        if self.rgb.device().is_none() {
+            return;
+        }
+        ui.add_space(6.0);
+        let open = self.rgb.tuning.is_some();
+        let label = if open { "Listo, guardar el blanco" } else { "Ajustar el blanco" };
+        let mut white = self.rgb.white.get(&id).copied().unwrap_or_else(|| default_white(&id));
+        if tile_button(ui, vec2(ui.available_width(), 32.0), None, label, open).clicked() {
+            if open {
+                return self.end_white();
+            }
+            self.rgb.tuning = Some(id.clone());
+            self.backend.rgb_white(&id, white, true);
+        }
+        if !open {
+            return;
+        }
+        note(ui, "Mira las luces, que ahora están en blanco. Baja el color que sobre: si se ve turquesa, el verde y el azul; si se ve rosa, el rojo y el azul.");
+        let mut moved = false;
+        for (k, name) in ["Rojo", "Verde", "Azul"].into_iter().enumerate() {
+            moved |= slider(ui, name, &mut white[k], 30..=100, 1.0, |v| format!("{v}%")).0;
+        }
+        if moved {
+            self.rgb.white.insert(id.clone(), white);
+            self.backend.rgb_white(&id, white, true);
+        }
+    }
+
     pub(super) fn apply_rgb(&mut self) {
+        self.end_white();
         let rgb = &self.rgb;
         if parse_hex(&rgb.hex).is_none() {
             return self.say("Código HEX inválido (usa formato #RRGGBB).");
@@ -510,6 +558,7 @@ impl App {
                 self.apply_rgb();
             }
         }
+        self.white_controls(ui);
     }
 }
 

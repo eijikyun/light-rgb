@@ -126,6 +126,7 @@ impl App {
         };
         app.rgb.states = profile.rgb;
         app.rgb.customs = profile.rgb_effects;
+        app.rgb.white = profile.rgb_white;
         if let Some(lcd) = &profile.lcd {
             app.lcd.load_saved(lcd);
         }
@@ -147,6 +148,7 @@ impl App {
 
     /// Suelta todo lo anterior. Los ajustes, el chat y el registro se conservan.
     fn leave_window(&mut self) {
+        self.end_white();
         self.save_pet_if_dirty();
         self.backend.events.set_window(None);
         self.images = Images::idle();
@@ -234,6 +236,9 @@ impl App {
     }
 
     fn open_view(&mut self, view: View) {
+        if view != View::Rgb {
+            self.end_white();
+        }
         if view != View::Settings {
             self.last_main = view;
         }

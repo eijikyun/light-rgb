@@ -4,7 +4,7 @@
 use super::effects::{self, Rgb, SECTORS, Sectors};
 use super::screen::Screen;
 use super::fury::{self, Ram};
-use super::{Direct, RgbApplyParams, RgbEffect};
+use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -29,6 +29,8 @@ pub type Reply = Result<String, String>;
 enum Cmd {
     Apply(String, RgbApplyParams, Sender<Reply>),
     Mood(Option<RgbApplyParams>, Vec<String>),
+    /// Blanco de un aparato y si hay que enseñarlo para ajustarlo a ojo.
+    White(String, White, bool),
     Stop { lights_on: bool, done: Sender<()> },
 }
 
@@ -64,6 +66,11 @@ impl Engine {
     /// uno a lo suyo. No espera a que se aplique.
     pub fn mood(&self, light: Option<RgbApplyParams>, excluded: Vec<String>) {
         let _ = self.tx.send(Cmd::Mood(light, excluded));
+    }
+
+    /// Corrige el blanco de un aparato. Con `show` se queda en blanco para verlo; sin él vuelve a su efecto.
+    pub fn white(&self, id: &str, white: White, show: bool) {
+        let _ = self.tx.send(Cmd::White(id.into(), white, show));
     }
 
     /// Deja de animar. Con `lights_on` pasa cada aparato a un efecto propio parecido, para que las
@@ -171,6 +178,7 @@ struct Worker {
     no_ram: bool,
     /// La RAM está en un color fijo y se puede pasar a otro poco a poco.
     fade: Option<Fade>,
+    white: BTreeMap<String, White>,
     /// Luz de la mascota que está puesta.
     light: Option<RgbApplyParams>,
 }
@@ -197,6 +205,7 @@ impl Worker {
                         None => self.end_mood(),
                     }
                 }
+                Ok(Cmd::White(id, white, show)) => self.set_white(id, white, show),
                 Ok(Cmd::Stop { lights_on, done }) => {
                     self.stop(lights_on);
                     let _ = done.send(());
@@ -228,6 +237,24 @@ impl Worker {
         reply
     }
 
+    fn balanced(&self, id: &str, params: &RgbApplyParams) -> RgbApplyParams {
+        params.balanced(self.white.get(id).copied().unwrap_or_else(|| default_white(id)))
+    }
+
+    fn set_white(&mut self, id: String, white: White, show: bool) {
+        self.white.insert(id.clone(), white);
+        let base = self.base.get(&id).cloned();
+        let params = if show {
+            let (zone, brightness) = base.map_or((None, 60), |b| (b.zone, b.brightness.max(30)));
+            RgbApplyParams { zone, brightness, effect: RgbEffect::Static, r: 255, g: 255, b: 255, ..Default::default() }
+        } else if let Some(base) = base {
+            base
+        } else {
+            return;
+        };
+        let _ = self.set(id, params, false);
+    }
+
     /// Color fijo que le toca a la RAM: el elegido o el que más destaca en la pantalla.
     fn ram_target(&self, params: &RgbApplyParams) -> [u8; 4] {
         let p = if params.effect == RgbEffect::Screen {
@@ -237,6 +264,7 @@ impl Worker {
         } else {
             params.clone()
         };
+        let p = self.balanced(RAM, &p);
         [p.r, p.g, p.b, p.brightness.min(100)]
     }
 
@@ -336,7 +364,7 @@ impl Worker {
                 return Ok("La RAM sigue la pantalla".into());
             }
             let look = self.ram_target(&slot.params);
-            let params = if solid { self.ram_solid(&slot.params, look) } else { slot.params };
+            let params = if solid { self.ram_solid(&slot.params, look) } else { self.balanced(&id, &slot.params) };
             if !wait {
                 self.ram.effect(params);
                 return Ok(String::new());
@@ -346,7 +374,7 @@ impl Worker {
                 e.to_string()
             });
         }
-        let reply = super::apply_to_device(&id, &params).map_err(|e| e.to_string());
+        let reply = super::apply_to_device(&id, &self.balanced(&id, &params)).map_err(|e| e.to_string());
         if params.effect == RgbEffect::Screen && reply.is_ok() {
             return Err("Este aparato no puede seguir la pantalla".into());
         }
@@ -366,6 +394,7 @@ impl Worker {
             if slot.ram {
                 continue;
             }
+            let white = self.white.get(id).copied().unwrap_or_else(|| default_white(id));
             if slot.direct.is_none() {
                 if Instant::now() < slot.retry_at {
                     continue;
@@ -379,6 +408,7 @@ impl Worker {
             }
             let Some(direct) = &mut slot.direct else { continue };
             effects::frame(&slot.params, &screen, t, &mut self.frame);
+            self.frame.iter_mut().for_each(|c| *c = balance(*c, white));
             if self.frame != slot.last {
                 if direct.send(&self.frame).is_err() {
                     slot.direct = None;
@@ -404,6 +434,8 @@ impl Worker {
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
             let (mut leds, level) = effects::ram_frame(&slot.params, screen, t);
+            let white = self.white.get(RAM).copied().unwrap_or_else(|| default_white(RAM));
+            leds.iter_mut().for_each(|c| *c = balance(*c, white));
             leds.push([level; 3]);
             // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
             if leds != slot.last {
@@ -440,7 +472,7 @@ impl Worker {
                     // El dibujo se queda puesto; solo se espera a que termine lo que estaba escribiendo.
                     fury::present();
                 } else {
-                    let _ = super::apply_to_device(&id, &slot.params);
+                    let _ = super::apply_to_device(&id, &self.balanced(&id, &slot.params));
                 }
             }
             if let Some(mut direct) = slot.direct.take()
@@ -448,7 +480,7 @@ impl Worker {
             {
                 let _ = direct.leave();
                 drop(direct);
-                let _ = super::apply_to_device(&id, &slot.params);
+                let _ = super::apply_to_device(&id, &self.balanced(&id, &slot.params));
             }
         }
         self.follow = None;
