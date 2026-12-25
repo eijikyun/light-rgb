@@ -135,13 +135,30 @@ pub struct Paint {
 /// Parte de cada color, en %, con la que un aparato enseña un blanco de verdad.
 pub type White = [u8; 3];
 
-/// Los LEDs de los ventiladores dan mucho más verde y azul que rojo: a partes iguales, el blanco sale turquesa.
-pub fn default_white(device_id: &str) -> White {
-    if device_id.starts_with("fury:") || keyboard::is(device_id) { [100; 3] } else { [100, 72, 70] }
+/// A partes iguales, estos LEDs dan un blanco con mucho azul, que según el difusor se ve azulado o rosado. El
+/// valor sale de llevar a luz de día (6000 K) los tonos y la potencia típicos de los WS2812B y parecidos, y se
+/// parece al `TypicalPixelString` de FastLED.
+pub const DEFAULT_WHITE: White = [100, 90, 50];
+
+/// Corrige la mezcla y conserva la fuerza: un azul puro sigue igual de azul.
+pub fn balance(c: [u8; 3], white: White) -> [u8; 3] {
+    let mixed: [u32; 3] = std::array::from_fn(|k| c[k] as u32 * white[k].min(100) as u32);
+    let (from, to) = (*c.iter().max().unwrap() as u32, *mixed.iter().max().unwrap());
+    if to == 0 { [0; 3] } else { mixed.map(|v| ((v * from + to / 2) / to) as u8) }
 }
 
-pub fn balance(c: [u8; 3], white: White) -> [u8; 3] {
-    std::array::from_fn(|k| (c[k] as u16 * white[k].min(100) as u16).div_ceil(100) as u8)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_blanco_se_corrige_sin_apagar_los_colores() {
+        assert_eq!(balance([255; 3], DEFAULT_WHITE), [255, 230, 128]);
+        for pure in [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0; 3], [0, 0, 7]] {
+            assert_eq!(balance(pure, DEFAULT_WHITE), pure);
+        }
+        assert_eq!(balance([13, 200, 77], [100; 3]), [13, 200, 77]);
+    }
 }
 
 fn default_color2() -> [u8; 3] {

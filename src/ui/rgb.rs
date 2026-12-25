@@ -7,7 +7,7 @@ use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
 use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS};
-use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, White, default_white, effects::{self, Part}};
+use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, DEFAULT_WHITE, White, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -444,7 +444,7 @@ impl App {
     /// Deja de enseñar el blanco y guarda el ajuste.
     pub(super) fn end_white(&mut self) {
         if let Some(id) = self.rgb.tuning.take() {
-            let white = self.rgb.white.get(&id).copied().unwrap_or_else(|| default_white(&id));
+            let white = self.rgb.white.get(&id).copied().unwrap_or(DEFAULT_WHITE);
             self.backend.rgb_white(&id, white, false);
         }
     }
@@ -461,7 +461,7 @@ impl App {
         ui.add_space(6.0);
         let open = self.rgb.tuning.is_some();
         let label = if open { "Listo, guardar el blanco" } else { "Ajustar el blanco" };
-        let mut white = self.rgb.white.get(&id).copied().unwrap_or_else(|| default_white(&id));
+        let mut white = self.rgb.white.get(&id).copied().unwrap_or(DEFAULT_WHITE);
         if tile_button(ui, vec2(ui.available_width(), 32.0), None, label, open).clicked() {
             if open {
                 return self.end_white();
@@ -472,10 +472,13 @@ impl App {
         if !open {
             return;
         }
-        note(ui, "Mira las luces, que ahora están en blanco. Baja el color que sobre: si se ve turquesa, el verde y el azul; si se ve rosa, el rojo y el azul.");
+        note(ui, "Mira las luces, que ahora están en blanco. Si se ven azuladas, baja el azul; si se ven rosadas, sube el verde o baja el azul; si se ven amarillas, sube el azul.");
         let mut moved = false;
         for (k, name) in ["Rojo", "Verde", "Azul"].into_iter().enumerate() {
-            moved |= slider(ui, name, &mut white[k], 30..=100, 1.0, |v| format!("{v}%")).0;
+            moved |= slider(ui, name, &mut white[k], 20..=100, 1.0, |v| format!("{v}%")).0;
+        }
+        if white != DEFAULT_WHITE && tile_button(ui, vec2(ui.available_width(), 32.0), None, "Volver al valor recomendado", false).clicked() {
+            (white, moved) = (DEFAULT_WHITE, true);
         }
         if moved {
             self.rgb.white.insert(id.clone(), white);

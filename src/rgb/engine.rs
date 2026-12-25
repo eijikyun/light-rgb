@@ -4,7 +4,7 @@
 use super::effects::{self, Rgb, SECTORS, Sectors};
 use super::screen::Screen;
 use super::fury::{self, Ram};
-use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
+use super::{Direct, RgbApplyParams, RgbEffect, DEFAULT_WHITE, White, balance, keyboard};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -21,6 +21,8 @@ const RAM: &str = "fury:smbus";
 
 /// Lo que tarda la RAM en recorrer dos tercios del camino hacia un color nuevo, en segundos.
 const RAM_FADE: f32 = 0.3;
+/// Luz, de 255, con la que la RAM cambia de un tono a otro sin que se note.
+const DIM: f32 = 16.0;
 /// Tras perder la pantalla (bloqueo, cambio de resolución) se espera esto para reabrirla.
 const SCREEN_RETRY: Duration = Duration::from_secs(2);
 
@@ -130,6 +132,10 @@ impl Follow {
     }
 }
 
+fn peak(c: &[f32]) -> f32 {
+    c[0].max(c[1]).max(c[2])
+}
+
 /// Color fijo que tiene la RAM y hacia el que va, con el brillo como cuarto dato.
 struct Fade {
     zone: Option<String>,
@@ -146,14 +152,39 @@ impl Fade {
         self.shown.map(|v| v.round() as u8)
     }
 
+    /// Entre dos colores vivos distintos, la mezcla pasa por otro que no es ninguno (del naranja al azul, un
+    /// rosa).
+    fn clashes(&self, to: &[f32; 4]) -> bool {
+        let tint = |c: &[f32]| {
+            let mean = c[..3].iter().sum::<f32>() / 3.0;
+            let t = [c[0] - mean, c[1] - mean, c[2] - mean];
+            let len = t.iter().map(|v| v * v).sum::<f32>().sqrt();
+            (t.map(|v| v / len.max(0.001)), len > 0.45 * peak(c))
+        };
+        let ((a, vivid_a), (b, vivid_b)) = (tint(&self.shown), tint(to));
+        vivid_a && vivid_b && a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() < 0.75
+    }
+
     /// Un paso hacia `to`. Devuelve lo que hay que mandar, si cambia algo.
     fn step(&mut self, to: [u8; 4], fade: f32) -> Option<[u8; 4]> {
         let before = self.bytes();
         // Tras un rato quieta no se da de golpe todo el salto.
         let dt = self.at.elapsed().as_secs_f32().min(0.15);
         self.at = Instant::now();
+        let to = to.map(f32::from);
+        let (mut goal, mut fade) = (to, fade);
+        if self.clashes(&to) {
+            // Se atenúa con su propio color y, casi apagada, vuelve a subir con el nuevo.
+            let low = peak(&self.shown) / peak(&to).max(1.0);
+            if peak(&self.shown) <= DIM {
+                (0..3).for_each(|k| self.shown[k] = to[k] * low);
+            } else {
+                goal[..3].fill(0.0);
+                fade = fade.min(0.2);
+            }
+        }
         let ease = 1.0 - (-dt / fade).exp();
-        for (s, t) in self.shown.iter_mut().zip(to.map(f32::from)) {
+        for (s, t) in self.shown.iter_mut().zip(goal) {
             *s = if (t - *s).abs() < 2.0 { t } else { *s + (t - *s) * ease };
         }
         Some(self.bytes()).filter(|b| *b != before)
@@ -238,7 +269,7 @@ impl Worker {
     }
 
     fn balanced(&self, id: &str, params: &RgbApplyParams) -> RgbApplyParams {
-        params.balanced(self.white.get(id).copied().unwrap_or_else(|| default_white(id)))
+        params.balanced(self.white.get(id).copied().unwrap_or(DEFAULT_WHITE))
     }
 
     fn set_white(&mut self, id: String, white: White, show: bool) {
@@ -395,7 +426,7 @@ impl Worker {
             if slot.ram {
                 continue;
             }
-            let white = self.white.get(id).copied().unwrap_or_else(|| default_white(id));
+            let white = self.white.get(id).copied().unwrap_or(DEFAULT_WHITE);
             if slot.direct.as_ref().is_some_and(|d| !d.alive()) {
                 slot.direct = None;
                 slot.retry_at = Instant::now() + RETRY;
@@ -443,7 +474,7 @@ impl Worker {
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
             let (mut leds, level) = effects::ram_frame(&slot.params, screen, t);
-            let white = self.white.get(RAM).copied().unwrap_or_else(|| default_white(RAM));
+            let white = self.white.get(RAM).copied().unwrap_or(DEFAULT_WHITE);
             leds.iter_mut().for_each(|c| *c = balance(*c, white));
             leds.push([level; 3]);
             // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
@@ -506,17 +537,24 @@ mod tests {
 
     #[test]
     fn la_ram_pasa_de_un_color_a_otro_sin_saltos() {
-        let mut f = Fade::new(None, [250, 0, 0, 35]);
+        let mut f = Fade::new(None, [250, 90, 0, 35]);
         let (mut before, mut steps) = (f.bytes(), 0);
         while f.bytes() != [0, 0, 250, 80] {
             f.at = Instant::now() - Duration::from_millis(90);
             let now = f.step([0, 0, 250, 80], RAM_FADE).unwrap_or(before);
-            assert!(now[0] <= before[0] && now[2] >= before[2] && now[2] - before[2] < 80, "{before:?} -> {now:?}");
+            assert!(now[0] <= before[0].max(20) && now[2].saturating_sub(before[2]) < 110, "{before:?} -> {now:?}");
+            assert!(now[0] < 20 || now[2] < 20, "por el medio no sale rosa: {now:?}");
             (before, steps) = (now, steps + 1);
             assert!(steps < 30);
         }
         assert!(steps > 8, "{steps} pasos");
         assert_eq!(f.step([0, 0, 250, 80], RAM_FADE), None, "ya no se le manda nada");
+        // Hacia el blanco no hace falta apagarse.
+        for _ in 0..30 {
+            f.at = Instant::now() - Duration::from_millis(90);
+            assert!(f.step([250, 225, 125, 80], RAM_FADE).is_none_or(|c| c[0].max(c[2]) > 90));
+        }
+        assert_eq!(f.bytes(), [250, 225, 125, 80]);
     }
 
     fn cpu() -> Duration {

@@ -312,7 +312,7 @@ fn capturas_teclado() {
     click(&mut h, "Ajustar el blanco");
     shot(&mut h, "rgb-blanco");
     click(&mut h, "Listo, guardar el blanco");
-    assert_eq!(h.state().backend.profile().rgb_white["msi:0db0:0076"], [100, 72, 70]);
+    assert_eq!(h.state().backend.profile().rgb_white["msi:0db0:0076"], crate::rgb::DEFAULT_WHITE);
 }
 
 #[test]
