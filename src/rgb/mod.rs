@@ -227,6 +227,15 @@ pub trait RgbBackend: Send + Sync {
 }
 
 impl RgbApplyParams {
+    /// Siempre se ve igual: basta con mandarlo una vez.
+    pub fn still(&self) -> bool {
+        match self.effect {
+            RgbEffect::Static | RgbEffect::Off => true,
+            RgbEffect::Custom => self.custom.as_ref().is_some_and(|c| c.motion == Motion::Still),
+            _ => false,
+        }
+    }
+
     pub fn color(&self) -> [u8; 3] {
         [self.r, self.g, self.b]
     }

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// 20 cuadros por segundo: el giro se ve continuo porque la luz se reparte entre LEDs vecinos.
 const FRAME: Duration = Duration::from_millis(50);
+/// Con todas las luces quietas solo se mira si algún aparato se ha desconectado.
+const IDLE: Duration = Duration::from_secs(2);
 /// Abrir un aparato recorre todos los USB, así que tras un fallo no se insiste.
 const RETRY: Duration = Duration::from_secs(30);
 /// Un parón así solo ocurre al suspender el equipo, y entonces la placa olvida el modo.
@@ -224,6 +226,9 @@ impl Worker {
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
+            if cmd.is_ok() {
+                next = next.min(Instant::now() + FRAME);
+            }
             match cmd {
                 Ok(Cmd::Apply(id, params, reply)) => {
                     let _ = reply.send(self.apply(id, params));
@@ -247,7 +252,7 @@ impl Worker {
                         self.slots.values_mut().for_each(|s| s.direct = None);
                     }
                     self.draw((now - start).as_secs_f64());
-                    next = (next + FRAME).max(now);
+                    next = (next + if self.at_rest() { IDLE } else { FRAME }).max(now);
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -460,6 +465,11 @@ impl Worker {
         }
     }
 
+    /// Todo lo que hay puesto está quieto y ya se mandó.
+    fn at_rest(&self) -> bool {
+        self.slots.values().all(|s| s.params.still() && (s.ram || s.direct.is_some()) && !s.last.is_empty())
+    }
+
     fn draw_ram(&mut self, screen: &Sectors, t: f64) {
         let Some(mut slot) = self.slots.remove(RAM) else { return };
         if self.ram.failed() {
@@ -555,6 +565,37 @@ mod tests {
             assert!(f.step([250, 225, 125, 80], RAM_FADE).is_none_or(|c| c[0].max(c[2]) > 90));
         }
         assert_eq!(f.bytes(), [250, 225, 125, 80]);
+    }
+
+    #[test]
+    fn un_color_fijo_se_manda_una_vez() {
+        struct Fake(Arc<Mutex<u32>>);
+        impl Direct for Fake {
+            fn enter(&mut self, _: Option<&str>) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn leave(&mut self) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+            fn send(&mut self, _: &[[u8; 3]]) -> anyhow::Result<()> {
+                *self.0.lock().unwrap() += 1;
+                Ok(())
+            }
+        }
+        let sent = Arc::new(Mutex::new(0));
+        let mut w = Worker::default();
+        let mut run = |effect| {
+            *sent.lock().unwrap() = 0;
+            let params = RgbApplyParams { effect, ..Default::default() };
+            let direct: Option<Box<dyn Direct>> = Some(Box::new(Fake(Arc::clone(&sent))));
+            w.slots.insert("aula:0c45:800a".into(), Slot { params, direct, ram: false, last: Vec::new(), retry_at: Instant::now() });
+            assert!(!w.at_rest(), "falta mandarlo");
+            (0..50).for_each(|i| w.draw(i as f64 * 0.05));
+            (*sent.lock().unwrap(), w.at_rest())
+        };
+        assert_eq!(run(RgbEffect::Static), (1, true));
+        assert_eq!(run(RgbEffect::Off), (1, true));
+        assert_eq!(run(RgbEffect::Rainbow), (50, false));
     }
 
     fn cpu() -> Duration {
