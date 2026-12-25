@@ -9,11 +9,12 @@ pub struct GigabyteIteBackend;
 
 impl GigabyteIteBackend {
     fn effect_code(eff: RgbEffect) -> u8 {
-        match eff {
+        match eff.basic() {
             RgbEffect::Off => 0,
             RgbEffect::Static => 1,
             RgbEffect::Breathing => 2,
             RgbEffect::Rainbow => 4, // EFFECT_COLORCYCLE
+            _ => unreachable!("basic() solo da los de arriba"),
         }
     }
 }

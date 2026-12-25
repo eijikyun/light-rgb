@@ -87,7 +87,7 @@ pub fn install(backend: Arc<Backend>) -> Result<(), String> {
         "open" => request_open(&backend.events),
         "quit" => {
             set_visible(false);
-            backend.stop_current();
+            backend.quit();
             std::process::exit(0);
         }
         _ => {}

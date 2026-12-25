@@ -4,7 +4,7 @@ use super::App;
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::{RgbApplyParams, RgbDeviceInfo, RgbEffect};
+use crate::rgb::{RgbApplyParams, RgbDeviceInfo, RgbEffect, effects};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -15,11 +15,14 @@ use std::time::Duration;
 
 const FURY: &str = "fury:smbus";
 const ALL: &str = "all";
-const EFFECTS: [(RgbEffect, &str); 4] = [
+const EFFECTS: [(RgbEffect, &str); 7] = [
     (RgbEffect::Static, "Estático"),
     (RgbEffect::Breathing, "Pulso"),
     (RgbEffect::Rainbow, "Arcoíris"),
     (RgbEffect::Off, "Apagar"),
+    (RgbEffect::Spin, "Giro"),
+    (RgbEffect::DoubleSpin, "Giro doble"),
+    (RgbEffect::RainbowSpin, "Giro arcoíris"),
 ];
 const SWATCHES: [(&str, [u8; 3]); 6] = [
     ("Cian RGB", [0x00, 0xE5, 0xFF]),
@@ -34,12 +37,11 @@ pub struct RgbState {
     pub devices: Vec<RgbDeviceInfo>,
     pub states: HashMap<String, RgbApplyParams>,
     pub target: String,
+    /// Lo que marcan los controles; la zona vacía es «todo».
     zone: String,
-    effect: RgbEffect,
-    color: [u8; 3],
+    edit: RgbApplyParams,
     hex: String,
-    brightness: u8,
-    speed: u8,
+    hex2: String,
     zoom: f32,
     textures: Option<(TextureHandle, TextureHandle)>,
 }
@@ -59,16 +61,15 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
 
 impl RgbState {
     pub fn new() -> Self {
+        let edit = RgbApplyParams::default();
         Self {
             devices: Vec::new(),
             states: HashMap::new(),
             target: ALL.into(),
             zone: String::new(),
-            effect: RgbEffect::Static,
-            color: SWATCHES[0].1,
-            hex: to_hex(SWATCHES[0].1),
-            brightness: 80,
-            speed: 1,
+            hex: to_hex(edit.color()),
+            hex2: to_hex(edit.color2),
+            edit,
             zoom: 1.0,
             textures: None,
         }
@@ -116,17 +117,13 @@ impl RgbState {
         let Some(st) = self.states.get(key).cloned() else {
             return;
         };
-        self.effect = st.effect;
-        self.brightness = st.brightness.min(100);
-        self.speed = st.speed.min(2);
-        if st.effect != RgbEffect::Off && (st.r, st.g, st.b) != (0, 0, 0) {
-            self.set_color([st.r, st.g, st.b]);
+        let color = self.edit.color();
+        self.edit = RgbApplyParams { brightness: st.brightness.min(100), speed: st.speed.min(2), ..st };
+        if self.edit.effect == RgbEffect::Off || self.edit.color() == [0; 3] {
+            self.edit.set_color(color);
         }
-    }
-
-    fn set_color(&mut self, c: [u8; 3]) {
-        self.color = c;
-        self.hex = to_hex(c);
+        self.hex = to_hex(self.edit.color());
+        self.hex2 = to_hex(self.edit.color2);
     }
 
     /// Módulo de RAM elegido, si se edita solo uno.
@@ -138,34 +135,16 @@ impl RgbState {
         Some(n.saturating_sub(1))
     }
 
-    fn speed_factor(&self) -> f32 {
-        [0.6, 1.15, 2.0][self.speed.min(2) as usize]
-    }
-
-    /// Color e intensidad de un LED en el instante `t`.
-    fn led(&self, t: f32, phase: f32) -> (Color32, f32) {
-        let level = (self.brightness as f32 / 100.0).max(0.08);
-        let base = Color32::from_rgb(self.color[0], self.color[1], self.color[2]);
-        let speed = self.speed_factor();
-        match self.effect {
-            RgbEffect::Off => (Color32::from_rgb(40, 46, 58), 0.0),
-            RgbEffect::Static => (base, level),
-            RgbEffect::Breathing => (base, level * (0.2 + 0.8 * (0.5 + 0.5 * (t * 2.2 * speed).sin()))),
-            RgbEffect::Rainbow => (rainbow((t * 0.2 * speed + phase).rem_euclid(1.0)), level),
+    /// Color puro e intensidad de un punto en el instante `t`.
+    fn led(&self, t: f64, unit: usize, ring: f32) -> (Color32, f32) {
+        if self.edit.effect == RgbEffect::Off {
+            return (Color32::from_rgb(40, 46, 58), 0.0);
         }
+        let c = effects::color(&self.edit, unit, ring, t);
+        let peak = c.iter().copied().fold(0.0, f32::max);
+        let [r, g, b] = c.map(|v| (v / peak.max(0.001) * 255.0) as u8);
+        (Color32::from_rgb(r, g, b), peak * (self.edit.brightness as f32 / 100.0).max(0.08))
     }
-}
-
-/// Tono (0..1) con saturación 0,94 y luminosidad 0,54.
-fn rainbow(h: f32) -> Color32 {
-    let (s, l) = (0.94_f32, 0.54_f32);
-    let a = s * l.min(1.0 - l);
-    let channel = |n: f32| {
-        let k = (n + h * 12.0) % 12.0;
-        let v = l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
-        (v * 255.0).round() as u8
-    };
-    Color32::from_rgb(channel(0.0), channel(8.0), channel(4.0))
 }
 
 /// Color que tiñe el difusor blanco de la foto (equivale a multiplicar).
@@ -195,14 +174,13 @@ fn strip(mut mesh: Mesh, points: impl Iterator<Item = [(Pos2, Pos2, Color32); 2]
 }
 
 impl RgbState {
-    fn paint_ram(&self, p: &Painter, tex: TextureId, r: Rect, idx: usize, selected: bool, t: f32) {
+    fn paint_ram(&self, p: &Painter, tex: TextureId, r: Rect, idx: usize, selected: bool, t: f64) {
         let fade = if selected { 1.0 } else { 0.42 };
-        let phase = |x: f32| x * 11.0 * 0.065 + idx as f32 * 0.18;
         let bar = 0.142;
-        if selected && self.effect != RgbEffect::Off {
+        if selected && self.edit.effect != RgbEffect::Off {
             for i in 0..12 {
                 let x = (i as f32 + 0.5) / 12.0;
-                let (c, k) = self.led(t, phase(x));
+                let (c, k) = self.led(t, idx, x);
                 let at = pos2(egui::lerp(r.x_range(), 0.04 + x * 0.92), r.top() + r.height() * bar / 2.0);
                 radial_glow(p, at, Vec2::splat(r.width() * 0.24), light(c, 0.2 * k));
             }
@@ -218,15 +196,15 @@ impl RgbState {
         let cols = || (0..=60).map(|i| 0.005 + 0.99 * i as f32 / 60.0);
         let at = |x: f32, y: f32| r.min + vec2(x * r.width(), y * r.height());
         let mul = strip(Mesh::with_texture(tex), cols().map(|x| {
-            let (c, k) = self.led(t, phase(x));
+            let (c, k) = self.led(t, idx, x);
             let c = if selected && k > 0.0 { tint(c, k, 1.0) } else { Color32::from_gray(90).gamma_multiply(fade) };
             [(at(x, top(x)), pos2(x, top(x)), c), (at(x, bar), pos2(x, bar), c)]
         }));
         p.add(mul);
-        if selected && self.effect != RgbEffect::Off {
+        if selected && self.edit.effect != RgbEffect::Off {
             let uv = egui::epaint::WHITE_UV;
             let add = strip(Mesh::default(), cols().map(|x| {
-                let (c, k) = self.led(t, phase(x));
+                let (c, k) = self.led(t, idx, x);
                 [(at(x, top(x)), uv, light(c, 0.3 * k)), (at(x, bar), uv, light(c, 0.3 * k))]
             }));
             p.add(add);
@@ -235,9 +213,16 @@ impl RgbState {
         p.text(r.right_bottom() + vec2(-6.0, 3.0), Align2::RIGHT_TOP, format!("RAM {}", idx + 1), semibold(11.0), color);
     }
 
-    fn paint_fan(&self, p: &Painter, tex: TextureId, center: Pos2, size: f32, idx: usize, t: f32) {
-        let (main, level) = self.led(t, idx as f32 * 0.25);
-        let on = self.effect != RgbEffect::Off;
+    fn paint_fan(&self, p: &Painter, tex: TextureId, center: Pos2, size: f32, idx: usize, t: f64) {
+        // La luz que rodea al ventilador es la media de sus LEDs.
+        let (main, level) = (0..8).fold(([0.0; 3], 0.0f32), |(sum, k), i| {
+            let (c, l) = self.led(t, idx, i as f32 / 8.0);
+            let c = [c.r(), c.g(), c.b()].map(|v| v as f32 * l / 8.0);
+            (std::array::from_fn(|n| sum[n] + c[n]), k + l / 8.0)
+        });
+        let [r, g, b] = main.map(|v| (v / level.max(0.001)) as u8);
+        let main = Color32::from_rgb(r, g, b);
+        let on = self.edit.effect != RgbEffect::Off;
         if on {
             radial_glow(p, center, Vec2::splat(size * 0.72), light(main, 0.3 * level));
         }
@@ -259,13 +244,13 @@ impl RgbState {
             }))
         };
         let mul = ring(Mesh::with_texture(tex), true, &|a| {
-            let (c, k) = self.led(t, a + idx as f32 * 0.2);
+            let (c, k) = self.led(t, idx, a);
             if on { tint(c, k, 1.0) } else { Color32::from_gray(100) }
         });
         p.add(mul);
         if on {
             let add = ring(Mesh::default(), false, &|a| {
-                let (c, k) = self.led(t, a + idx as f32 * 0.2);
+                let (c, k) = self.led(t, idx, a);
                 light(c, 0.4 * k)
             });
             p.add(add);
@@ -289,14 +274,9 @@ impl App {
         }
         let params = RgbApplyParams {
             zone: (!all && !rgb.zone.is_empty()).then(|| rgb.zone.clone()),
-            effect: rgb.effect,
-            r: rgb.color[0],
-            g: rgb.color[1],
-            b: rgb.color[2],
-            brightness: rgb.brightness,
-            speed: rgb.speed,
+            ..rgb.edit.clone()
         };
-        let note = if rgb.effect == RgbEffect::Off { "Apagado".into() } else { rgb.hex.clone() };
+        let note = if rgb.edit.effect == RgbEffect::Off { "Apagado".into() } else { rgb.hex.clone() };
         self.backend.apply_rgb(ids, params, note);
     }
 
@@ -331,7 +311,7 @@ impl App {
         let zoom = ui.ctx().animate_value_with_time(egui::Id::unique("rgb-zoom"), self.rgb.zoom, 0.15);
 
         let rgb = &self.rgb;
-        let t = ui.input(|i| i.time) as f32;
+        let t = ui.input(|i| i.time);
         let p = ui.painter().with_clip_rect(area.expand2(vec2(20.0, 54.0)));
         let view = Rect::from_min_max(area.min, area.max - vec2(0.0, 44.0));
         let fans = rgb.target != FURY && rgb.target != ALL;
@@ -367,7 +347,7 @@ impl App {
         p.galley(pos2(base.x - g.size().x / 2.0, base.y - 38.0), g, TEXT);
         let hint = "Rueda para acercar o alejar";
         p.text(base - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, hint, FontId::proportional(11.5), MUTED);
-        if matches!(rgb.effect, RgbEffect::Breathing | RgbEffect::Rainbow) {
+        if !matches!(rgb.edit.effect, RgbEffect::Static | RgbEffect::Off) {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
     }
@@ -406,56 +386,83 @@ impl App {
         for row in EFFECTS.chunks(2) {
             ui.horizontal(|ui| {
                 for (effect, label) in row {
-                    if tile_button(ui, vec2(w, 36.0), None, label, self.rgb.effect == *effect).clicked() {
-                        self.rgb.effect = *effect;
+                    if tile_button(ui, vec2(w, 36.0), None, label, self.rgb.edit.effect == *effect).clicked() {
+                        self.rgb.edit.effect = *effect;
                     }
                 }
             });
         }
 
         ui.add_space(6.0);
-        field_label(ui, "Color principal");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            for (name, color) in SWATCHES {
-                if swatch(ui, name, color, self.rgb.color == color).clicked() {
-                    self.rgb.set_color(color);
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            note(ui, "HEX");
-            let w = ui.available_width() - 48.0;
-            let field = egui::TextEdit::singleline(&mut self.rgb.hex)
-                .font(FontId::monospace(13.0))
-                .char_limit(7)
-                .margin(egui::Margin::symmetric(10, 7))
-                .desired_width(w);
-            let resp = ui.add(field);
-            name_field(ui, &resp, "Color en HEX");
-            if resp.changed() {
-                if let Some(c) = parse_hex(&self.rgb.hex) {
-                    self.rgb.color = c;
-                }
-            }
-            ui.spacing_mut().interact_size = vec2(40.0, 32.0);
-            let mut c = self.rgb.color;
-            let picker = ui.color_edit_button_srgb(&mut c).on_hover_text("Elegir color");
-            name_field(ui, &picker, "Elegir color");
-            if picker.changed() {
-                self.rgb.set_color(c);
-            }
-        });
-        if parse_hex(&self.rgb.hex).is_none() {
-            ui.colored_label(DANGER, "Usa el formato #RRGGBB.");
+        let effect = self.rgb.edit.effect;
+        if effect.uses_color() {
+            let mut color = self.rgb.edit.color();
+            color_field(ui, "Color principal", &mut color, &mut self.rgb.hex);
+            self.rgb.edit.set_color(color);
+            ui.add_space(6.0);
         }
-
-        ui.add_space(6.0);
-        slider(ui, "Brillo", &mut self.rgb.brightness, 0..=100, 1.0, |v| format!("{v}%"));
+        if effect.uses_second_color() {
+            color_field(ui, "Segundo color", &mut self.rgb.edit.color2, &mut self.rgb.hex2);
+            ui.add_space(6.0);
+        }
+        slider(ui, "Brillo", &mut self.rgb.edit.brightness, 0..=100, 1.0, |v| format!("{v}%"));
         ui.add_space(4.0);
-        slider(ui, "Velocidad de efecto", &mut self.rgb.speed, 0..=2, 1.0, |v| {
+        slider(ui, "Velocidad de efecto", &mut self.rgb.edit.speed, 0..=2, 1.0, |v| {
             ["Baja", "Media", "Alta"][v.min(2) as usize].into()
         });
+        if effect.has_direction() {
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.rgb.edit.reverse, "Girar al revés");
+        }
+        if effect.animated() && self.rgb.target != FURY {
+            ui.add_space(4.0);
+            let (_, released) =
+                slider(ui, "LEDs por ventilador", &mut self.rgb.edit.leds, 4..=40, 1.0, |v| v.to_string());
+            note(ui, "Muévelo hasta que la luz dé la vuelta completa sin saltos.");
+            // Se ajusta mirando los ventiladores, así que se aplica al soltarlo.
+            if released && self.rgb.states.get(&self.rgb.target).is_some_and(|s| s.effect == effect) {
+                self.apply_rgb();
+            }
+        }
+    }
+}
+
+/// Muestras, código HEX y selector de un color.
+fn color_field(ui: &mut Ui, title: &str, color: &mut [u8; 3], hex: &mut String) {
+    field_label(ui, title);
+    let before = *color;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        for (name, c) in SWATCHES {
+            if swatch(ui, name, c, *color == c).clicked() {
+                *color = c;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        note(ui, "HEX");
+        let w = ui.available_width() - 48.0;
+        let field = egui::TextEdit::singleline(hex)
+            .id_salt(title)
+            .font(FontId::monospace(13.0))
+            .char_limit(7)
+            .margin(egui::Margin::symmetric(10, 7))
+            .desired_width(w);
+        let resp = ui.add(field);
+        name_field(ui, &resp, &format!("{title} en HEX"));
+        ui.spacing_mut().interact_size = vec2(40.0, 32.0);
+        let picker = ui.color_edit_button_srgb(color).on_hover_text("Elegir color");
+        name_field(ui, &picker, &format!("Elegir {}", title.to_lowercase()));
+        if *color != before {
+            *hex = to_hex(*color);
+        } else if resp.changed()
+            && let Some(c) = parse_hex(hex)
+        {
+            *color = c;
+        }
+    });
+    if parse_hex(hex).is_none() {
+        ui.colored_label(DANGER, "Usa el formato #RRGGBB.");
     }
 }
 

@@ -55,7 +55,7 @@ fn open(size: [f32; 2], lcd: bool) -> (Harness<'static, App>, Sender<UiEvent>) {
         width: 240,
         height: 320,
     };
-    let color = |effect| RgbApplyParams { zone: None, effect, r: 0, g: 229, b: 255, brightness: 80, speed: 1 };
+    let color = |effect| RgbApplyParams { effect, ..Default::default() };
     for ev in [
         UiEvent::LcdConnected(lcd.then_some(info)),
         UiEvent::Vdd(VddStatus { installed: true, enabled: false, device_name: None, instance_id: None }),
@@ -145,6 +145,9 @@ fn capturas_rgb() {
     shot(&mut h, "rgb-ram");
     h.state_mut().rgb.select("msi:0db0:0076");
     shot(&mut h, "rgb-ventiladores");
+    click(&mut h, "Giro doble");
+    assert!(h.query_by_label("Girar al revés").is_some());
+    shot(&mut h, "rgb-giro");
 }
 
 #[test]

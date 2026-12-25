@@ -11,11 +11,12 @@ pub struct AsusAuraBackend;
 
 impl AsusAuraBackend {
     fn mode_code(eff: RgbEffect) -> u8 {
-        match eff {
+        match eff.basic() {
             RgbEffect::Off => 0x00,
             RgbEffect::Static => 0x01,
             RgbEffect::Breathing => 0x02,
             RgbEffect::Rainbow => 0x06,
+            _ => unreachable!("basic() solo da los de arriba"),
         }
     }
 }

@@ -23,6 +23,7 @@ const FURY_REG_DIRECTION: u8 = 0x0C;
 const FURY_REG_DELAY: u8 = 0x0D;
 const FURY_REG_SPEED: u8 = 0x0E;
 const FURY_REG_BRIGHTNESS: u8 = 0x20;
+const FURY_REG_LENGTH: u8 = 0x26;
 const FURY_REG_NUM_SLOTS: u8 = 0x27;
 const FURY_REG_NUM_COLORS: u8 = 0x30;
 const FURY_REG_MODE_BASE_RED: u8 = 0x31;
@@ -276,6 +277,7 @@ pub fn read_current_state() -> Option<RgbApplyParams> {
             b,
             brightness: brightness.min(100),
             speed,
+            ..Default::default()
         })
     })
     .ok()
@@ -344,9 +346,11 @@ impl RgbBackend for FuryRamBackend {
             let is_off = matches!(params.effect, RgbEffect::Off);
             let mode_byte = match params.effect {
                 RgbEffect::Static | RgbEffect::Off => 0x00,
-                RgbEffect::Rainbow => 0x01,
+                RgbEffect::Rainbow | RgbEffect::RainbowSpin => 0x01,
                 RgbEffect::Breathing => 0x03,
+                RgbEffect::Spin | RgbEffect::DoubleSpin => 0x06,
             };
+            let direction = if params.reverse { 0x02 } else { 0x01 };
             let eff_brightness = if is_off { 0 } else { params.brightness.min(100) };
             let (er, eg, eb) = if is_off {
                 (0, 0, 0)
@@ -381,8 +385,9 @@ impl RgbBackend for FuryRamBackend {
                     (FURY_REG_INDEX, 0),
                     (FURY_REG_NUM_SLOTS, 1),
                     (FURY_REG_MODE, mode_byte),
-                    (FURY_REG_DIRECTION, 0x01),
+                    (FURY_REG_DIRECTION, direction),
                     (FURY_REG_DELAY, 0),
+                    (FURY_REG_LENGTH, 7),
                     (FURY_REG_SPEED, speed_byte),
                     (FURY_REG_BRIGHTNESS, eff_brightness),
                     (FURY_REG_NUM_COLORS, 1),

@@ -795,7 +795,7 @@ fn run_app(
             opened = true;
             show_window(&home, &mut event_loop)?;
             if !in_tray {
-                backend.stop_current();
+                backend.quit();
                 return Ok(());
             }
         }

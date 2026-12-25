@@ -1,5 +1,7 @@
 pub mod asrock;
 pub mod asus;
+pub mod effects;
+pub mod engine;
 pub mod fury;
 pub mod gigabyte;
 pub mod msi;
@@ -7,13 +9,55 @@ pub mod msi;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RgbEffect {
+    #[default]
     Static,
     Breathing,
     Rainbow,
     Off,
+    /// Una luz con cola da vueltas alrededor del ventilador.
+    Spin,
+    /// Dos luces enfrentadas, cada una con su color.
+    DoubleSpin,
+    RainbowSpin,
+}
+
+impl RgbEffect {
+    /// Lo calcula el programa cuadro a cuadro; los demás los hace el propio aparato.
+    pub fn animated(self) -> bool {
+        self.basic() != self
+    }
+
+    /// El efecto más parecido de los que entienden todos los aparatos.
+    pub fn basic(self) -> Self {
+        match self {
+            Self::Static | Self::Breathing | Self::Rainbow | Self::Off => self,
+            Self::Spin | Self::DoubleSpin => Self::Breathing,
+            Self::RainbowSpin => Self::Rainbow,
+        }
+    }
+
+    pub fn uses_color(self) -> bool {
+        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Off)
+    }
+
+    pub fn uses_second_color(self) -> bool {
+        matches!(self, Self::DoubleSpin)
+    }
+
+    pub fn has_direction(self) -> bool {
+        matches!(self, Self::Spin | Self::DoubleSpin | Self::RainbowSpin)
+    }
+}
+
+fn default_color2() -> [u8; 3] {
+    [0x8B, 0x5C, 0xF6]
+}
+
+fn default_leds() -> u8 {
+    8
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,6 +69,30 @@ pub struct RgbApplyParams {
     pub b: u8,
     pub brightness: u8,
     pub speed: u8,
+    #[serde(default = "default_color2")]
+    pub color2: [u8; 3],
+    /// LEDs de cada ventilador, para que la vuelta dure justo un ventilador.
+    #[serde(default = "default_leds")]
+    pub leds: u8,
+    #[serde(default)]
+    pub reverse: bool,
+}
+
+impl Default for RgbApplyParams {
+    fn default() -> Self {
+        Self {
+            zone: None,
+            effect: RgbEffect::Static,
+            r: 0,
+            g: 229,
+            b: 255,
+            brightness: 80,
+            speed: 1,
+            color2: default_color2(),
+            leds: default_leds(),
+            reverse: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +112,33 @@ pub trait RgbBackend: Send + Sync {
     fn probe(&self) -> Vec<RgbDeviceInfo>;
     fn handles(&self, device_id: &str) -> bool;
     fn apply(&self, device_id: &str, params: &RgbApplyParams) -> Result<String>;
+}
+
+impl RgbApplyParams {
+    pub fn color(&self) -> [u8; 3] {
+        [self.r, self.g, self.b]
+    }
+
+    pub fn set_color(&mut self, c: [u8; 3]) {
+        [self.r, self.g, self.b] = c;
+    }
+}
+
+/// Aparato al que se le puede mandar un color distinto para cada LED.
+pub trait Direct: Send {
+    /// Toma el control de la zona (todas, si no se dice cuál).
+    fn enter(&mut self, zone: Option<&str>) -> Result<()>;
+    /// Devuelve el aparato a como estaba antes de `enter`.
+    fn leave(&mut self) -> Result<()>;
+    fn send(&mut self, leds: &[[u8; 3]]) -> Result<()>;
+}
+
+/// `None` si el aparato solo admite sus propios efectos.
+pub fn open_direct(device_id: &str) -> Result<Option<Box<dyn Direct>>> {
+    if device_id.starts_with("msi:") {
+        return Ok(Some(Box::new(msi::MsiDirect::open(device_id)?)));
+    }
+    Ok(None)
 }
 
 fn all_backends() -> Vec<Box<dyn RgbBackend>> {

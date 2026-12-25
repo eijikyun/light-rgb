@@ -46,11 +46,12 @@ impl RgbBackend for AsrockHidBackend {
         let r = (params.r as f32 * scale).round() as u8;
         let g = (params.g as f32 * scale).round() as u8;
         let b = (params.b as f32 * scale).round() as u8;
-        let mode = match params.effect {
+        let mode = match params.effect.basic() {
             RgbEffect::Off => 0x00,
             RgbEffect::Static => 0x01,
             RgbEffect::Breathing => 0x02,
             RgbEffect::Rainbow => 0x07,
+            _ => unreachable!("basic() solo da los de arriba"),
         };
 
         let mut pkt = [0u8; 65];

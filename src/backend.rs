@@ -9,7 +9,7 @@ use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
 use crate::hid::UsbError;
 use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel};
-use crate::rgb::{self, RgbApplyParams, RgbDeviceInfo, RgbEffect};
+use crate::rgb::{self, engine::Engine, RgbApplyParams, RgbDeviceInfo, RgbEffect};
 use crate::system;
 use crate::tts::{self, Tts};
 use crate::vdd::{self, VddStatus};
@@ -126,6 +126,7 @@ pub struct Backend {
     voice: VoiceController,
     tts: Tts,
     pub events: EventSink,
+    rgb: Engine,
     /// Órdenes de hardware y perfil, en orden y de una en una.
     jobs: Sender<Job>,
     /// Órdenes de voz; van aparte porque pueden esperar a una transcripción.
@@ -175,6 +176,7 @@ impl Backend {
             voice: VoiceController::new(),
             tts: Tts::default(),
             events,
+            rgb: Engine::new(live),
             jobs,
             voice_jobs,
             busy: AtomicUsize::new(0),
@@ -235,10 +237,7 @@ impl Backend {
             if let Some(lcd) = prof.lcd {
                 let _ = b.start_lcd(lcd);
             }
-            for (id, params) in prof.rgb {
-                let _ = rgb::apply_to_device(&id, &params);
-            }
-            rgb::fury::release();
+            b.restore_rgb(&prof.rgb);
         });
         let pet = self.profile().pet;
         if pet.voice_wake && !pet.no_ai {
@@ -263,11 +262,14 @@ impl Backend {
         self.job(move |b| {
             // Va en la cola del hardware para no cortar una escritura en la RAM.
             b.stop_current();
+            b.rgb.stop(false);
             let _ = ready.send(());
-            if resumed.recv().is_ok()
-                && let Some(lcd) = b.profile().lcd
-            {
-                let _ = b.start_lcd(lcd);
+            if resumed.recv().is_ok() {
+                let prof = b.profile();
+                if let Some(lcd) = prof.lcd {
+                    let _ = b.start_lcd(lcd);
+                }
+                b.restore_rgb(&prof.rgb);
             }
         });
         let _ = is_ready.recv();
@@ -282,6 +284,20 @@ impl Backend {
         self.refresh();
         self.refresh_mics();
         self.detached(|b| b.events.send(UiEvent::Voices(tts::list_voices())));
+    }
+
+    fn restore_rgb(&self, states: &HashMap<String, RgbApplyParams>) {
+        for (id, params) in states {
+            if let Err(e) = self.rgb.apply(id, params) {
+                self.events.log(format!("{id}: {e}"), true);
+            }
+        }
+    }
+
+    /// Al salir del todo: la pantalla se suelta y las luces siguen con un efecto del propio aparato.
+    pub fn quit(&self) {
+        self.stop_current();
+        self.rgb.stop(true);
     }
 
     /* ---------------------------- Pantalla LCD ---------------------------- */
@@ -471,17 +487,16 @@ impl Backend {
 
     fn rgb_states(&self) -> HashMap<String, RgbApplyParams> {
         let mut map = self.profile().rgb;
+        // Los efectos nuevos no se distinguen leyendo la RAM: manda lo guardado.
+        if map.get("fury:smbus").is_some_and(|p| p.effect.animated()) {
+            return map;
+        }
         if let Some(live) = rgb::fury::read_current_state() {
             map.insert("fury:smbus".into(), live);
         } else {
             map.entry("fury:smbus".into()).or_insert(RgbApplyParams {
-                zone: None,
                 effect: RgbEffect::Off,
-                r: 0,
-                g: 229,
-                b: 255,
-                brightness: 80,
-                speed: 1,
+                ..Default::default()
             });
         }
         map
@@ -493,7 +508,7 @@ impl Backend {
             let mut msgs = Vec::new();
             let mut errors = Vec::new();
             for id in ids {
-                match rgb::apply_to_device(&id, &params) {
+                match b.rgb.apply(&id, &params) {
                     Ok(msg) => {
                         ok.push(id);
                         msgs.push(msg);
@@ -605,11 +620,7 @@ impl Backend {
                     Err(e) => b.events.log(e, true),
                 }
             }
-            for (id, params) in &preset.rgb {
-                if let Err(e) = rgb::apply_to_device(id, params) {
-                    b.events.log(format!("{id}: {e}"), true);
-                }
-            }
+            b.restore_rgb(&preset.rgb);
             b.send_presets();
             b.events.feedback(Ok(format!("Perfil \"{}\" aplicado.", preset.name)));
             b.events.send(UiEvent::PresetApplied(Box::new(preset)));

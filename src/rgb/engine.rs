@@ -1,0 +1,202 @@
+//! Hilo que maneja los aparatos RGB. Los efectos que ya trae cada aparato se mandan una vez; los que
+//! calcula el programa se envían cuadro a cuadro. Si no hay ninguno de estos, el hilo duerme.
+
+use super::{Direct, RgbApplyParams, effects, fury};
+use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+
+/// 20 cuadros por segundo: el giro se ve continuo porque la luz se reparte entre LEDs vecinos.
+const FRAME: Duration = Duration::from_millis(50);
+/// Abrir un aparato recorre todos los USB, así que tras un fallo no se insiste.
+const RETRY: Duration = Duration::from_secs(30);
+/// Un parón así solo ocurre al suspender el equipo, y entonces la placa olvida el modo.
+const SUSPENDED: Duration = Duration::from_secs(4);
+/// Tiempo sin tocar la RAM antes de cerrar PawnIO, que ocupa 6 MB.
+const KEEP_BUS: Duration = Duration::from_secs(10);
+
+pub type Reply = Result<String, String>;
+
+enum Cmd {
+    Apply(String, RgbApplyParams, Sender<Reply>),
+    Stop { lights_on: bool, done: Sender<()> },
+}
+
+pub struct Engine {
+    tx: Sender<Cmd>,
+}
+
+impl Engine {
+    /// En las pruebas (`live` en falso) nadie atiende las órdenes.
+    pub fn new(live: bool) -> Self {
+        let (tx, rx) = channel();
+        if live {
+            std::thread::spawn(move || Worker::default().run(rx));
+        }
+        Self { tx }
+    }
+
+    pub fn apply(&self, id: &str, params: &RgbApplyParams) -> Reply {
+        let (tx, rx) = channel();
+        let _ = self.tx.send(Cmd::Apply(id.into(), params.clone(), tx));
+        rx.recv().unwrap_or_else(|_| Err("El control RGB no responde".into()))
+    }
+
+    /// Deja de animar. Con `lights_on` pasa cada aparato a un efecto propio parecido, para que las
+    /// luces no se queden congeladas al cerrar el programa.
+    pub fn stop(&self, lights_on: bool) {
+        let (done, rx) = channel();
+        let _ = self.tx.send(Cmd::Stop { lights_on, done });
+        let _ = rx.recv_timeout(Duration::from_secs(3));
+    }
+}
+
+struct Slot {
+    params: RgbApplyParams,
+    direct: Option<Box<dyn Direct>>,
+    last: Vec<[u8; 3]>,
+    retry_at: Instant,
+}
+
+#[derive(Default)]
+struct Worker {
+    slots: BTreeMap<String, Slot>,
+    frame: Vec<[u8; 3]>,
+    bus_used: Option<Instant>,
+}
+
+impl Worker {
+    fn run(mut self, rx: Receiver<Cmd>) {
+        let start = Instant::now();
+        let mut next = start;
+        loop {
+            let cmd = if !self.slots.is_empty() {
+                rx.recv_timeout(next.saturating_duration_since(Instant::now()))
+            } else if let Some(used) = self.bus_used {
+                rx.recv_timeout(KEEP_BUS.saturating_sub(used.elapsed()))
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match cmd {
+                Ok(Cmd::Apply(id, params, reply)) => {
+                    let _ = reply.send(self.apply(id, params));
+                }
+                Ok(Cmd::Stop { lights_on, done }) => {
+                    self.stop(lights_on);
+                    let _ = done.send(());
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    if now.saturating_duration_since(next) > SUSPENDED {
+                        self.slots.values_mut().for_each(|s| s.direct = None);
+                    }
+                    self.draw((now - start).as_secs_f64());
+                    next = (next + FRAME).max(now);
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if self.bus_used.is_some_and(|t| t.elapsed() >= KEEP_BUS) {
+                fury::release();
+                self.bus_used = None;
+            }
+        }
+    }
+
+    fn apply(&mut self, id: String, params: RgbApplyParams) -> Reply {
+        // Se reutiliza la conexión abierta: así cambiar de efecto no vuelve a recorrer los USB.
+        let open = self.slots.remove(&id).and_then(|s| s.direct);
+        if params.effect.animated() {
+            let direct = match open {
+                Some(d) => Some(d),
+                None => super::open_direct(&id).map_err(|e| e.to_string())?,
+            };
+            if let Some(mut direct) = direct {
+                direct.enter(params.zone.as_deref()).map_err(|e| e.to_string())?;
+                let slot = Slot { params, direct: Some(direct), last: Vec::new(), retry_at: Instant::now() };
+                self.slots.insert(id, slot);
+                return Ok("Efecto animado en marcha".into());
+            }
+        } else if let Some(mut direct) = open {
+            let _ = direct.leave();
+        }
+        if id.starts_with("fury:") {
+            self.bus_used = Some(Instant::now());
+        }
+        super::apply_to_device(&id, &params).map_err(|e| e.to_string())
+    }
+
+    fn draw(&mut self, t: f64) {
+        for (id, slot) in &mut self.slots {
+            if slot.direct.is_none() {
+                if Instant::now() < slot.retry_at {
+                    continue;
+                }
+                slot.retry_at = Instant::now() + RETRY;
+                slot.last.clear();
+                slot.direct = super::open_direct(id).ok().flatten();
+                if slot.direct.as_mut().is_some_and(|d| d.enter(slot.params.zone.as_deref()).is_err()) {
+                    slot.direct = None;
+                }
+            }
+            let Some(direct) = &mut slot.direct else { continue };
+            effects::frame(&slot.params, t, &mut self.frame);
+            if self.frame != slot.last {
+                if direct.send(&self.frame).is_err() {
+                    slot.direct = None;
+                    slot.retry_at = Instant::now() + RETRY;
+                    continue;
+                }
+                slot.last.clone_from(&self.frame);
+            }
+        }
+    }
+
+    fn stop(&mut self, lights_on: bool) {
+        for (id, mut slot) in std::mem::take(&mut self.slots) {
+            if let Some(mut direct) = slot.direct.take()
+                && lights_on
+            {
+                let _ = direct.leave();
+                drop(direct);
+                let _ = super::apply_to_device(&id, &slot.params);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rgb::{RgbEffect, msi::MsiDirect};
+
+    fn cpu() -> Duration {
+        use windows::Win32::{Foundation::FILETIME, System::Threading::*};
+        let mut t = [FILETIME::default(); 4];
+        let [a, b, k, u] = &mut t;
+        unsafe { GetProcessTimes(GetCurrentProcess(), a, b, k, u) }.unwrap();
+        let ns = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) * 100;
+        Duration::from_nanos(ns(t[2]) + ns(t[3]))
+    }
+
+    /// Hace girar la luz de los ventiladores de una placa MSI y la deja como estaba.
+    #[test]
+    #[ignore = "cambia las luces de este PC"]
+    fn giro_en_la_placa() {
+        const BOARD: &str = "msi:0db0:0076";
+        let before = MsiDirect::open(BOARD).unwrap().config().unwrap();
+        let mut w = Worker::default();
+        let p = RgbApplyParams { effect: RgbEffect::Spin, brightness: 60, ..Default::default() };
+        w.apply(BOARD.into(), p).unwrap();
+        let (start, used) = (Instant::now(), cpu());
+        for i in 0..160 {
+            w.draw(start.elapsed().as_secs_f64());
+            assert!(w.slots[BOARD].direct.is_some(), "la placa rechazó el cuadro {i}");
+            std::thread::sleep((FRAME * (i + 1)).saturating_sub(start.elapsed()));
+        }
+        eprintln!("{:.2} % de un núcleo", (cpu() - used).as_secs_f64() / start.elapsed().as_secs_f64() * 100.0);
+        let during = MsiDirect::open(BOARD).unwrap().raw_config().unwrap();
+        eprintln!("durante: {:02x?}", &during[31..53]);
+        w.slots.get_mut(BOARD).unwrap().direct.as_mut().unwrap().leave().unwrap();
+        assert_eq!(MsiDirect::open(BOARD).unwrap().raw_config().unwrap(), before);
+    }
+}
