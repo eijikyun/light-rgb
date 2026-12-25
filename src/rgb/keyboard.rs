@@ -59,9 +59,9 @@ const PAUSE: Duration = Duration::from_millis(5);
 /// Sin este respiro entre paquetes rechaza uno de cada tres cuadros.
 const PACKET_PAUSE: Duration = Duration::from_millis(1);
 
-/// Si no cambia nada, el cuadro se repite cada tanto: así se recupera si alguien toca la luz con Fn y se
-/// sabe si se ha desenchufado.
-const REPEAT: Duration = Duration::from_secs(5);
+/// Cada cuánto se mira si sigue enchufado cuando no hay nada que mandar. El color no se repite: al recibir
+/// un cuadro tras un rato quieto, el teclado parpadea.
+const CHECK: Duration = Duration::from_secs(5);
 
 struct Keyboard {
     dev: HidDevice,
@@ -159,20 +159,20 @@ impl KeyboardDirect {
 }
 
 fn serve(keyboard: &Keyboard, (desk, bell): &(Mutex<Desk>, Condvar)) -> Result<()> {
-    let mut last = None;
     loop {
-        let (mut d, _) = bell.wait_timeout_while(desk.lock().unwrap(), REPEAT, |d| d.frame.is_none() && !d.closed).unwrap();
+        let (mut d, _) = bell.wait_timeout_while(desk.lock().unwrap(), CHECK, |d| d.frame.is_none() && !d.closed).unwrap();
         // Al cerrar, antes se manda lo que quede.
         if d.closed && d.frame.is_none() {
             return Ok(());
         }
-        let frame = d.frame.take().or(last.take());
+        let frame = d.frame.take();
         drop(d);
-        if let Some(frame) = frame {
-            if !keyboard.show(&frame)? {
-                desk.lock().unwrap().frame.get_or_insert_with(|| frame.clone());
-            }
-            last = Some(frame);
+        let Some(frame) = frame else {
+            keyboard.read()?;
+            continue;
+        };
+        if !keyboard.show(&frame)? {
+            desk.lock().unwrap().frame.get_or_insert(frame);
         }
     }
 }
@@ -287,10 +287,14 @@ mod tests {
         assert!(taken > 75 && direct.alive());
         let last: Vec<[u8; 3]> = (0..80).map(|i| [i * 3, 90, 200 - i * 2]).collect();
         direct.send(&last).unwrap();
+        // Quieto no se le manda nada más y el color aguanta.
+        thread::sleep(CHECK * 2 + Duration::from_secs(2));
+        assert!(direct.alive());
         drop(direct);
         thread::sleep(Duration::from_millis(400));
         assert_eq!(Keyboard::open().unwrap().shown().unwrap(), last, "cada tecla enseña su color");
         KeyboardBackend.apply(ID, &RgbApplyParams { r: 255, g: 255, b: 255, brightness: 50, ..Default::default() }).unwrap();
         assert_eq!(Keyboard::open().unwrap().shown().unwrap(), vec![[128; 3]; 80]);
+        KeyboardBackend.apply(ID, &RgbApplyParams { r: 255, g: 0, b: 0, brightness: 35, ..Default::default() }).unwrap();
     }
 }
