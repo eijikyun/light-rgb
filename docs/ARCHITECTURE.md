@@ -86,6 +86,9 @@ La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en o
 | `src/media.rs` | Imágenes, GIF, video y captura de monitor. |
 | `src/pet.rs` | Animaciones de la mascota, detección de programas abiertos y chat con IA. |
 | `src/rgb/` | Un controlador por fabricante. `mod.rs` los reúne y `fury.rs` maneja la RAM. |
+| `src/rgb/engine.rs` | Hilo que habla con los aparatos RGB. Envía los efectos animados cuadro a cuadro y duerme si no hay ninguno. |
+| `src/rgb/effects.rs` | Color de cada LED en cada instante. Lo usan tanto las luces como la vista previa. |
+| `src/rgb/screen.rs` | Lee los colores de la pantalla, ya reducida por la tarjeta gráfica. |
 | `src/voice.rs` | Tecla para hablar, grabación, transcripción y petición de voz a la API. |
 | `src/tts.rs` | Voz de Windows y reproducción del audio. |
 | `src/calendar.rs` | Conexión con Google Calendar. |
@@ -103,9 +106,10 @@ Ejemplo: cambiar el color de la RAM.
 1. Eliges color y efecto en la ventana.
 2. `src/ui/rgb.rs` llama a `apply_rgb`, en `src/backend.rs`, con los dispositivos y el color.
 3. `apply_rgb` pone la orden en una cola. Un hilo aparte las atiende de una en una.
-4. `apply_to_device`, en `src/rgb/mod.rs`, elige el controlador según el identificador (la RAM es `fury:smbus`).
-5. `src/rgb/fury.rs` usa `PawnIOLib.dll` para escribir en los módulos por SMBus.
-6. Si sale bien, guarda el ajuste en `profile.json` y envía un aviso a la ventana.
+4. El hilo de `src/rgb/engine.rs` recibe la orden. Si el efecto es animado y el aparato admite un color por LED, lo dibuja él; si no, sigue con el paso 5.
+5. `apply_to_device`, en `src/rgb/mod.rs`, elige el controlador según el identificador (la RAM es `fury:smbus`).
+6. `src/rgb/fury.rs` usa `PawnIOLib.dll` para escribir en los módulos por SMBus.
+7. Si sale bien, guarda el ajuste en `profile.json` y envía un aviso a la ventana.
 
 Las órdenes de la pantalla (`apply_lcd`) son parecidas, con una diferencia: `backend.rs` arranca un único hilo que sigue enviando cuadros a la pantalla. Una orden nueva detiene el hilo anterior. Se envían como mucho 12 cuadros por segundo. Si falla la conexión USB, el hilo reintenta cada vez más despacio (de 1 a 30 segundos) y lo anota en el registro de actividad.
 

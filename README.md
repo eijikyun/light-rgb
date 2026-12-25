@@ -72,6 +72,11 @@ La memoria con la ventana abierta depende sobre todo del controlador gráfico. L
 ### Iluminación RGB nativa
 - Control directo de módulos DDR5 RGB sobre SMBus mediante el controlador firmado PawnIO, con lectura del estado actual del hardware al abrir la app.
 - Soporte multi-fabricante por USB HID para cabeceras ARGB de placa base.
+- 17 efectos con icono propio, entre ellos el **giro de la luz alrededor de los ventiladores**, fuego, aurora, tormenta y latido.
+- **Creador de efectos** con hasta ocho colores, siete movimientos y vista previa al momento.
+- Modo **Pantalla**: las luces siguen los colores del monitor principal, también en los juegos. Leer la pantalla cuesta 0,15 ms porque la reduce la tarjeta gráfica. Mientras está puesto, el programa ocupa unos 65 MB más.
+- **La mascota puede controlar las luces**: cada expresión trae su color y su efecto, y se elige qué aparatos no debe tocar.
+- Los efectos animados usan entre un 0,2 y un 0,5 % de un núcleo. Funcionan LED a LED en placas MSI; la RAM usa sus propias animaciones y las demás marcas, el efecto propio más parecido.
 - Vista previa fiel por componente con zonas LED mapeadas en tiempo real, sin gastar en dibujarla cuando la ventana está cerrada.
 
 ## Requisitos para compilar
@@ -120,7 +125,8 @@ Si prefieres compilar sin variables de entorno, puedes introducir tu **Client ID
 - `src/protocol.rs` y `src/hid.rs`: protocolo USB para paneles LCD en RGB565.
 - `src/media.rs`: procesamiento de imágenes, GIFs, video y captura de monitor con cursor en vivo.
 - `src/pet.rs`: motor de animaciones orgánicas, sprites personalizados, detección de ventanas y cliente de IA.
-- `src/rgb/`: controladores nativos para RAM DDR5 y placas base por USB HID.
+- `src/rgb/`: controladores nativos para RAM DDR5 y placas base por USB HID, efectos y color según la pantalla.
+- `ui/assets/icons/`: iconos SVG de los efectos y los aparatos.
 - `src/voice.rs` y `src/tts.rs`: tecla para hablar, transcripción y voz de la mascota.
 - `src/calendar.rs`: conexión con Google Calendar.
 - `src/vdd.rs`: gestión de monitor secundario virtual.
