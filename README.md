@@ -4,7 +4,7 @@
 
 # Light RGB
 
-**Unos 12 MB de memoria en segundo plano, con la pantalla LCD en marcha.** Aplicación nativa de escritorio para Windows escrita por completo en Rust, con interfaz en [egui](https://github.com/emilk/egui) y sin navegador web, para controlar pantallas LCD USB de enfriamiento líquido, iluminación RGB de memoria RAM DDR5, ventiladores ARGB de placa base y una mascota interactiva con inteligencia artificial.
+**Unos 5 MB de memoria y un 1 % de un núcleo en segundo plano, con la pantalla LCD en marcha.** Aplicación nativa de escritorio para Windows escrita por completo en Rust, con interfaz en [egui](https://github.com/emilk/egui) y sin navegador web, para controlar pantallas LCD USB de enfriamiento líquido, iluminación RGB de memoria RAM DDR5, ventiladores ARGB de placa base y una mascota interactiva con inteligencia artificial.
 
 Nació para reemplazar varios programas pesados en segundo plano con una sola herramienta ligera, sin procesos innecesarios y con control directo sobre el hardware.
 
@@ -14,25 +14,28 @@ Medido en un mismo PC, con una mascota animada en la pantalla LCD:
 
 | | Antes de optimizar | Ahora |
 | --- | --- | --- |
-| Memoria en la bandeja | 231 MB | **12 MB** |
-| Procesador en la bandeja | 8,0 % de un núcleo | **2,5 – 3,7 % de un núcleo** (menos del 0,4 % del procesador) |
-| Memoria con la ventana abierta | 232 MB | 170 MB |
-| Procesador con la ventana abierta | 7,4 % de un núcleo | 2,7 % de un núcleo |
-| Ejecutable | 14,8 MB | 13,5 MB, un solo archivo |
+| Memoria en la bandeja | 231 MB | **5 MB** |
+| Procesador en la bandeja | 8,0 % de un núcleo | **1 % de un núcleo** (menos del 0,1 % del procesador) |
+| Memoria con la ventana abierta | 232 MB | 168 MB |
+| Procesador con la ventana abierta | 7,4 % de un núcleo | 1,8 % de un núcleo |
+| Enviar una imagen a la pantalla LCD | 80 ms | 43 ms |
+| Ejecutable | 14,8 MB | 13,3 MB, un solo archivo |
 
 Cómo se consigue:
 
 - **La ventana solo existe mientras se ve.** Al cerrarla se destruye junto con el motor gráfico, y a los pocos segundos una copia limpia del programa sigue con el trabajo desde la bandeja.
+- **Habla con la pantalla sin intermediarios.** Entrega a Windows los trozos de cada imagen en tandas de 32, en vez de esperar uno a uno los 301.
+- **Suelta lo que no usa.** La librería que controla la RAM se cierra después de aplicar los colores al arrancar.
 - **Un cuadro que no cambia no se dibuja ni se envía de nuevo**, salvo un aviso cada segundo y medio para que la pantalla no se apague.
-- **Las animaciones se guardan al tamaño al que se ven**, y solo la que está en uso.
+- **Las animaciones se guardan al tamaño y con los colores que muestra la pantalla**, y solo la que está en uso.
 - **El mini monitor pide a Windows la imagen ya reducida**, en vez de copiar el monitor entero en cada cuadro.
 
 ### Comparación con otros programas
 
 | | Light RGB | [OpenRGB](https://openrgb.org) | [SignalRGB](https://signalrgb.com) |
 | --- | --- | --- | --- |
-| Memoria en segundo plano | 12 MB, medido | Menos de 20 MB, según [un análisis](https://www.s-config.com/corsair-bad-at-software/) | 350 – 400 MB al arrancar, según [un usuario](https://forum.signalrgb.com/t/signal-still-has-a-big-memory-leak-issue/8990); 400 – 1200 MB es normal, según una respuesta en ese mismo hilo |
-| Procesador | 2,5 – 3,7 % de un núcleo, medido | Menos del 1 % en total, según [una comparativa](https://aurasync.net/openrgb-vs-signalrgb/) | Del 10 al 32 %, en [quejas de usuarios](https://forum.signalrgb.com/t/high-cpu-usage-from-qtwebengine-signal/3132) de 2024 |
+| Memoria en segundo plano | 5 MB, medido | Menos de 20 MB, según [un análisis](https://www.s-config.com/corsair-bad-at-software/) | 350 – 400 MB al arrancar, según [un usuario](https://forum.signalrgb.com/t/signal-still-has-a-big-memory-leak-issue/8990); 400 – 1200 MB es normal, según una respuesta en ese mismo hilo |
+| Procesador | 1 % de un núcleo, medido | Menos del 1 % en total, según [una comparativa](https://aurasync.net/openrgb-vs-signalrgb/) | Del 10 al 32 %, en [quejas de usuarios](https://forum.signalrgb.com/t/high-cpu-usage-from-qtwebengine-signal/3132) de 2024 |
 | Dispositivos compatibles | Pocos: RAM Kingston FURY DDR5, placas MSI, ASUS, Gigabyte y ASRock, y una pantalla LCD | Muchos, de muchas marcas | Más de 6000, según su web |
 | Mascota con IA para pantalla LCD | Sí | No figura entre sus funciones | No figura entre sus funciones |
 | Sistemas | Windows | Windows, Linux y macOS | Windows y Linux (beta) |
@@ -43,7 +46,7 @@ Cómo se consigue:
 <details>
 <summary>Cómo se midió</summary>
 
-Windows 11, Ryzen 5 9600X (6 núcleos, 12 hilos) y GeForce RTX 5060, el 25 de diciembre de 2026. Memoria privada del proceso y tiempo de procesador durante 8 segundos por medida, con una repetición de 30 segundos en la bandeja. La pantalla LCD de 240×320 mostraba una mascota con GIF.
+Windows 11, Ryzen 5 9600X (6 núcleos, 12 hilos) y GeForce RTX 5060, el 25 de diciembre de 2026. Memoria privada del proceso y uso de procesador durante 8 segundos por medida; la versión actual se midió 15 segundos en la bandeja, contando ciclos de procesador. Como referencia, un programa sencillo de Windows (el Mapa de caracteres) ocupa 4,6 MB en el mismo equipo. La pantalla LCD de 240×320 mostraba una mascota con GIF.
 
 RivaTuner Statistics Server estaba abierto. Añade unos 50 MB a cualquier programa que cargue OpenGL, así que esos 50 MB están en todas las cifras menos en las de la bandeja de la versión actual, que ya no lo carga. Sin RivaTuner, la versión anterior habría usado unos 180 MB en la bandeja.
 
@@ -114,7 +117,7 @@ Si prefieres compilar sin variables de entorno, puedes introducir tu **Client ID
 
 - `src/ui/`: ventana dibujada con egui (pantalla, RGB, mascota, ajustes y bandeja).
 - `src/backend.rs`: estado de la aplicación y trabajo en segundo plano.
-- `src/protocol.rs`: protocolo USB para paneles LCD en RGB565.
+- `src/protocol.rs` y `src/hid.rs`: protocolo USB para paneles LCD en RGB565.
 - `src/media.rs`: procesamiento de imágenes, GIFs, video y captura de monitor con cursor en vivo.
 - `src/pet.rs`: motor de animaciones orgánicas, sprites personalizados, detección de ventanas y cliente de IA.
 - `src/rgb/`: controladores nativos para RAM DDR5 y placas base por USB HID.

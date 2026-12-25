@@ -7,6 +7,7 @@ use crate::config::{CalendarConfig, PetConfig, PetLayout, SavedLcd, SavedProfile
 use crate::lcd_guard::{LcdGuard, MAX_FAILURES, PAUSED_LABEL};
 use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
+use crate::hid::UsbError;
 use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel};
 use crate::rgb::{self, RgbApplyParams, RgbDeviceInfo, RgbEffect};
 use crate::system;
@@ -237,6 +238,7 @@ impl Backend {
             for (id, params) in prof.rgb {
                 let _ = rgb::apply_to_device(&id, &params);
             }
+            rgb::fury::release();
         });
         if self.profile().pet.voice_wake {
             self.set_voice_hotkey(true);
@@ -328,7 +330,7 @@ impl Backend {
                 }
                 failures = if connected && since.elapsed() >= STABLE { 1 } else { failures + 1 };
                 // Un archivo dañado o un monitor que ya no existe no son culpa de la conexión.
-                let lost = !connected || err.chain().any(|c| c.is::<rusb::Error>());
+                let lost = !connected || err.chain().any(|c| c.is::<UsbError>());
                 if failures == MAX_FAILURES && was_connected && lost && guard.pause(&events) {
                     continue;
                 }

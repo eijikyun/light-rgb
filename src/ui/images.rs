@@ -66,9 +66,10 @@ fn load(key: &Key) -> Option<Frames> {
         Key::Media(path) => {
             let gif = Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
             let max = if gif { GIF_MAX } else { MEDIA_MAX };
-            let sprite = pet::load_sprite_asset(Path::new(path), |w, h| {
-                let k = max as f32 / w.max(h) as f32;
-                ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
+            let sprite = pet::load_sprite_asset(Path::new(path), |img| {
+                let (w, h) = img.dimensions();
+                let k = (max as f32 / w.max(h) as f32).min(1.0);
+                pet::resize_to(img, ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32))
             })?;
             Some(sprite.frames.iter().map(|(img, end)| (to_color_image(img), *end)).collect())
         }

@@ -10,7 +10,7 @@ mod tray;
 mod widgets;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::backend::{Backend, EventSink, PickTarget, UiEvent};
 use crate::calendar;

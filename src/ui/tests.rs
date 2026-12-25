@@ -49,9 +49,6 @@ fn open(size: [f32; 2], lcd: bool) -> (Harness<'static, App>, Sender<UiEvent>) {
         app
     });
     let info = DeviceInfo {
-        interface_num: 0,
-        ep_in: 0x81,
-        ep_out: 2,
         pm: 0,
         sub: 58,
         serial_hex: String::new(),
@@ -292,7 +289,7 @@ fn la_vista_previa_coincide_con_la_pantalla() {
 
 /// Memoria privada (MB) y procesador usado (ms) por este proceso.
 #[cfg(windows)]
-fn usage() -> (f32, u64) {
+pub(crate) fn usage() -> (f32, u64) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetProcessTimes(p: isize, a: *mut u64, b: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;

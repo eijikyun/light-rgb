@@ -1,6 +1,6 @@
 use crate::protocol::{
-    FrameFormat, ImageTransform, MAX_FPS, ThermalrightLcd, apply_rotation, build_packet_from_image,
-    build_rgb565_packet_from_rgb24, build_rgb565_packet_from_rgba32, prepare_image_for_panel,
+    FrameFormat, ImageTransform, MAX_FPS, ThermalrightLcd, build_packet_from_image,
+    build_rgb565_packet_from_rgb24, pack_rgba, prepare_image_for_panel,
 };
 use anyhow::{Context, Result, bail};
 use image::codecs::gif::GifDecoder;
@@ -420,7 +420,6 @@ pub fn stream_monitor(
     let frame_interval = Duration::from_secs_f64(1.0 / fps as f64);
     let keepalive = Duration::from_millis(1500);
     let mut usb_packet = Vec::new();
-    let mut last_packet: Vec<u8> = Vec::new();
     let mut last_sent = Instant::now() - keepalive;
 
     // Zona que se copia, en píxeles del monitor
@@ -449,19 +448,9 @@ pub fn stream_monitor(
             }
         }
 
-        let final_rgba = if rotate != 0 {
-            apply_rotation(DynamicImage::ImageRgba8(logical_rgba), rotate).to_rgba8()
-        } else {
-            logical_rgba
-        };
-
-        build_rgb565_packet_from_rgba32(final_rgba.as_raw(), width, height, false, &mut usb_packet);
-
-        // Solo transmite por USB HID cuando el cuadro cambió o toca keepalive (evita saturar el teclado HID)
-        if usb_packet != last_packet || last_sent.elapsed() >= keepalive {
+        // Solo transmite cuando el cuadro cambió o toca keepalive (evita saturar el teclado HID)
+        if pack_rgba(&logical_rgba, rotate, &mut usb_packet) || last_sent.elapsed() >= keepalive {
             lcd.send_packet(&usb_packet)?;
-            last_packet.clear();
-            last_packet.extend_from_slice(&usb_packet);
             last_sent = Instant::now();
         }
 

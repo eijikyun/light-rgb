@@ -116,9 +116,9 @@ mod win {
             .args(["--minimized", "--relay"])
             .stdin(std::process::Stdio::piped())
             .spawn()
-            .and_then(|mut child| match child.stdin.take() {
-                Some(mut pipe) => pipe.write_all(state.as_bytes()),
-                None => Ok(()),
+            .map(|mut child| {
+                // La copia ya está en marcha: si no llega a leer el estado, sigue con el perfil guardado.
+                let _ = child.stdin.take().map(|mut pipe| pipe.write_all(state.as_bytes()));
             });
         if started.is_err() {
             acquire_or_focus();

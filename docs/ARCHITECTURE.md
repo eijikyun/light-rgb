@@ -49,7 +49,7 @@ flowchart TB
     tray --> main
     main --> lcd
     lcd --> proto
-    proto -- "USB (rusb / libusb)" --> pantalla
+    proto -- "USB HID (src/hid.rs)" --> pantalla
     lcd -- "solo video" --> ffmpeg
     main --> rgb
     rgb -- "SMBus (PawnIO)" --> ram
@@ -81,7 +81,8 @@ La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en o
 | `src/backend.rs` | Estado, hilo de la pantalla, perfiles, chat y avisos. |
 | `src/system.rs` | Instancia única, inicio con Windows, traer la ventana al frente y relevo de proceso. |
 | `src/lcd_guard.rs` | Pausa la pantalla cuando falla durante un juego. |
-| `src/protocol.rs` | Abre la pantalla, hace el saludo inicial y envía los paquetes (RGB565). |
+| `src/protocol.rs` | Abre la pantalla, hace el saludo inicial y convierte las imágenes a paquetes (RGB565). |
+| `src/hid.rs` | Encuentra la pantalla en Windows y le escribe los paquetes, en tandas de 32 trozos. |
 | `src/media.rs` | Imágenes, GIF, video y captura de monitor. |
 | `src/pet.rs` | Animaciones de la mascota, detección de programas abiertos y chat con IA. |
 | `src/rgb/` | Un controlador por fabricante. `mod.rs` los reúne y `fury.rs` maneja la RAM. |
@@ -106,7 +107,7 @@ Ejemplo: cambiar el color de la RAM.
 5. `src/rgb/fury.rs` usa `PawnIOLib.dll` para escribir en los módulos por SMBus.
 6. Si sale bien, guarda el ajuste en `profile.json` y envía un aviso a la ventana.
 
-Las órdenes de la pantalla (`apply_lcd`) son parecidas, con una diferencia: `backend.rs` arranca un único hilo que sigue enviando cuadros a la pantalla. Una orden nueva detiene el hilo anterior. La pantalla admite unos 12 cuadros por segundo. Si falla la conexión USB, el hilo reintenta cada vez más despacio (de 1 a 30 segundos) y lo anota en el registro de actividad.
+Las órdenes de la pantalla (`apply_lcd`) son parecidas, con una diferencia: `backend.rs` arranca un único hilo que sigue enviando cuadros a la pantalla. Una orden nueva detiene el hilo anterior. Se envían como mucho 12 cuadros por segundo. Si falla la conexión USB, el hilo reintenta cada vez más despacio (de 1 a 30 segundos) y lo anota en el registro de actividad.
 
 Si la pantalla falla tres veces seguidas con un juego conocido abierto, `src/lcd_guard.rs` la desactiva en Windows y la vuelve a activar unos 10 segundos después de cerrar el juego. Mientras tanto existe el archivo `lcd-en-pausa` junto a `profile.json`; si la aplicación se cierra antes, la reactiva la próxima vez que se abra.
 
@@ -117,6 +118,8 @@ Al abrir la aplicación se vuelve a aplicar lo guardado. Cerrar la ventana la de
 `run_app`, en `src/ui/mod.rs`, alterna dos estados: con ventana (`InWindow`, dibujada por eframe) y sin ella (`InTray`, que solo espera avisos). Los datos de la aplicación (`App`) pasan de un estado al otro; las imágenes, las letras y el motor gráfico no.
 
 El controlador gráfico no devuelve toda su memoria al cerrar la ventana. Por eso, 10 segundos después y si no hay nada a medias, el programa arranca una copia de sí mismo con `--minimized --relay`, le pasa el registro, el chat y lo elegido en la ventana (`Session`) y se cierra. La pantalla LCD se reconecta en ese momento. OpenGL se enlaza con carga diferida (`build.rs`), así que la copia nueva no lo carga hasta que se abre la ventana.
+
+`PawnIOLib.dll` carga una copia del núcleo de Windows que ocupa 6 MB. Por eso, tras aplicar los colores guardados al arrancar, `fury::release` la cierra; se vuelve a abrir sola cuando hace falta.
 
 ## Ejecutar, compilar y distribuir
 

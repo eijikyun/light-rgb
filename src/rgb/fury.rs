@@ -66,6 +66,12 @@ fn smbus_mutex() -> &'static Mutex<Option<PawnIoSmbus>> {
     SMBUS_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+/// Cierra PawnIO hasta que vuelva a hacer falta. Su librería carga una copia del núcleo de Windows
+/// (6 MB), más de lo que ocupa el resto del programa en la bandeja.
+pub fn release() {
+    *smbus_mutex().lock().unwrap() = None;
+}
+
 impl PawnIoSmbus {
     fn open_piix4() -> Result<Self> {
         let dll_path = Path::new(r"C:\Program Files\PawnIO\PawnIOLib.dll");

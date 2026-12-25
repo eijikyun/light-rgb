@@ -1,6 +1,6 @@
+use crate::hid::{self, CHUNK, HidPipe};
 use anyhow::{Context, Result, bail};
-use image::{DynamicImage, ImageFormat, imageops::FilterType};
-use rusb::{Context as UsbContext, DeviceHandle, Direction, TransferType, UsbContext as _};
+use image::{DynamicImage, ImageFormat, RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::time::Duration;
@@ -8,8 +8,9 @@ use std::time::Duration;
 pub const VID: u16 = 0x0416; // 1046 (Winbond / Thermalright USBDISPLAY)
 pub const PID: u16 = 0x5302; // 21250
 pub const MAGIC: [u8; 4] = [0xDA, 0xDB, 0xDC, 0xDD];
-pub const PACKET_ALIGN: usize = 512;
-/// La pantalla tarda unos 80 ms en recibir un cuadro: pedir más solo acumula retraso y ocupa el USB.
+/// Trozos en marcha a la vez al enviar un cuadro.
+const QUEUE: usize = 32;
+/// La pantalla tarda unos 43 ms en recibir un cuadro. Se deja margen para no ocupar el USB sin parar.
 pub const MAX_FPS: u32 = 12;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -54,9 +55,6 @@ impl Default for ImageTransform {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceInfo {
-    pub interface_num: u8,
-    pub ep_in: u8,
-    pub ep_out: u8,
     pub pm: u8,
     pub sub: u8,
     pub serial_hex: String,
@@ -65,125 +63,27 @@ pub struct DeviceInfo {
 }
 
 pub struct ThermalrightLcd {
-    handle: DeviceHandle<UsbContext>,
-    interface_num: u8,
-    ep_in: u8,
-    ep_out: u8,
-    ep_in_type: TransferType,
-    ep_out_type: TransferType,
+    pipe: HidPipe,
 }
 
 impl ThermalrightLcd {
     pub fn open() -> Result<Self> {
-        let context = UsbContext::new().context("No se pudo inicializar libusb")?;
-        let devices = context.devices().context("Error al listar dispositivos USB")?;
-
-        for device in devices.iter() {
-            let desc = match device.device_descriptor() {
-                Ok(d) => d,
-                Err(_) => continue,
-            };
-
-            if desc.vendor_id() != VID || desc.product_id() != PID {
-                continue;
-            }
-
-            let config = device
-                .active_config_descriptor()
-                .or_else(|_| device.config_descriptor(0))
-                .context("No se pudo leer el descriptor de configuración USB")?;
-
-            let mut found_iface = None;
-            for iface in config.interfaces() {
-                for iface_desc in iface.descriptors() {
-                    let mut ep_in = None;
-                    let mut ep_out = None;
-                    for ep in iface_desc.endpoint_descriptors() {
-                        if matches!(
-                            ep.transfer_type(),
-                            TransferType::Bulk | TransferType::Interrupt
-                        ) {
-                            match ep.direction() {
-                                Direction::In => ep_in = Some((ep.address(), ep.transfer_type())),
-                                Direction::Out => ep_out = Some((ep.address(), ep.transfer_type())),
-                            }
-                        }
-                    }
-                    if let (Some((i, it)), Some((o, ot))) = (ep_in, ep_out) {
-                        if iface_desc.class_code() != 0x03 || found_iface.is_none() {
-                            found_iface = Some((iface_desc.interface_number(), i, o, it, ot));
-                        }
-                    }
-                }
-            }
-
-            let (interface_num, ep_in, ep_out, ep_in_type, ep_out_type) = found_iface.context(
-                "Dispositivo 0416:5302 encontrado, pero no se halló una interfaz con endpoints IN/OUT",
-            )?;
-
-            let handle = device.open().context(
-                "No se pudo abrir la pantalla 0416:5302. Cierra TRCC si está abierto en segundo plano.",
-            )?;
-
-            handle
-                .claim_interface(interface_num)
-                .with_context(|| format!("No se pudo reclamar la interfaz USB {interface_num}"))?;
-
-            return Ok(Self {
-                handle,
-                interface_num,
-                ep_in,
-                ep_out,
-                ep_in_type,
-                ep_out_type,
-            });
-        }
-
-        bail!("No se encontró ninguna pantalla Thermalright (0416:5302) conectada");
-    }
-
-    fn write_ep(&self, data: &[u8], timeout: Duration) -> Result<usize> {
-        match self.ep_out_type {
-            TransferType::Bulk => self
-                .handle
-                .write_bulk(self.ep_out, data, timeout)
-                .context("Error en Bulk OUT"),
-            TransferType::Interrupt => self
-                .handle
-                .write_interrupt(self.ep_out, data, timeout)
-                .context("Error en Interrupt OUT"),
-            other => bail!("Tipo de transferencia OUT no soportado: {other:?}"),
-        }
-    }
-
-    fn read_ep(&self, buf: &mut [u8], timeout: Duration) -> Result<usize> {
-        match self.ep_in_type {
-            TransferType::Bulk => self
-                .handle
-                .read_bulk(self.ep_in, buf, timeout)
-                .context("Error en Bulk IN"),
-            TransferType::Interrupt => self
-                .handle
-                .read_interrupt(self.ep_in, buf, timeout)
-                .context("Error en Interrupt IN"),
-            other => bail!("Tipo de transferencia IN no soportado: {other:?}"),
-        }
+        let path = hid::find(VID, PID).context("No se encontró ninguna pantalla Thermalright (0416:5302) conectada")?;
+        let pipe = HidPipe::open(&path)
+            .context("No se pudo abrir la pantalla 0416:5302. Cierra TRCC si está abierto en segundo plano.")?;
+        Ok(Self { pipe })
     }
 
     pub fn handshake(&self) -> Result<DeviceInfo> {
-        let mut out_buf = [0u8; 512];
+        let mut out_buf = [0u8; CHUNK];
         out_buf[0..4].copy_from_slice(&MAGIC);
         out_buf[12] = 0x01; // SSCRM_CMD_TYPE_DEV_INFO
 
         let timeout = Duration::from_millis(1000);
-        let written = self.write_ep(&out_buf, timeout)?;
+        self.pipe.write(&out_buf, 1, timeout)?;
 
-        if written < 512 {
-            bail!("Handshake incompleto: se enviaron {written} bytes");
-        }
-
-        let mut in_buf = [0u8; 512];
-        let read = self.read_ep(&mut in_buf, timeout)?;
+        let mut in_buf = [0u8; CHUNK];
+        let read = self.pipe.read(&mut in_buf, timeout)?;
 
         if read < 36 || in_buf[0..4] != MAGIC {
             bail!("Respuesta de handshake inesperada ({read} bytes)");
@@ -205,9 +105,6 @@ impl ThermalrightLcd {
         };
 
         Ok(DeviceInfo {
-            interface_num: self.interface_num,
-            ep_in: self.ep_in,
-            ep_out: self.ep_out,
             pm: in_buf[4],
             sub,
             serial_hex,
@@ -216,56 +113,8 @@ impl ThermalrightLcd {
         })
     }
 
-    pub fn send_packet(&self, packet: &[u8]) -> Result<usize> {
-        let timeout = Duration::from_millis(2000);
-        let mut total_written = 0usize;
-        match self.ep_out_type {
-            TransferType::Interrupt => {
-                for chunk in packet.chunks(PACKET_ALIGN) {
-                    let n = self.write_ep(chunk, timeout)?;
-                    total_written += n;
-                }
-            }
-            TransferType::Bulk => {
-                let mut offset = 0;
-                while offset < packet.len() {
-                    let n = self.write_ep(&packet[offset..], timeout)?;
-                    if n == 0 {
-                        bail!("Transferencia Bulk OUT devolvió 0 bytes");
-                    }
-                    offset += n;
-                    total_written += n;
-                }
-            }
-            other => bail!("Tipo de transferencia no soportado: {other:?}"),
-        }
-        Ok(total_written)
-    }
-
-    #[allow(dead_code)]
-    pub fn send_frame(
-        &self,
-        img: &DynamicImage,
-        width: u16,
-        height: u16,
-        format: FrameFormat,
-        swap_rgb565: bool,
-    ) -> Result<usize> {
-        let packet = build_packet_from_image(
-            img,
-            width,
-            height,
-            format,
-            swap_rgb565,
-            FilterType::Lanczos3,
-        )?;
-        self.send_packet(&packet)
-    }
-}
-
-impl Drop for ThermalrightLcd {
-    fn drop(&mut self) {
-        let _ = self.handle.release_interface(self.interface_num);
+    pub fn send_packet(&self, packet: &[u8]) -> Result<()> {
+        self.pipe.write(packet, QUEUE, Duration::from_secs(2))
     }
 }
 
@@ -390,7 +239,7 @@ pub fn build_rgb565_packet_from_rgb24(
 ) {
     let payload_len = (width as usize) * (height as usize) * 2;
     let total_unpadded = 20 + payload_len;
-    let total_padded = (total_unpadded + PACKET_ALIGN - 1) / PACKET_ALIGN * PACKET_ALIGN;
+    let total_padded = (total_unpadded + CHUNK - 1) / CHUNK * CHUNK;
 
     if out.len() != total_padded {
         out.resize(total_padded, 0);
@@ -415,38 +264,47 @@ pub fn build_rgb565_packet_from_rgb24(
     }
 }
 
-pub fn build_rgb565_packet_from_rgba32(
-    rgba: &[u8],
-    width: u16,
-    height: u16,
-    swap_rgb565: bool,
-    out: &mut Vec<u8>,
-) {
-    let payload_len = (width as usize) * (height as usize) * 2;
-    let total_unpadded = 20 + payload_len;
-    let total_padded = (total_unpadded + PACKET_ALIGN - 1) / PACKET_ALIGN * PACKET_ALIGN;
+/// Gira la imagen y la empaqueta en `out`, todo en una pasada. Devuelve si cambió algún píxel
+/// respecto a lo que ya había en `out`.
+pub fn pack_rgba(img: &RgbaImage, rotate: u16, out: &mut Vec<u8>) -> bool {
+    let (w, h) = (img.width() as isize, img.height() as isize);
+    // Píxel de origen del primer punto, y cuánto avanza por columna y por fila de la pantalla.
+    let (panel_w, panel_h, first, step_x, step_y) = match rotate {
+        90 => (h, w, (h - 1) * w, -w, 1),
+        180 => (w, h, w * h - 1, -1, -w),
+        270 => (h, w, w - 1, w, -1),
+        _ => (w, h, 0, 1, w),
+    };
+    let payload_len = (panel_w * panel_h * 2) as usize;
+    let len = (20 + payload_len).next_multiple_of(CHUNK);
+    let mut changed = out.len() != len;
+    out.resize(len, 0);
+    write_header(&mut out[..20], 1, panel_w as u16, panel_h as u16, payload_len as u32);
 
-    if out.len() != total_padded {
-        out.resize(total_padded, 0);
-    }
-
-    write_header(&mut out[0..20], 1, width, height, payload_len as u32);
-
-    let dst = &mut out[20..20 + payload_len];
-    for (px, dst_chunk) in rgba.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
-        let r = px[0];
-        let g = px[1];
-        let b = px[2];
-        let lo = ((g << 3) & 0xE0) | (b >> 3);
-        let hi = (r & 0xF8) | (g >> 5);
-        if swap_rgb565 {
-            dst_chunk[0] = hi;
-            dst_chunk[1] = lo;
-        } else {
-            dst_chunk[0] = lo;
-            dst_chunk[1] = hi;
+    let (src, _) = img.as_raw().as_chunks::<4>();
+    let (dst, _) = out[20..20 + payload_len].as_chunks_mut::<2>();
+    for (y, row) in dst.chunks_exact_mut(panel_w as usize).enumerate() {
+        let start = first + y as isize * step_y;
+        let mut diff = 0;
+        for (x, px) in row.iter_mut().enumerate() {
+            let new = rgb565(src[(start + x as isize * step_x) as usize]).to_le_bytes();
+            diff |= (px[0] ^ new[0]) | (px[1] ^ new[1]);
+            *px = new;
         }
+        changed |= diff != 0;
     }
+    changed
+}
+
+/// Color de 16 bits, el que usa la pantalla.
+pub fn rgb565([r, g, b, _]: [u8; 4]) -> u16 {
+    (r as u16 >> 3) << 11 | (g as u16 >> 2) << 5 | b as u16 >> 3
+}
+
+/// El color que enseña la pantalla. Volver a pasarlo por `rgb565` da el mismo valor.
+pub fn from_rgb565(c: u16) -> [u8; 4] {
+    let (r, g, b) = ((c >> 11) as u8, (c >> 5) as u8 & 63, c as u8 & 31);
+    [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, 255]
 }
 
 fn write_header(hdr: &mut [u8], format_code: u16, width: u16, height: u16, payload_len: u32) {
@@ -463,7 +321,7 @@ fn write_header(hdr: &mut [u8], format_code: u16, width: u16, height: u16, paylo
 fn pack_header_and_payload(format_code: u16, width: u16, height: u16, payload: &[u8]) -> Vec<u8> {
     let payload_len = payload.len();
     let total_unpadded = 20 + payload_len;
-    let total_padded = (total_unpadded + PACKET_ALIGN - 1) / PACKET_ALIGN * PACKET_ALIGN;
+    let total_padded = (total_unpadded + CHUNK - 1) / CHUNK * CHUNK;
     let mut packet = vec![0u8; total_padded];
     write_header(&mut packet[0..20], format_code, width, height, payload_len as u32);
     packet[20..20 + payload_len].copy_from_slice(payload);
@@ -537,7 +395,6 @@ mod tests {
             true
         };
         let (mut lcd, _) = open().expect("cierra la aplicación");
-        log(format!("abierta: iface {} out {:#x} {:?} in {:#x} {:?}", lcd.interface_num, lcd.ep_out, lcd.ep_out_type, lcd.ep_in, lcd.ep_in_type));
         stream(&lcd, "sin saludo, trozos de 512", 8);
         for gap in [1000u64, 2000, 3500, 6000] {
             std::thread::sleep(Duration::from_millis(gap));
@@ -566,22 +423,42 @@ mod tests {
         stream(&lcd, "cerrar y abrir sin saludo", 4);
     }
 
+    /// Lo que cuesta enviar cuadros según los trozos que hay en marcha a la vez.
     #[test]
     #[ignore = "usa la pantalla real"]
-    fn descriptores_lcd() {
-        for d in UsbContext::new().unwrap().devices().unwrap().iter() {
-            let desc = d.device_descriptor().unwrap();
-            if desc.vendor_id() != VID || desc.product_id() != PID {
-                continue;
+    fn coste_del_envio() {
+        let lcd = ThermalrightLcd::open().expect("cierra la aplicación");
+        let frames: Vec<_> = (0..8).map(|i| frame(i * 30)).collect();
+        for queue in [1, 8, 32, 128, 301, 1, 32] {
+            let (cpu, t0, mut busy) = (crate::ui::tests::usage().1, Instant::now(), Duration::ZERO);
+            const N: usize = 72;
+            for i in 0..N {
+                let t = Instant::now();
+                lcd.pipe.write(&frames[i % 8], queue, Duration::from_secs(2)).unwrap();
+                busy += t.elapsed();
+                std::thread::sleep(Duration::from_millis(83).saturating_sub(t.elapsed()));
             }
-            let c = d.active_config_descriptor().unwrap();
-            eprintln!("velocidad {:?}, usb {:?}, version {:?}, consumo declarado {} mA", d.speed(), desc.usb_version(), desc.device_version(), c.max_power());
-            for i in c.interfaces().flat_map(|i| i.descriptors().collect::<Vec<_>>()) {
-                eprintln!("interfaz {} clase {:#x}", i.interface_number(), i.class_code());
-                for e in i.endpoint_descriptors() {
-                    eprintln!("  {:#x} {:?} max {} intervalo {}", e.address(), e.transfer_type(), e.max_packet_size(), e.interval());
-                }
-            }
+            let pct = (crate::ui::tests::usage().1 - cpu) as f64 / t0.elapsed().as_millis() as f64 * 100.0;
+            eprintln!("{queue:3} a la vez: {:.1} ms por cuadro, {pct:.2}% de un núcleo", busy.as_secs_f64() * 1000.0 / N as f64);
         }
+        eprintln!("saludo final: {:?}", lcd.handshake().map(|d| (d.sub, d.width, d.height)).map_err(|e| format!("{e:#}")));
+    }
+
+    #[test]
+    fn girar_y_empaquetar_da_lo_mismo_que_por_separado() {
+        let img = RgbaImage::from_fn(320, 240, |x, y| image::Rgba([x as u8, y as u8, (x ^ y) as u8, 255]));
+        for rotate in [0, 90, 180, 270] {
+            let turned = apply_rotation(DynamicImage::ImageRgba8(img.clone()), rotate).to_rgb8();
+            let mut want = Vec::new();
+            build_rgb565_packet_from_rgb24(turned.as_raw(), turned.width() as u16, turned.height() as u16, false, &mut want);
+            let mut got = Vec::new();
+            assert!(pack_rgba(&img, rotate, &mut got), "la primera vez siempre cambia");
+            assert!(got == want, "{rotate}");
+            assert!(!pack_rgba(&img, rotate, &mut got), "la misma imagen no cambia");
+            let mut other = img.clone();
+            other.put_pixel(319, 239, image::Rgba([0, 255, 0, 255]));
+            assert!(pack_rgba(&other, rotate, &mut got), "un píxel basta");
+        }
+        assert!((0..=u16::MAX).all(|c| rgb565(from_rgb565(c)) == c));
     }
 }

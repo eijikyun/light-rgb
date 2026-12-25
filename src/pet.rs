@@ -1,11 +1,11 @@
 use crate::config::{PetAppRule, PetConfig, PetLayout};
 use crate::protocol::{
-    ThermalrightLcd, build_rgb565_packet_from_rgba32,
+    ThermalrightLcd, from_rgb565, pack_rgba, rgb565,
 };
 use anyhow::{Context, Result, bail};
 use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
-use image::{AnimationDecoder, Rgba, RgbaImage};
+use image::{AnimationDecoder, Pixel, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -1664,26 +1664,56 @@ fn render_cat_frame(rig: &CatRig, layout: PetLayout, t: f32, w: u32, h: u32) -> 
  * Caché de sprites personalizados (GIF animado o PNG/JPG) dentro del contenedor
  * ========================================================================== */
 
-pub struct CachedSprite {
+pub struct CachedSprite<T = RgbaImage> {
     /// Cada cuadro con el instante en que termina
-    pub frames: Vec<(RgbaImage, Duration)>,
+    pub frames: Vec<(T, Duration)>,
     pub total_nanos: u128,
 }
 
-/// Abre una imagen o un GIF. `fit` da el tamaño al que se va a dibujar: los cuadros más grandes se
-/// reducen según se leen, para no guardar en memoria píxeles que no se van a ver.
-pub fn load_sprite_asset(path: &Path, fit: impl Fn(u32, u32) -> (u32, u32)) -> Option<CachedSprite> {
-    let shrink = |img: RgbaImage| {
-        let (w, h) = fit(img.width(), img.height());
-        if w < img.width() && h < img.height() {
-            image::imageops::resize(&img, w.max(1), h.max(1), FilterType::Triangle)
-        } else {
-            img
+/// Un cuadro sobre el fondo de la pantalla y con sus colores de 16 bits: ocupa la mitad.
+struct PanelFrame {
+    size: (u32, u32),
+    pixels: Vec<u16>,
+}
+
+const BACKGROUND: Rgba<u8> = Rgba([7, 9, 15, 255]);
+
+impl PanelFrame {
+    fn new(mut img: RgbaImage) -> Self {
+        for px in img.pixels_mut() {
+            let mut base = BACKGROUND;
+            base.blend(px);
+            *px = base;
         }
-    };
+        Self { size: img.dimensions(), pixels: img.pixels().map(|p| rgb565(p.0)).collect() }
+    }
+
+    fn draw(&self, img: &mut RgbaImage, x: i64, y: i64) {
+        for (py, row) in self.pixels.chunks_exact(self.size.0 as usize).enumerate() {
+            let y = y + py as i64;
+            if !(0..img.height() as i64).contains(&y) {
+                continue;
+            }
+            let left = (-x).clamp(0, row.len() as i64);
+            let right = (img.width() as i64 - x).clamp(left, row.len() as i64);
+            for px in left..right {
+                img.put_pixel((x + px) as u32, y as u32, Rgba(from_rgb565(row[px as usize])));
+            }
+        }
+    }
+}
+
+/// Lleva la imagen al tamaño al que se va a dibujar.
+pub fn resize_to(img: RgbaImage, (w, h): (u32, u32)) -> RgbaImage {
+    if img.dimensions() == (w, h) { img } else { image::imageops::resize(&img, w.max(1), h.max(1), FilterType::Triangle) }
+}
+
+/// Abre una imagen o un GIF. `keep` convierte cada cuadro según se lee: así no hace falta tener
+/// en memoria la animación entera a tamaño original.
+pub fn load_sprite_asset<T>(path: &Path, keep: impl Fn(RgbaImage) -> T) -> Option<CachedSprite<T>> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
     if ext != "gif" {
-        let img = shrink(image::open(path).ok()?.to_rgba8());
+        let img = keep(image::open(path).ok()?.to_rgba8());
         return Some(CachedSprite { frames: vec![(img, Duration::from_secs(1))], total_nanos: 1_000_000_000 });
     }
 
@@ -1695,7 +1725,7 @@ pub fn load_sprite_asset(path: &Path, fit: impl Fn(u32, u32) -> (u32, u32)) -> O
         let (numer, denom) = f.delay().numer_denom_ms();
         let ms = if denom == 0 || numer == 0 { 50.0 } else { (numer as f32 / denom as f32).max(20.0) };
         cumulative += Duration::from_secs_f32(ms / 1000.0);
-        frames.push((shrink(f.into_buffer()), cumulative));
+        frames.push((keep(f.into_buffer()), cumulative));
     }
     if frames.is_empty() {
         return None;
@@ -1703,7 +1733,7 @@ pub fn load_sprite_asset(path: &Path, fit: impl Fn(u32, u32) -> (u32, u32)) -> O
     Some(CachedSprite { frames, total_nanos: cumulative.as_nanos().max(1) })
 }
 
-impl CachedSprite {
+impl<T> CachedSprite<T> {
     /// Cuadro que toca en ese momento del ciclo.
     fn index_at(&self, elapsed_nanos: u128) -> usize {
         let pos = Duration::from_nanos((elapsed_nanos % self.total_nanos) as u64);
@@ -1926,7 +1956,7 @@ fn draw_speech_bubble(img: &mut RgbaImage, text: &str, t: f32) {
 pub struct PetRenderer {
     rig: CatRig,
     /// Solo el sprite en uso, ya al tamaño de la pantalla.
-    sprite: Option<(SpriteKey, Option<CachedSprite>)>,
+    sprite: Option<(SpriteKey, Option<CachedSprite<PanelFrame>>)>,
     /// Lo que hay dibujado en `img`; `None` si se anima en cada cuadro.
     shown: Option<Shown>,
     img: RgbaImage,
@@ -2027,7 +2057,8 @@ impl PetRenderer {
             self.prev_cycle_pos = pos;
         }
 
-        const BACKGROUND: Rgba<u8> = Rgba([7, 9, 15, 255]);
+        // El mismo tono que sale en la pantalla, para que no se note el borde del sprite.
+        let background = Rgba(from_rgb565(rgb565(BACKGROUND.0)));
         let sprite = self.sprite.as_ref().and_then(|(key, s)| Some((key, s.as_ref()?)));
         if sprite.is_none() && controller.is_builtin_cat() {
             self.rig.step(self.emotion, t, dt);
@@ -2055,21 +2086,16 @@ impl PetRenderer {
                 return false;
             }
             if self.img.dimensions() == view {
-                self.img.pixels_mut().for_each(|p| *p = BACKGROUND);
+                self.img.pixels_mut().for_each(|p| *p = background);
             } else {
-                self.img = RgbaImage::from_pixel(view_w, view_h, BACKGROUND);
+                self.img = RgbaImage::from_pixel(view_w, view_h, background);
             }
             if let Some((_, s)) = sprite {
                 let frame = &s.frames[next.frame].0;
-                let (w, h) = sprite_size(frame.width(), frame.height(), layout, view_w, view_h);
+                let (w, h) = frame.size;
                 let x = (view_w as f32 * (0.5 + next.offset.0 * 0.42) - w as f32 * 0.5).round() as i64;
                 let y = (view_h as f32 * (0.5 + next.offset.1 * 0.42) - h as f32 * 0.5).round() as i64;
-                if frame.dimensions() == (w, h) {
-                    image::imageops::overlay(&mut self.img, frame, x, y);
-                } else {
-                    let resized = image::imageops::resize(frame, w, h, FilterType::Triangle);
-                    image::imageops::overlay(&mut self.img, &resized, x, y);
-                }
+                frame.draw(&mut self.img, x, y);
             }
             // Con burbuja o punto rojo encima, el siguiente cuadro se vuelve a dibujar.
             self.shown = (!overlay).then_some(next);
@@ -2088,8 +2114,10 @@ impl PetRenderer {
         let key = self.sprite_path.clone().map(|path| SpriteKey { path, scale: layout.scale, view });
         if self.sprite.as_ref().map(|(k, _)| k) != key.as_ref() {
             self.sprite = key.map(|key| {
-                let fit = |w, h| sprite_size(w, h, layout, view.0, view.1);
-                let sprite = load_sprite_asset(Path::new(&key.path), fit);
+                let sprite = load_sprite_asset(Path::new(&key.path), |img| {
+                    let size = sprite_size(img.width(), img.height(), layout, view.0, view.1);
+                    PanelFrame::new(resize_to(img, size))
+                });
                 (key, sprite)
             });
         }
@@ -2120,9 +2148,7 @@ pub fn run_pet_loop(
 
     let mut renderer = PetRenderer::new(&controller);
     let mut last_game_scan = Instant::now() - Duration::from_secs(10);
-    let mut rotated = RgbaImage::new(0, 0);
     let mut usb_packet = Vec::new();
-    let mut last_packet: Vec<u8> = Vec::new();
     let keepalive = Duration::from_millis(1500);
     let mut last_sent = Instant::now() - keepalive;
     let frame_interval = Duration::from_millis(1000 / crate::protocol::MAX_FPS as u64);
@@ -2145,27 +2171,12 @@ pub fn run_pet_loop(
         // Cambio aleatorio orgánico de ánimo (solo estados que NO dependen de apps)
         controller.tick_random_mood();
 
-        let mut changed = renderer.frame(&controller, view_w, view_h);
-        if changed {
-            let img = renderer.image();
-            match rotate {
-                90 => rotated = image::imageops::rotate90(img),
-                180 => rotated = image::imageops::rotate180(img),
-                270 => rotated = image::imageops::rotate270(img),
-                _ => {}
-            }
-            let pixels = if matches!(rotate, 90 | 180 | 270) { &rotated } else { img };
-            build_rgb565_packet_from_rgba32(pixels.as_raw(), width, height, false, &mut usb_packet);
-            changed = usb_packet != last_packet;
-        }
+        let changed = renderer.frame(&controller, view_w, view_h) && pack_rgba(renderer.image(), rotate, &mut usb_packet);
         if changed || last_sent.elapsed() >= keepalive {
             if let Err(err) = lcd.send_packet(&usb_packet) {
                 // Reintento rápido ante un microcorte USB antes de dejar que el supervisor reconecte
                 std::thread::sleep(Duration::from_millis(120));
                 lcd.send_packet(&usb_packet).map_err(|_| err)?;
-            }
-            if changed {
-                last_packet.clone_from(&usb_packet);
             }
             last_sent = Instant::now();
         }
@@ -2187,6 +2198,36 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
             r.frame(pet, 320, 240)
         })
+    }
+
+    /// Lo que cuesta cada vuelta del bucle de la mascota, sin contar el envío.
+    #[test]
+    #[ignore = "mide, no comprueba"]
+    fn coste_por_vuelta() {
+        let mut cfg = PetConfig::default();
+        cfg.ensure_valid();
+        let pet = PetController::new(&cfg);
+        let time = |name: &str, n: u32, f: &mut dyn FnMut()| {
+            let t = Instant::now();
+            (0..n).for_each(|_| f());
+            eprintln!("{name}: {:.1} us", t.elapsed().as_secs_f64() * 1e6 / n as f64);
+        };
+        let rules = pet.get_app_rules().1;
+        time("buscar juegos", 50, &mut || drop(win_detect::detect_running_app(&rules)));
+        time("animo", 1000, &mut || pet.tick_random_mood());
+        let mut r = PetRenderer::new(&pet);
+        r.frame(&pet, 320, 240);
+        time("cuadro repetido", 1000, &mut || _ = r.frame(&pet, 320, 240));
+        time("cuadro nuevo", 200, &mut || {
+            r.shown = None;
+            r.frame(&pet, 320, 240);
+        });
+        let mut packet = Vec::new();
+        time("girar y empaquetar", 200, &mut || {
+            pack_rgba(r.image(), 90, &mut packet);
+        });
+        #[cfg(windows)]
+        time("mirar una tecla", 1000, &mut || _ = crate::voice::is_vk_down(0x77));
     }
 
     #[test]
