@@ -293,7 +293,7 @@ impl App {
             let excluded = self.pet.rgb_excluded.contains(&d.id);
             let ram = d.id.starts_with("fury:");
             let ready = ram || self.rgb.states.contains_key(&d.id);
-            let (icon, name) = if ram { (svg::RAM, "Memoria RAM") } else { (svg::FAN, "Ventiladores y placa") };
+            let (icon, name) = super::rgb::kind(&d.id);
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
             let p = ui.painter();
             let color = tile_background(p, rect, &resp, !excluded);

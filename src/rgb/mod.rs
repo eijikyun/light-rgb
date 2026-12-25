@@ -4,6 +4,7 @@ pub mod effects;
 pub mod engine;
 pub mod fury;
 pub mod gigabyte;
+pub mod keyboard;
 pub mod msi;
 mod screen;
 
@@ -126,6 +127,9 @@ pub struct CustomEffect {
 pub struct Paint {
     pub ram: Vec<Vec<[u8; 3]>>,
     pub fans: Vec<Vec<[u8; 3]>>,
+    /// Un color por tecla, en el orden de `keyboard::KEYS`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<[u8; 3]>,
 }
 
 /// Parte de cada color, en %, con la que un aparato enseña un blanco de verdad.
@@ -133,7 +137,7 @@ pub type White = [u8; 3];
 
 /// Los LEDs de los ventiladores dan mucho más verde y azul que rojo: a partes iguales, el blanco sale turquesa.
 pub fn default_white(device_id: &str) -> White {
-    if device_id.starts_with("fury:") { [100; 3] } else { [100, 72, 70] }
+    if device_id.starts_with("fury:") || keyboard::is(device_id) { [100; 3] } else { [100, 72, 70] }
 }
 
 pub fn balance(c: [u8; 3], white: White) -> [u8; 3] {
@@ -250,12 +254,19 @@ pub trait Direct: Send {
     /// Devuelve el aparato a como estaba antes de `enter`. En falso, hay que volver a aplicar su efecto.
     fn leave(&mut self) -> Result<bool>;
     fn send(&mut self, leds: &[[u8; 3]]) -> Result<()>;
+    /// En falso, el aparato se ha desconectado.
+    fn alive(&self) -> bool {
+        true
+    }
 }
 
 /// `None` si el aparato solo admite sus propios efectos.
 pub fn open_direct(device_id: &str) -> Result<Option<Box<dyn Direct>>> {
     if device_id.starts_with("msi:") {
         return Ok(Some(Box::new(msi::MsiDirect::open(device_id)?)));
+    }
+    if keyboard::is(device_id) {
+        return Ok(Some(Box::new(keyboard::KeyboardDirect::open()?)));
     }
     Ok(None)
 }
@@ -267,6 +278,7 @@ fn all_backends() -> Vec<Box<dyn RgbBackend>> {
         Box::new(asus::AsusAuraBackend),
         Box::new(gigabyte::GigabyteIteBackend),
         Box::new(asrock::AsrockHidBackend),
+        Box::new(keyboard::KeyboardBackend),
     ]
 }
 

@@ -126,6 +126,7 @@ impl App {
         };
         app.rgb.states = profile.rgb;
         app.rgb.customs = profile.rgb_effects;
+        app.rgb.fans = profile.ui.fans;
         app.rgb.white = profile.rgb_white;
         if let Some(lcd) = &profile.lcd {
             app.lcd.load_saved(lcd);
@@ -219,6 +220,7 @@ impl App {
             rotate: self.lcd.rotate,
             fit: lcd::fit_name(self.lcd.fit).into(),
             sidebar_collapsed: self.sidebar_opened.is_none(),
+            fans: self.rgb.fans,
         });
     }
 
@@ -297,6 +299,7 @@ impl App {
                     if !p.rgb.is_empty() {
                         let mut states = self.rgb.states.clone();
                         states.extend(p.rgb);
+                        self.rgb.close_editor();
                         self.rgb.set_states(states);
                     }
                 }
@@ -486,7 +489,10 @@ impl App {
         }
         for d in &self.rgb.devices {
             let active = self.view == View::Rgb && self.rgb.target == d.id;
-            let icon = if d.id.starts_with("fury:") { svg::RAM } else { svg::BOARD };
+            let icon = match rgb::kind(&d.id).0 {
+                svg::FAN => svg::BOARD,
+                icon => icon,
+            };
             cards.push((Some(d.id.clone()), icon, d.name.clone(), format!("{} · {}", d.protocol, d.bus), active));
         }
         if !self.rgb.devices.is_empty() {

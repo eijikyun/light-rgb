@@ -6,6 +6,7 @@ use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
+use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS};
 use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, White, default_white, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
@@ -16,6 +17,31 @@ use std::f32::consts::TAU;
 use std::time::Duration;
 
 const FURY: &str = "fury:smbus";
+/// Icono y nombre del tipo de aparato.
+pub fn kind(id: &str) -> (&'static str, &'static str) {
+    if id == FURY {
+        (svg::RAM, "Memoria RAM")
+    } else if keyboard::is(id) {
+        (svg::KEYBOARD, "Teclado")
+    } else {
+        (svg::FAN, "Ventiladores y placa")
+    }
+}
+
+/// Qué clases de aparato hay entre los elegidos.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Parts {
+    pub ram: bool,
+    pub fans: bool,
+    pub keys: bool,
+}
+
+/// Agranda alrededor de un punto y desplaza.
+pub(super) fn zoomed(r: Rect, center: Pos2, zoom: f32, pan: Vec2) -> Rect {
+    let at = |p: Pos2| center + (p - center) * zoom + pan;
+    Rect::from_min_max(at(r.min), at(r.max))
+}
+
 /// Todo el RGB a la vez; la pantalla LCD no cuenta.
 pub const ALL: &str = "all";
 
@@ -70,9 +96,15 @@ pub struct RgbState {
     pub states: HashMap<String, RgbApplyParams>,
     pub target: String,
     pub customs: Vec<CustomEffect>,
+    /// Ventiladores arriba y al lado.
+    pub fans: [u8; 2],
     pub white: HashMap<String, White>,
     /// Aparato que enseña el blanco mientras se ajusta.
     tuning: Option<String>,
+    /// Aparatos que están en el dibujo además del elegido.
+    pub(super) extra: Vec<String>,
+    /// Aumento y desplazamiento del lienzo.
+    pub(super) view: (f32, Vec2),
     /// Lo que marcan los controles; la zona vacía es «todo».
     pub(super) zone: String,
     pub(super) edit: RgbApplyParams,
@@ -107,8 +139,11 @@ impl RgbState {
             states: HashMap::new(),
             target: ALL.into(),
             customs: Vec::new(),
+            fans: [3, 0],
             white: HashMap::new(),
             tuning: None,
+            extra: Vec::new(),
+            view: (1.0, Vec2::ZERO),
             zone: String::new(),
             hex: to_hex(edit.color()),
             hex2: to_hex(edit.color2),
@@ -151,15 +186,60 @@ impl RgbState {
     }
 
     pub fn select(&mut self, id: &str) {
+        let before = self.included();
         self.target = id.into();
         self.zone.clear();
         self.reset_zone();
+        self.extra.clear();
+        if self.painting() {
+            // El dibujo sigue abierto y el aparato se suma a él.
+            if id != ALL {
+                self.extra = before.into_iter().filter(|d| d != id).collect();
+            }
+            return;
+        }
         self.load_state();
+    }
+
+    /// Aparatos a los que va lo que se edita.
+    pub(super) fn included(&self) -> Vec<String> {
+        if self.target == ALL {
+            return self.devices.iter().map(|d| d.id.clone()).collect();
+        }
+        let extra = if self.painting() { self.extra.as_slice() } else { &[] };
+        std::iter::once(&self.target).chain(extra).cloned().collect()
+    }
+
+    /// Mete o saca un aparato del dibujo. Siempre queda alguno.
+    pub(super) fn toggle(&mut self, id: &str) {
+        let mut list = self.included();
+        if !list.iter().any(|d| d == id) {
+            list.push(id.into());
+        } else if list.len() > 1 {
+            list.retain(|d| d != id);
+        }
+        self.target = list.remove(0);
+        self.extra = list;
+        self.zone.clear();
+        self.reset_zone();
+    }
+
+    #[cfg(test)]
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom;
+    }
+
+    pub fn close_editor(&mut self) {
+        self.edit.custom = None;
+        self.edit.effect = RgbEffect::Static;
     }
 
     pub fn set_states(&mut self, states: HashMap<String, RgbApplyParams>) {
         self.states = states;
-        self.load_state();
+        // Un dibujo a medias no se pierde porque se actualicen los aparatos.
+        if !self.painting() {
+            self.load_state();
+        }
     }
 
     /// Pone en los controles lo que tiene aplicado el dispositivo elegido.
@@ -183,13 +263,18 @@ impl RgbState {
         self.hex2 = to_hex(self.edit.color2);
     }
 
-    /// Si lo elegido tiene RAM y si tiene ventiladores.
-    pub(super) fn parts(&self) -> (bool, bool) {
-        if self.target != ALL {
-            return (self.target == FURY, self.target != FURY);
+    pub(super) fn parts(&self) -> Parts {
+        let mut parts = Parts::default();
+        for id in self.included() {
+            match kind(&id).0 {
+                svg::RAM => parts.ram = true,
+                svg::KEYBOARD => parts.keys = true,
+                _ => parts.fans = true,
+            }
         }
-        let ram = self.devices.iter().any(|d| d.id == FURY);
-        (ram, !ram || self.devices.len() > 1)
+        // Sin aparatos se enseñan los ventiladores.
+        parts.fans |= parts == Parts::default();
+        parts
     }
 
     pub(super) fn ram_count(&self) -> usize {
@@ -283,6 +368,22 @@ impl RgbState {
         p.text(r.right_bottom() + vec2(-6.0, 3.0), Align2::RIGHT_TOP, format!("RAM {}", idx + 1), semibold(11.0), color);
     }
 
+    /// El teclado con la luz que asoma alrededor de cada tecla.
+    fn paint_keyboard(&self, p: &Painter, area: Rect, t: f64) {
+        let k = area.width() / keyboard::SIZE.0 as f32;
+        p.rect_filled(area.expand(9.0 * k), 10.0 * k, Color32::from_rgb(16, 19, 27));
+        p.rect_stroke(area.expand(9.0 * k), 10.0 * k, Stroke::new(1.0, BORDER_STRONG), egui::StrokeKind::Inside);
+        for (i, r) in key_rects(area).into_iter().enumerate() {
+            let (c, level) = self.led(t, Part::Key, i, 0.0);
+            if level > 0.0 {
+                p.rect_filled(r.expand(3.0 * k), 6.0 * k, light(c, 0.55 * level));
+            }
+            p.rect_filled(r, 5.0 * k, mix(Color32::from_rgb(30, 34, 45), c, 0.22 * level));
+            let legend = Rect::from_center_size(r.center(), vec2(11.0, 4.0) * k);
+            p.rect_filled(legend, 2.0 * k, mix(Color32::from_rgb(58, 64, 80), c, level.min(1.0)));
+        }
+    }
+
     fn paint_fan(&self, p: &Painter, tex: TextureId, center: Pos2, size: f32, idx: usize, t: f64) {
         // La luz que rodea al ventilador es la media de sus LEDs.
         let (main, level) = (0..8).fold(([0.0; 3], 0.0f32), |(sum, k), i| {
@@ -328,6 +429,15 @@ impl RgbState {
             radial_glow(p, center, Vec2::splat(size * 0.42), light(main, 0.24 * level));
         }
     }
+}
+
+/// Las teclas dentro del hueco del teclado.
+pub(super) fn key_rects(area: Rect) -> Vec<Rect> {
+    let k = area.width() / keyboard::SIZE.0 as f32;
+    let key = |&(_, x, y, w): &(u8, u16, u16, u16)| {
+        Rect::from_min_size(area.min + vec2(x as f32, y as f32) * k, vec2(w as f32, KEY_HEIGHT as f32) * k)
+    };
+    KEYS.iter().map(key).collect()
 }
 
 impl App {
@@ -379,14 +489,12 @@ impl App {
         if parse_hex(&rgb.hex).is_none() {
             return self.say("Código HEX inválido (usa formato #RRGGBB).");
         }
-        let all = rgb.target == ALL;
-        let ids: Vec<String> =
-            if all { rgb.devices.iter().map(|d| d.id.clone()).collect() } else { vec![rgb.target.clone()] };
+        let ids = rgb.included();
         if ids.is_empty() {
             return self.say("No hay dispositivos RGB seleccionados.");
         }
         let params = RgbApplyParams {
-            zone: (!all && !rgb.zone.is_empty()).then(|| rgb.zone.clone()),
+            zone: (rgb.target != ALL && ids.len() == 1 && !rgb.zone.is_empty()).then(|| rgb.zone.clone()),
             ..rgb.edit.clone()
         };
         let note = if rgb.edit.effect == RgbEffect::Off { "Apagado".into() } else { rgb.hex.clone() };
@@ -420,7 +528,8 @@ impl App {
 
         let (area, resp) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let steps = wheel_steps(ui, &resp);
-        self.rgb.zoom = (self.rgb.zoom + 0.1 * steps).clamp(0.65, 1.5);
+        let most = if self.rgb.painting() { 3.0 } else { 1.5 };
+        self.rgb.zoom = (self.rgb.zoom + 0.1 * steps).clamp(0.65, most);
         let zoom = ui.ctx().animate_value_with_time(egui::Id::unique("rgb-zoom"), self.rgb.zoom, 0.15);
 
         let t = ui.input(|i| i.time);
@@ -430,8 +539,9 @@ impl App {
         let p = ui.painter().with_clip_rect(area.expand2(vec2(20.0, 54.0)));
         let view = Rect::from_min_max(area.min, area.max - vec2(0.0, 44.0));
         if self.rgb.painting() {
+            let p = p.with_clip_rect(view.expand2(vec2(12.0, 0.0)));
             let moving = self.canvas(ui, view, &p, zoom, t);
-            let hint = "Haz clic o arrastra para pintar · Rueda para acercar o alejar";
+            let hint = "Arrastra para pintar · Rueda para acercar · Botón derecho para mover";
             p.text(area.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, hint, FontId::proportional(11.5), MUTED);
             if moving {
                 ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -440,36 +550,56 @@ impl App {
         }
         let rgb = &self.rgb;
         let all = rgb.target == ALL;
-        let (with_ram, with_fans) = rgb.parts();
-        // En Global se reparten el sitio: la RAM arriba y los ventiladores abajo.
-        let split = if with_ram && with_fans { view.top() + view.height() * 0.5 } else { view.top() };
-        let ram_view = if with_fans { Rect::from_min_max(view.min, pos2(view.right(), split - 6.0)) } else { view };
-        let fan_view = Rect::from_min_max(pos2(view.left(), split), view.max);
+        let parts = rgb.parts();
+        // En Global se reparten el sitio de arriba abajo, y todo crece a la vez alrededor del centro.
+        let rows: Vec<(Part, f32)> = [(parts.ram, Part::Ram, 1.0), (parts.fans, Part::Fan, 1.0), (parts.keys, Part::Key, 1.15)]
+            .into_iter()
+            .filter(|r| r.0)
+            .map(|r| (r.1, r.2))
+            .collect();
+        let whole: f32 = rows.iter().map(|r| r.1).sum();
         let count = rgb.ram_count();
-        if with_fans {
-            let size = (fan_view.width() * 0.42).min(fan_view.height() * if all { 0.94 } else { 0.78 }).min(220.0) * zoom;
-            for i in 0..2 {
-                let x = (i as f32 - 0.5) * size * 1.12;
-                rgb.paint_fan(&p, fan_tex, fan_view.center() + vec2(x, 0.0), size, i, t);
-            }
-        }
-        if with_ram {
-            const ASPECT: f32 = 920.0 / 278.0;
-            let w = (ram_view.width() * 0.78).min(420.0);
-            let h = (ram_view.height() * 0.76 / count as f32).min(w / ASPECT).min(124.0) * zoom;
-            let gap = (h * 0.26).max(if all { 14.0 } else { 24.0 });
-            let total = count as f32 * h + (count - 1) as f32 * gap;
-            for i in 0..count {
-                let y = ram_view.center().y - total / 2.0 + i as f32 * (h + gap);
-                let r = Rect::from_min_size(pos2(ram_view.center().x - h * ASPECT / 2.0, y), vec2(h * ASPECT, h));
-                let selected = rgb.ram_index().is_none_or(|s| s == i);
-                rgb.paint_ram(&p, ram_tex, r, i, selected, t);
+        let mut top = view.top();
+        for (part, share) in rows {
+            let height = view.height() * share / whole;
+            let row = Rect::from_min_size(pos2(view.left(), top), vec2(view.width(), height));
+            top += height;
+            let grown = |r: Rect| zoomed(r, view.center(), zoom, Vec2::ZERO);
+            match part {
+                Part::Fan => {
+                    let size = (row.width() * 0.42).min(row.height() * if all { 0.9 } else { 0.78 }).min(220.0);
+                    for i in 0..2 {
+                        let at = row.center() + vec2((i as f32 - 0.5) * size * 1.12, 0.0);
+                        let r = grown(Rect::from_center_size(at, Vec2::splat(size)));
+                        rgb.paint_fan(&p, fan_tex, r.center(), r.width(), i, t);
+                    }
+                }
+                Part::Ram => {
+                    const ASPECT: f32 = 920.0 / 278.0;
+                    // Con más aparatos a la vista, los módulos van uno al lado del otro.
+                    let (cols, lines) = if all { (count, 1) } else { (1, count) };
+                    let w = (row.width() * if all { 0.9 / cols as f32 } else { 0.78 }).min(420.0);
+                    let h = ((row.height() - 10.0) / lines as f32 - 24.0).min((w - 12.0) / ASPECT).min(124.0);
+                    let cell = vec2(h * ASPECT + 16.0, h + (h * 0.26).max(24.0));
+                    for i in 0..count {
+                        let at = vec2((i % cols) as f32 - (cols - 1) as f32 / 2.0, (i / cols) as f32 - (lines - 1) as f32 / 2.0);
+                        let r = grown(Rect::from_center_size(row.center() - vec2(0.0, 8.0) + at * cell, vec2(h * ASPECT, h)));
+                        let selected = rgb.ram_index().is_none_or(|s| s == i);
+                        rgb.paint_ram(&p, ram_tex, r, i, selected, t);
+                    }
+                }
+                Part::Key => {
+                    let ratio = keyboard::SIZE.0 as f32 / keyboard::SIZE.1 as f32;
+                    let w = (row.width() * 0.9).min((row.height() - 24.0) * ratio).min(620.0);
+                    rgb.paint_keyboard(&p, grown(Rect::from_center_size(row.center(), vec2(w, w / ratio))), t);
+                }
             }
         }
         let caption = match rgb.ram_index() {
             _ if all => format!("Todos los dispositivos RGB ({})", rgb.devices.len()),
             Some(i) => format!("Editando RAM {} de {count}", i + 1),
-            None if with_ram => format!("{count}× Memoria RAM DDR5 RGB · Aplicando a todas"),
+            None if parts.ram => format!("{count}× Memoria RAM DDR5 RGB · Aplicando a todas"),
+            None if parts.keys => format!("{title} · Todas las teclas"),
             None => format!("{title} · {}", if rgb.zone.is_empty() { "Todas las zonas" } else { &rgb.zone }),
         };
         let base = area.center_bottom();
@@ -548,7 +678,7 @@ impl App {
             ui.add_space(4.0);
             ui.checkbox(&mut self.rgb.edit.reverse, "Girar al revés");
         }
-        if effect.animated() && self.rgb.target != FURY {
+        if effect.animated() && self.rgb.parts().fans {
             ui.add_space(4.0);
             let (_, released) =
                 slider(ui, "LEDs por ventilador", &mut self.rgb.edit.leds, 4..=40, 1.0, |v| v.to_string());

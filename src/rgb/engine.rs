@@ -4,7 +4,7 @@
 use super::effects::{self, Rgb, SECTORS, Sectors};
 use super::screen::Screen;
 use super::fury::{self, Ram};
-use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white};
+use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -318,7 +318,8 @@ impl Worker {
     fn set(&mut self, id: String, params: RgbApplyParams, wait: bool) -> Reply {
         // Se reutiliza la conexión abierta: así cambiar de efecto no vuelve a recorrer los USB.
         let open = self.slots.remove(&id).and_then(|s| s.direct).or_else(|| self.parked.remove(&id));
-        if params.effect.animated() {
+        // Al teclado se le manda siempre en vivo, también un color fijo: así no se guarda nada en él.
+        if params.effect.animated() || keyboard::is(&id) {
             let direct = match open {
                 Some(d) => Some(d),
                 None => super::open_direct(&id).map_err(|e| e.to_string())?,
@@ -395,6 +396,10 @@ impl Worker {
                 continue;
             }
             let white = self.white.get(id).copied().unwrap_or_else(|| default_white(id));
+            if slot.direct.as_ref().is_some_and(|d| !d.alive()) {
+                slot.direct = None;
+                slot.retry_at = Instant::now() + RETRY;
+            }
             if slot.direct.is_none() {
                 if Instant::now() < slot.retry_at {
                     continue;
@@ -407,7 +412,11 @@ impl Worker {
                 }
             }
             let Some(direct) = &mut slot.direct else { continue };
-            effects::frame(&slot.params, &screen, t, &mut self.frame);
+            if keyboard::is(id) {
+                effects::keyboard_frame(&slot.params, &screen, t, &mut self.frame);
+            } else {
+                effects::frame(&slot.params, &screen, t, &mut self.frame);
+            }
             self.frame.iter_mut().for_each(|c| *c = balance(*c, white));
             if self.frame != slot.last {
                 if direct.send(&self.frame).is_err() {
@@ -480,7 +489,10 @@ impl Worker {
             {
                 let _ = direct.leave();
                 drop(direct);
-                let _ = super::apply_to_device(&id, &self.balanced(&id, &slot.params));
+                // El teclado se queda como está: parar su efecto sería guardar otro en él.
+                if !keyboard::is(&id) {
+                    let _ = super::apply_to_device(&id, &self.balanced(&id, &slot.params));
+                }
             }
         }
         self.follow = None;

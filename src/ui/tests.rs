@@ -74,6 +74,7 @@ fn open(size: [f32; 2], lcd: bool) -> (Harness<'static, App>, Sender<UiEvent>) {
         UiEvent::RgbDevices(vec![
             device("fury:smbus", "Kingston FURY DDR5", "PawnIO", "SMBus", &["Ambas RAM", "RAM 1", "RAM 2"]),
             device("msi:0db0:0076", "MSI Mystic Light", "HID", "USB", &["JARGB 1", "JARGB 2"]),
+            device("aula:0c45:800a", "Teclado AULA S75 Pro", "80 teclas", "USB HID", &[]),
         ]),
         UiEvent::RgbStates(HashMap::from([("fury:smbus".to_string(), color(RgbEffect::Rainbow))])),
         UiEvent::RefreshDone,
@@ -220,7 +221,7 @@ fn capturas_lienzo() {
     let area = h.get_by_label("Lienzo de LEDs").rect();
     // Un trazo rápido de lado a lado pinta el módulo entero, sin huecos.
     let ram = |y: f32| (egui::pos2(area.left() + 5.0, y), egui::pos2(area.right() - 5.0, y));
-    let first = (0..400).map(|i| area.top() + i as f32).find(|y| {
+    let first = (0..area.height() as usize / 6).map(|i| area.top() + 6.0 * i as f32).find(|y| {
         let (a, b) = ram(*y);
         drag(&mut h, a, b);
         lit(&painted(&h).ram) > 0
@@ -228,7 +229,7 @@ fn capturas_lienzo() {
     assert_eq!(lit(&painted(&h).ram[..1]), 12, "sin huecos");
     let row = h.state().rgb.edit.color();
     assert!(painted(&h).ram[0].iter().all(|c| *c == row));
-    assert_eq!(lit(&painted(&h).fans), 0, "lo demás no se toca");
+    assert_eq!(lit(&painted(&h).ram[1..]), 0, "el otro módulo no se toca");
     click(&mut h, "Borrar");
     let (a, b) = ram(first.unwrap());
     drag(&mut h, a, b);
@@ -253,6 +254,65 @@ fn capturas_lienzo() {
     shot(&mut h, "rgb-lienzo");
     h.set_size(egui::vec2(1180.0, 740.0));
     shot(&mut h, "rgb-lienzo-normal");
+}
+
+#[test]
+fn cambiar_de_aparato_no_cierra_el_dibujo() {
+    let _gpu = gpu();
+    let (mut h, tx) = open([1180.0, 1900.0], true);
+    h.state_mut().open_view(View::Rgb);
+    h.state_mut().rgb.fans = [2, 3];
+    h.state_mut().rgb.select("fury:smbus");
+    h.run_steps(3);
+    click(&mut h, "Crear efecto");
+    click(&mut h, "Pintar todo");
+    let drawing = |h: &Harness<'_, App>| h.state().rgb.edit.custom.clone().and_then(|c| c.paint).expect("sigue el editor");
+    let on = |h: &Harness<'_, App>| h.state().rgb.included();
+    assert_eq!(on(&h), ["fury:smbus"]);
+    h.state_mut().rgb.select("aula:0c45:800a");
+    h.run_steps(2);
+    h.state_mut().rgb.select("msi:0db0:0076");
+    h.run_steps(2);
+    assert_eq!(on(&h).len(), 3, "se suman");
+    let paint = drawing(&h);
+    assert_eq!((paint.fans.len(), paint.keys.len()), (5, 80));
+    assert!(paint.ram.iter().flatten().all(|c| *c != [0; 3]), "lo pintado sigue");
+    // Actualizar los aparatos tampoco lo cierra.
+    tx.send(UiEvent::RgbStates(HashMap::new())).unwrap();
+    h.run_steps(2);
+    drawing(&h);
+    click(&mut h, "Degradado");
+    let area = h.get_by_label("Lienzo de LEDs").rect();
+    for y in (1..20).map(|k| area.top() + area.height() * k as f32 / 20.0) {
+        drag(&mut h, egui::pos2(area.left() + 4.0, y), egui::pos2(area.right() - 4.0, y));
+    }
+    let paint = drawing(&h);
+    assert!(paint.fans.iter().all(|f| f[0] != [0; 3]) && paint.keys[0] != paint.keys[79], "alcanza todo");
+    h.set_size(egui::vec2(1180.0, 800.0));
+    shot(&mut h, "lienzo-caja");
+    h.state_mut().rgb.view = (1.0, egui::Vec2::ZERO);
+    h.state_mut().rgb.set_zoom(1.8);
+    shot(&mut h, "lienzo-cerca");
+    h.state_mut().rgb.toggle("fury:smbus");
+    assert_eq!(on(&h).len(), 2);
+}
+
+#[test]
+fn capturas_teclado() {
+    let _gpu = gpu();
+    let (mut h, _tx) = open([1180.0, 740.0], true);
+    h.state_mut().open_view(View::Rgb);
+    h.state_mut().rgb.select("aula:0c45:800a");
+    h.run_steps(2);
+    click(&mut h, "Arcoíris");
+    shot(&mut h, "rgb-teclado");
+    h.state_mut().rgb.select("msi:0db0:0076");
+    h.set_size(egui::vec2(1180.0, 1500.0));
+    h.run_steps(3);
+    click(&mut h, "Ajustar el blanco");
+    shot(&mut h, "rgb-blanco");
+    click(&mut h, "Listo, guardar el blanco");
+    assert_eq!(h.state().backend.profile().rgb_white["msi:0db0:0076"], [100, 72, 70]);
 }
 
 #[test]

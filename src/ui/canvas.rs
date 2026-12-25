@@ -1,17 +1,17 @@
 //! Lienzo para pintar un efecto LED a LED: todos los LEDs en un plano y las herramientas para darles color.
 
-use super::rgb::{MOTIONS, RgbState, color_field, effect_tile};
+use super::rgb::{MOTIONS, Parts, RgbState, color_field, effect_tile, key_rects, kind, zoomed};
 use super::theme::*;
 use super::widgets::*;
 use super::{App, svg};
 use crate::rgb::effects::Part;
 use crate::rgb::fury::MODULE_LEDS;
+use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS};
 use crate::rgb::{Motion, Paint};
 use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
 
-const MAX_FANS: usize = 8;
-const FANS: usize = 3;
+const MAX_FANS: u8 = 6;
 type Color = [u8; 3];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -30,12 +30,14 @@ const TOOLS: [(Tool, &str, &str); 4] = [
     (Tool::Erase, "Borrar", include_str!("../../ui/assets/icons/rgb/borrador.svg")),
 ];
 
-/// Un módulo de RAM o un ventilador en el plano.
+/// Un módulo de RAM, un ventilador o el teclado en el plano.
 struct Piece {
     part: Part,
     unit: usize,
     rect: Rect,
     leds: Vec<Pos2>,
+    /// Forma de cada tecla, si es el teclado.
+    caps: Vec<Rect>,
     /// Radio de cada LED.
     size: f32,
 }
@@ -48,52 +50,91 @@ fn resample(row: &mut Vec<Color>, n: usize) {
 }
 
 pub fn blank() -> Paint {
-    Paint { ram: vec![vec![[0; 3]; MODULE_LEDS]; 2], fans: vec![Vec::new(); FANS] }
+    Paint { ram: vec![vec![[0; 3]; MODULE_LEDS]; 2], fans: vec![Vec::new()], keys: vec![[0; 3]; KEYS.len()] }
 }
 
-/// Lugar de cada pieza: la RAM en barras arriba y los ventiladores en fila abajo.
-fn layout(area: Rect, ram: usize, fans: usize, leds: usize, zoom: f32) -> Vec<Piece> {
+/// Lugar de cada pieza, como en la caja del PC: ventiladores en fila arriba y en columna a la derecha, la RAM en
+/// el hueco que dejan y el teclado debajo.
+fn layout(area: Rect, ram: usize, [top, side]: [usize; 2], leds: usize, keys: bool) -> Vec<Piece> {
     let mut out = Vec::new();
-    let split = match (ram, fans) {
-        (0, _) => area.top(),
-        (_, 0) => area.bottom(),
-        _ => area.top() + (area.height() * 0.42).min(ram as f32 * 62.0),
+    let (row, column) = (top.min(1) as f32, side.min(1) as f32);
+    let ratio = keyboard::SIZE.0 as f32 / keyboard::SIZE.1 as f32;
+    let desk = match (keys, ram + top + side) {
+        (false, _) => 0.0,
+        (true, 0) => area.height().min(area.width() / ratio),
+        _ => (area.height() * 0.42).min(area.width() * 0.7 / ratio),
     };
-    if ram > 0 {
-        let h = ((split - area.top()) / ram as f32).min(76.0);
-        let w = (area.width() * 0.9).min(560.0) * zoom.min(1.1);
-        let top = area.top() + (split - area.top() - h * ram as f32) / 2.0;
-        for unit in 0..ram {
-            let center = pos2(area.center().x, top + h * (unit as f32 + 0.5));
-            let rect = Rect::from_center_size(center, vec2(w, h - 14.0));
-            let step = (w - 16.0) / MODULE_LEDS as f32;
-            let leds = (0..MODULE_LEDS).map(|i| pos2(rect.left() + 8.0 + step * (i as f32 + 0.5), center.y)).collect();
-            out.push(Piece { part: Part::Ram, unit, rect, leds, size: (step * 0.42).min(rect.height() * 0.36) });
-        }
+    // El ventilador más grande con el que cabe todo.
+    let bars = ram as f32 * 34.0;
+    let cell = (area.height() / side.max(1) as f32)
+        .min((area.height() - bars - desk) / row.max(0.01))
+        .min(area.width() / (top as f32 + column).max(0.01))
+        .min(if ram > 0 || keys { area.width() * 0.3 } else { f32::MAX })
+        .min(230.0);
+    let least = if ram > 0 || keys { (area.width() - column * cell).min(620.0) } else { 0.0 };
+    let across = (top as f32 * cell).max(least.max(desk * ratio).min(area.width() - column * cell));
+    let bar = ((area.height() - row * cell - desk) / ram.max(1) as f32).min(76.0);
+    let tall = (row * cell + ram as f32 * bar + desk).max(side as f32 * cell);
+    let from = area.center() - vec2(across + column * cell, tall) / 2.0;
+    if keys {
+        let w = (across - 24.0).min((desk - 28.0) * ratio);
+        let center = pos2(from.x + across / 2.0, from.y + tall - desk / 2.0);
+        let rect = Rect::from_center_size(center, vec2(w, w / ratio));
+        let caps = key_rects(rect);
+        let size = KEY_HEIGHT as f32 / 2.0 * w / keyboard::SIZE.0 as f32;
+        out.push(Piece { part: Part::Key, unit: 0, rect: rect.expand(10.0), leds: caps.iter().map(Rect::center).collect(), caps, size });
     }
-    if fans > 0 {
-        let room = Rect::from_min_max(pos2(area.left(), split), area.max);
-        // Filas que dejan los ventiladores más grandes.
-        let side = |rows: usize| (room.width() / fans.div_ceil(rows) as f32).min(room.height() / rows as f32);
-        let rows = (1..=fans).max_by(|a, b| side(*a).total_cmp(&side(*b))).unwrap_or(1);
-        let (cols, cell) = (fans.div_ceil(rows), (side(rows) * zoom).min(230.0 * zoom));
-        for unit in 0..fans {
-            let in_row = cols.min(fans - unit / cols * cols);
-            let x = (unit % cols) as f32 - (in_row as f32 - 1.0) / 2.0;
-            let y = (unit / cols) as f32 - (rows as f32 - 1.0) / 2.0;
-            let rect = Rect::from_center_size(room.center() + vec2(x, y) * cell, Vec2::splat(cell - 12.0));
-            let size = (rect.width() * 0.5 / (1.0 + leds as f32 / TAU)).clamp(3.0, rect.width() * 0.1);
-            let ring = rect.width() / 2.0 - size - 8.0;
-            let at = |i: usize| rect.center() + Vec2::angled(i as f32 / leds as f32 * TAU) * ring;
-            out.push(Piece { part: Part::Fan, unit, rect, leds: (0..leds).map(at).collect(), size });
-        }
+    for unit in 0..top + side {
+        let center = if unit < top {
+            from + vec2((across - top as f32 * cell) / 2.0 + (unit as f32 + 0.5) * cell, cell / 2.0)
+        } else {
+            from + vec2(across + cell / 2.0, (tall - side as f32 * cell) / 2.0 + ((unit - top) as f32 + 0.5) * cell)
+        };
+        let rect = Rect::from_center_size(center, Vec2::splat(cell - 12.0));
+        // Los LEDs casi se tocan, sin montarse unos sobre otros.
+        let half = (std::f32::consts::PI / leds.max(3) as f32).sin();
+        let size = ((rect.width() / 2.0 - 6.0) * half / (1.0 + half) * 0.88).min(rect.width() * 0.1);
+        let ring = rect.width() / 2.0 - size - 6.0;
+        let at = |i: usize| center + Vec2::angled(i as f32 / leds as f32 * TAU) * ring;
+        out.push(Piece { part: Part::Fan, unit, rect, leds: (0..leds).map(at).collect(), caps: Vec::new(), size });
+    }
+    let rest = tall - row * cell - desk;
+    for unit in 0..ram {
+        let y = from.y + row * cell + (rest - ram as f32 * bar) / 2.0 + bar * (unit as f32 + 0.5);
+        // A la izquierda va el nombre.
+        let rect = Rect::from_min_max(pos2(from.x + 52.0, y - bar / 2.0 + 6.0), pos2(from.x + across - 10.0, y + bar / 2.0 - 6.0));
+        let step = (rect.width() - 16.0) / MODULE_LEDS as f32;
+        let leds = (0..MODULE_LEDS).map(|i| pos2(rect.left() + 8.0 + step * (i as f32 + 0.5), y)).collect();
+        out.push(Piece { part: Part::Ram, unit, rect, leds, caps: Vec::new(), size: (step * 0.42).min(rect.height() * 0.36) });
     }
     out
 }
 
+impl Piece {
+    /// Todo el dibujo crece y se mueve junto.
+    fn zoom(mut self, center: Pos2, zoom: f32, pan: Vec2) -> Self {
+        self.rect = zoomed(self.rect, center, zoom, pan);
+        self.leds.iter_mut().for_each(|p| *p = center + (*p - center) * zoom + pan);
+        self.caps.iter_mut().for_each(|r| *r = zoomed(*r, center, zoom, pan));
+        self.size *= zoom;
+        self
+    }
+
+    fn touches(&self, led: usize, at: Pos2, margin: f32) -> bool {
+        match self.caps.get(led) {
+            Some(cap) => cap.expand(margin).contains(at),
+            None => self.leds[led].distance(at) <= self.size + margin,
+        }
+    }
+}
+
 impl Paint {
     fn row(&mut self, part: Part, unit: usize) -> &mut Vec<Color> {
-        if part == Part::Ram { &mut self.ram[unit] } else { &mut self.fans[unit] }
+        match part {
+            Part::Ram => &mut self.ram[unit],
+            Part::Fan => &mut self.fans[unit],
+            Part::Key => &mut self.keys,
+        }
     }
 }
 
@@ -120,13 +161,14 @@ impl RgbState {
                             // En el anillo va y vuelve, para que no haya un corte.
                             let x = match piece.part {
                                 Part::Ram => i as f32 / (n - 1).max(1) as f32,
+                                Part::Key => keyboard::place(i).0,
                                 Part::Fan => 1.0 - (2.0 * i as f32 / n as f32 - 1.0).abs(),
                             };
                             *led = std::array::from_fn(|k| egui::lerp(first[k] as f32..=second[k] as f32, x).round() as u8);
                         }
                     }
                     Tool::Brush | Tool::Erase => {
-                        let near = |i: &usize| piece.leds[*i].distance(at) <= piece.size + 4.0;
+                        let near = |i: &usize| piece.touches(*i, at, 4.0);
                         let count = row.len();
                         let hit = (0..count).filter(near).min_by(|a, b| {
                             piece.leds[*a].distance(at).total_cmp(&piece.leds[*b].distance(at))
@@ -144,7 +186,7 @@ impl RgbState {
 /// LED del dibujo que se ve en la posición `i`; al revés, el dibujo está girado.
 fn led_index(part: Part, i: usize, n: usize, reverse: bool) -> usize {
     match (reverse, part) {
-        (false, _) => i,
+        (false, _) | (_, Part::Key) => i,
         (true, Part::Ram) => n - 1 - i,
         (true, Part::Fan) => (n - i) % n,
     }
@@ -154,7 +196,8 @@ impl App {
     /// El plano con todos los LEDs. Devuelve si algo se está moviendo.
     pub(super) fn canvas(&mut self, ui: &mut Ui, area: Rect, p: &Painter, zoom: f32, t: f64) -> bool {
         let rgb = &mut self.rgb;
-        let (with_ram, with_fans) = rgb.parts();
+        let Parts { ram, fans, keys } = rgb.parts();
+        let places = if fans { rgb.fans.map(usize::from) } else { [0; 2] };
         let leds = rgb.edit.leds.max(1) as usize;
         let modules = rgb.ram_count();
         let reverse = rgb.edit.reverse;
@@ -167,13 +210,35 @@ impl App {
         }
         paint.ram.iter_mut().for_each(|r| resample(r, MODULE_LEDS));
         paint.fans.iter_mut().for_each(|r| resample(r, leds));
-        let fans = if with_fans { paint.fans.len() } else { 0 };
-        let pieces = layout(area.shrink(4.0), if with_ram { modules } else { 0 }, fans, leds, zoom);
+        if keys {
+            resample(&mut paint.keys, KEYS.len());
+        }
+        // Un dibujo con menos ventiladores se repite, igual que hacen las luces.
+        for i in paint.fans.len()..places.iter().sum() {
+            let row = if i == 0 { vec![[0; 3]; leds] } else { paint.fans[i % paint.fans.len()].clone() };
+            paint.fans.push(row);
+        }
 
         let resp = ui.interact(area, ui.scope_id().with("lienzo"), Sense::click_and_drag());
         name_field(ui, &resp, "Lienzo de LEDs");
         let resp = resp.on_hover_cursor(egui::CursorIcon::Crosshair);
-        if let Some(to) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on()) {
+        // Al acercar, lo que hay bajo el puntero se queda en su sitio.
+        let (before, mut pan) = rgb.view;
+        if let Some(at) = resp.hover_pos() {
+            let from = at - area.center();
+            pan = from - (from - pan) * (zoom / before);
+        }
+        if resp.dragged_by(egui::PointerButton::Secondary) {
+            pan += resp.drag_delta();
+        }
+        let most = area.size() / 2.0 * (zoom - 1.0).max(0.0);
+        pan = pan.clamp(-most, most);
+        rgb.view = (zoom, pan);
+        let pieces: Vec<Piece> = layout(area.shrink(4.0), if ram { modules } else { 0 }, places, leds, keys)
+            .into_iter()
+            .map(|p| p.zoom(area.center(), zoom, pan))
+            .collect();
+        if let Some(to) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down())) {
             // Al empezar el trazo no hay nada que unir con lo anterior.
             let from = ui.input(|i| if i.pointer.any_pressed() { to } else { to - i.pointer.delta() });
             rgb.stroke(&pieces, from, to);
@@ -189,25 +254,29 @@ impl App {
         let rgb = &self.rgb;
         let Some(paint) = rgb.edit.custom.as_ref().and_then(|c| c.paint.as_ref()) else { return false };
         for piece in &pieces {
-            let (rows, name) = match piece.part {
-                Part::Ram => (&paint.ram, format!("RAM {}", piece.unit + 1)),
-                Part::Fan => (&paint.fans, format!("{}", piece.unit + 1)),
+            let (row, name) = match piece.part {
+                Part::Ram => (&paint.ram[piece.unit], format!("RAM {}", piece.unit + 1)),
+                Part::Fan => (&paint.fans[piece.unit], format!("{}", piece.unit + 1)),
+                Part::Key => (&paint.keys, String::new()),
             };
-            let row = &rows[piece.unit];
             let hot = hover.is_some_and(|h| piece.rect.expand(4.0).contains(h));
             let whole = hot && matches!(rgb.tool, Tool::Fill | Tool::Gradient);
             let border = Stroke::new(1.0, if whole { CYAN } else { BORDER_STRONG });
             match piece.part {
-                Part::Ram => {
+                Part::Ram | Part::Key => {
                     p.rect_filled(piece.rect, 9.0, alpha(WELL, 0.9));
                     p.rect_stroke(piece.rect, 9.0, border, StrokeKind::Inside);
                     p.text(piece.rect.left_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, name, semibold(11.0), MUTED);
                 }
                 Part::Fan => {
                     p.circle(piece.rect.center(), piece.rect.width() / 2.0, alpha(WELL, 0.9), border);
-                    let icon = Rect::from_center_size(piece.rect.center() - vec2(0.0, 8.0), Vec2::splat(22.0));
-                    svg::paint(p, icon, svg::FAN, alpha(MUTED, 0.8));
-                    p.text(piece.rect.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, name, semibold(11.0), MUTED);
+                    // En uno pequeño solo cabe el número.
+                    let roomy = piece.rect.width() > 120.0;
+                    if roomy {
+                        let icon = Rect::from_center_size(piece.rect.center() - vec2(0.0, 8.0), Vec2::splat(22.0));
+                        svg::paint(p, icon, svg::FAN, alpha(MUTED, 0.8));
+                    }
+                    p.text(piece.rect.center() + vec2(0.0, if roomy { 13.0 } else { 0.0 }), Align2::CENTER_CENTER, name, semibold(11.0), MUTED);
                 }
             }
             for (i, at) in piece.leds.iter().enumerate() {
@@ -216,14 +285,19 @@ impl App {
                 let lit = [r, g, b] != [0; 3];
                 // El halo enseña el movimiento; el centro, lo pintado.
                 let ring = if piece.part == Part::Ram { (i as f32 + 0.5) / n as f32 } else { i as f32 / n as f32 };
-                let (live, level) = rgb.led(t, piece.part, piece.unit, ring);
+                let unit = if piece.part == Part::Key { i } else { piece.unit };
+                let (live, level) = rgb.led(t, piece.part, unit, ring);
                 if level > 0.0 {
                     radial_glow(p, *at, Vec2::splat(piece.size * 2.6), alpha(live, 0.55 * level.min(1.0)));
                 }
-                p.circle_filled(*at, piece.size, if lit { Color32::from_rgb(r, g, b) } else { Color32::from_rgb(24, 28, 38) });
-                let over = hover.is_some_and(|h| h.distance(*at) <= piece.size + 2.0);
+                let fill = if lit { Color32::from_rgb(r, g, b) } else { Color32::from_rgb(24, 28, 38) };
+                let over = hover.is_some_and(|h| piece.touches(i, h, 2.0));
                 let edge = if over { Color32::WHITE } else { alpha(Color32::WHITE, 0.25) };
-                p.circle_stroke(*at, piece.size, Stroke::new(if over { 2.0 } else { 1.0 }, edge));
+                let edge = Stroke::new(if over { 2.0 } else { 1.0 }, edge);
+                match piece.caps.get(i) {
+                    Some(cap) => p.rect(*cap, piece.size * 0.35, fill, edge, StrokeKind::Inside),
+                    None => p.circle(*at, piece.size, fill, edge),
+                };
             }
         }
         moving
@@ -232,7 +306,22 @@ impl App {
     /// Herramientas del lienzo.
     pub(super) fn canvas_tools(&mut self, ui: &mut Ui) {
         let rgb = &mut self.rgb;
-        let (with_ram, with_fans) = rgb.parts();
+        if rgb.devices.len() > 1 {
+            field_label(ui, "En el dibujo");
+            let (list, on) = (rgb.devices.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), rgb.included());
+            for row in list.chunks(3) {
+                ui.horizontal(|ui| {
+                    for id in row {
+                        let (icon, name) = kind(id);
+                        let short = if icon == svg::FAN { "Ventiladores" } else { name };
+                        if effect_tile(ui, icon, short, on.contains(id), 3).clicked() {
+                            rgb.toggle(id);
+                        }
+                    }
+                });
+            }
+        }
+        let Parts { ram: with_ram, fans: with_fans, keys: with_keys } = rgb.parts();
         note(ui, "Elige un color y pinta sobre los LEDs del plano; arrastra para pintar varios.");
         for row in TOOLS.chunks(2) {
             ui.horizontal(|ui| {
@@ -251,8 +340,8 @@ impl App {
         if rgb.tool == Tool::Gradient {
             color_field(ui, "Color final", &mut rgb.edit.color2, &mut rgb.hex2);
         }
-        let leds = rgb.edit.leds as usize;
         let color = rgb.edit.color();
+        let mut save = false;
         let Some(paint) = rgb.edit.custom.as_mut().and_then(|c| c.paint.as_mut()) else { return };
         ui.horizontal(|ui| {
             let w = half_width(ui);
@@ -260,15 +349,26 @@ impl App {
                 if tile_button(ui, vec2(w, 32.0), None, label, false).clicked() {
                     // Solo lo que está a la vista.
                     let ram = paint.ram.iter_mut().filter(|_| with_ram);
-                    ram.chain(paint.fans.iter_mut().filter(|_| with_fans)).for_each(|r| r.fill(with));
+                    let fans = paint.fans.iter_mut().filter(|_| with_fans);
+                    let keys = Some(&mut paint.keys).into_iter().filter(|_| with_keys);
+                    ram.chain(fans).chain(keys).for_each(|r| r.fill(with));
                 }
             }
         });
         if with_fans {
-            let mut fans = paint.fans.len();
-            slider(ui, "Ventiladores del dibujo", &mut fans, 1..=MAX_FANS, 1.0, |v| v.to_string());
-            paint.fans.resize(fans, vec![[0; 3]; leds]);
-            note(ui, "Si tienes más, el dibujo se repite.");
+            let mut moved = false;
+            for (i, label) in ["Ventiladores arriba", "Ventiladores al lado"].into_iter().enumerate() {
+                moved |= slider(ui, label, &mut rgb.fans[i], 0..=MAX_FANS, 1.0, |v| v.to_string()).1;
+            }
+            if rgb.fans == [0, 0] {
+                rgb.fans[0] = 1;
+            }
+            let count = rgb.fans.iter().map(|v| *v as usize).sum::<usize>();
+            if moved && paint.fans.len() > count {
+                paint.fans.truncate(count);
+            }
+            note(ui, "La placa no dice cuántos hay conectados. Ponlos como los tienes y se recordará.");
+            save = moved;
         }
         field_label(ui, "Movimiento");
         let Some(c) = &mut rgb.edit.custom else { return };
@@ -286,5 +386,8 @@ impl App {
             note(ui, "La RAM admite pocos cambios por segundo: ahí este movimiento va más lento.");
         }
         ui.checkbox(&mut c.smooth, "Mezclar un LED con el siguiente al moverse");
+        if save {
+            self.save_prefs();
+        }
     }
 }

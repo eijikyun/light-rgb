@@ -2,6 +2,7 @@
 //! usan estas mismas cuentas.
 
 use super::fury::{MAX_MODULES, MODULE_LEDS};
+use super::keyboard::{self, KEYS};
 use super::{CustomEffect, Motion, Paint, RgbApplyParams, RgbEffect};
 use std::f32::consts::TAU;
 
@@ -19,11 +20,13 @@ pub fn sample_screen(t: f64) -> Sectors {
     std::array::from_fn(|i| dim(hue(0.5 + 0.35 * swing(i as f32 / SECTORS as f32 + turn(t, 0.05))), 0.9))
 }
 
-/// Dónde está el LED: la RAM es una barra y el ventilador un anillo.
+/// Dónde está el LED: la RAM es una barra, el ventilador un anillo y la tecla está en su sitio del teclado.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Ram,
     Fan,
+    /// `unit` es el número de tecla y `ring` no cuenta.
+    Key,
 }
 
 fn rgb(c: [u8; 3]) -> Rgb {
@@ -87,14 +90,14 @@ fn palette(c: &CustomEffect, x: f32) -> Rgb {
 
 /// Color del dibujo en ese punto. `ring` puede salirse de 0 a 1: el dibujo da la vuelta.
 fn painted(c: &CustomEffect, paint: &Paint, part: Part, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
-    let rows = if part == Part::Ram { &paint.ram } else { &paint.fans };
+    let rows = if part == Part::Fan { &paint.fans } else { &paint.ram };
     let at = |unit: i64, ring: f32| {
         let Some(row) = rows.get(unit.rem_euclid(rows.len().max(1) as i64) as usize).filter(|r| !r.is_empty()) else {
             return [0.0; 3];
         };
         let n = row.len();
         // En el ventilador el LED 0 está en el punto 0; en la RAM, cada LED ocupa el centro de su tramo.
-        let x = ring.rem_euclid(1.0) * n as f32 - if part == Part::Ram { 0.5 } else { 0.0 };
+        let x = ring.rem_euclid(1.0) * n as f32 - if part == Part::Fan { 0.0 } else { 0.5 };
         if !c.smooth {
             return rgb(row[(x + 0.5 + 1e-3).floor().max(0.0) as usize % n]);
         }
@@ -119,6 +122,35 @@ fn painted(c: &CustomEffect, paint: &Paint, part: Part, unit: usize, ring: f32, 
             dim(still(), 0.1 + 0.9 * blink.powi(2))
         }
     }
+}
+
+/// Color del dibujo en una tecla. Al moverse, cada fila de teclas da la vuelta de un lado al otro.
+fn painted_key(c: &CustomEffect, keys: &[[u8; 3]], key: usize, reverse: bool, t: f64) -> Rgb {
+    let get = |i: usize| rgb(keys.get(i).copied().unwrap_or_default());
+    let shift = match c.motion {
+        Motion::Still | Motion::Fade | Motion::Pulse => return get(key),
+        Motion::Twinkle => {
+            let blink = swing(turn(t, 0.2 + 0.3 * hash(key as u32, 1) as f64) + hash(key as u32, 2));
+            return dim(get(key), 0.1 + 0.9 * blink.powi(2));
+        }
+        Motion::Spin | Motion::Wave => turn(t, 0.3),
+        Motion::Bounce => 0.5 * swing(turn(t, 0.25)) - 0.25,
+    };
+    let place = |i: usize| keyboard::place(i).0;
+    let x = (place(key) + if reverse { shift } else { -shift }).rem_euclid(1.0);
+    let row = (0..KEYS.len()).filter(|&i| KEYS[i].2.abs_diff(KEYS[key].2) < 10);
+    get(row.min_by(|a, b| (place(*a) - x).abs().total_cmp(&(place(*b) - x).abs())).unwrap_or(key))
+}
+
+/// Punto del efecto que le toca a una tecla: los giros van alrededor del teclado y lo demás, de izquierda a derecha.
+fn key_ring(p: &RgbApplyParams, key: usize) -> f32 {
+    let (x, y) = keyboard::place(key);
+    let turns = match p.effect {
+        RgbEffect::Spin | RgbEffect::DoubleSpin | RgbEffect::RainbowSpin | RgbEffect::Screen => true,
+        RgbEffect::Custom => p.custom.as_ref().is_some_and(|c| c.motion == Motion::Spin),
+        _ => false,
+    };
+    if turns { ((y - 0.5).atan2(x - 0.5) / TAU).rem_euclid(1.0) } else { x }
 }
 
 fn custom(c: &CustomEffect, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
@@ -165,7 +197,7 @@ fn in_block(ring: f32, t: f64) -> bool {
 fn pace(p: &RgbApplyParams, part: Part, t: f64) -> f64 {
     // La RAM recibe pocos datos por segundo: más despacio se ve continuo.
     let slow = match p.painted() {
-        _ if part == Part::Fan => 1.0,
+        _ if part != Part::Ram => 1.0,
         _ if p.effect == RgbEffect::Fill => 0.65,
         _ if p.bounces() => 0.7,
         _ if p.effect == RgbEffect::Heartbeat => 0.8,
@@ -197,9 +229,15 @@ pub fn color(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring
 }
 
 fn shape(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f32, t: f64) -> Rgb {
+    if let (Part::Key, RgbEffect::Custom, Some(c)) = (part, p.effect, &p.custom)
+        && let Some(paint) = c.paint.as_ref().filter(|x| !x.keys.is_empty())
+    {
+        return painted_key(c, &paint.keys, unit, p.reverse, t);
+    }
+    let (key, unit, ring) = if part == Part::Key { (Some(unit as u32), 0, key_ring(p, unit)) } else { (None, unit, ring) };
     let ring = if p.reverse { 1.0 - ring } else { ring };
     let (c1, c2) = (rgb([p.r, p.g, p.b]), rgb(p.color2));
-    let led = (unit * 64 + (ring * p.leds.max(1) as f32) as usize) as u32;
+    let led = key.unwrap_or((unit * 64 + (ring * p.leds.max(1) as f32) as usize) as u32);
     if part == Part::Ram && p.bounces() {
         let color = p.custom.as_ref().filter(|_| p.effect == RgbEffect::Custom).map_or(c1, |c| palette(c, ring));
         return if in_block(ring, t) { color } else { [0.0; 3] };
@@ -272,6 +310,13 @@ pub fn frame(p: &RgbApplyParams, screen: &Sectors, t: f64, out: &mut Vec<[u8; 3]
     }));
 }
 
+/// Lo mismo para el teclado: un color por tecla.
+pub fn keyboard_frame(p: &RgbApplyParams, screen: &Sectors, t: f64, out: &mut Vec<[u8; 3]>) {
+    let level = p.brightness.min(100) as f32 / 100.0;
+    out.clear();
+    out.extend((0..KEYS.len()).map(|k| color(p, screen, Part::Key, k, 0.0, t).map(|v| (v * level * 255.0).round() as u8)));
+}
+
 /// Lo mismo para la RAM, que recibe aparte el brillo.
 pub fn ram_frame(p: &RgbApplyParams, screen: &Sectors, t: f64) -> (Vec<[u8; 3]>, u8) {
     let t = pace(p, Part::Ram, t);
@@ -330,7 +375,7 @@ mod tests {
     #[test]
     fn el_dibujo_llega_a_cada_led() {
         let row = |s: u8| (0..12).map(|i| [s, i * 20, 255 - i * 9]).collect::<Vec<_>>();
-        let paint = Paint { ram: vec![row(1), row(2)], fans: vec![row(3)[..8].to_vec(), row(4)[..8].to_vec()] };
+        let paint = Paint { ram: vec![row(1), row(2)], fans: vec![row(3)[..8].to_vec(), row(4)[..8].to_vec()], keys: vec![] };
         for smooth in [true, false] {
             let mut c = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![], motion: Motion::Still, smooth, width: 40, paint: Some(paint.clone()) };
             let mut p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(c.clone()), brightness: 100, leds: 8, ..Default::default() };
@@ -354,6 +399,34 @@ mod tests {
         let empty = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![], motion: Motion::Wave, smooth: true, width: 40, paint: Some(Paint::default()) };
         let p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(empty), ..Default::default() };
         assert_eq!(color(&p, &DARK, Part::Fan, 1, 0.3, 1.0), [0.0; 3], "sin dibujo, apagado");
+    }
+
+    #[test]
+    fn cada_tecla_tiene_su_color() {
+        let mut out = Vec::new();
+        for effect in RgbEffect::ALL {
+            let p = RgbApplyParams { effect, brightness: 100, ..Default::default() };
+            let mut seen = std::collections::HashSet::new();
+            for i in 0..200 {
+                keyboard_frame(&p, &DARK, i as f64 * 0.05, &mut out);
+                assert_eq!(out.len(), KEYS.len());
+                seen.insert(out.clone());
+            }
+            assert_eq!(seen.len() > 1, !matches!(effect, RgbEffect::Static | RgbEffect::Off | RgbEffect::Screen), "{effect:?}");
+        }
+        let keys: Vec<[u8; 3]> = (0..KEYS.len()).map(|i| [i as u8, 255 - i as u8, 7]).collect();
+        let paint = Paint { keys: keys.clone(), ..Default::default() };
+        let mut c = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![], motion: Motion::Still, smooth: true, width: 40, paint: Some(paint) };
+        let look = |c: &CustomEffect, t: f64| {
+            let p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(c.clone()), brightness: 100, ..Default::default() };
+            let mut out = Vec::new();
+            keyboard_frame(&p, &DARK, t, &mut out);
+            out
+        };
+        assert_eq!(look(&c, 2.0), keys, "quieto, tal como se pintó");
+        c.motion = Motion::Wave;
+        let moved = look(&c, 1.0);
+        assert!(moved != keys && moved[..14].iter().all(|k| keys[..14].contains(k)), "cada fila se mueve en su sitio");
     }
 
     #[test]

@@ -408,6 +408,13 @@ pub struct UiPrefs {
     pub fit: String,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// Ventiladores arriba y al lado, para colocarlos igual en el lienzo.
+    #[serde(default = "default_fans")]
+    pub fans: [u8; 2],
+}
+
+fn default_fans() -> [u8; 2] {
+    [3, 0]
 }
 
 fn default_fit() -> String {
@@ -420,6 +427,7 @@ impl Default for UiPrefs {
             rotate: 0,
             fit: default_fit(),
             sidebar_collapsed: false,
+            fans: default_fans(),
         }
     }
 }

@@ -36,7 +36,7 @@ Cómo se consigue:
 | --- | --- | --- | --- |
 | Memoria en segundo plano | 5 MB, medido | Menos de 20 MB, según [un análisis](https://www.s-config.com/corsair-bad-at-software/) | 350 – 400 MB al arrancar, según [un usuario](https://forum.signalrgb.com/t/signal-still-has-a-big-memory-leak-issue/8990); 400 – 1200 MB es normal, según una respuesta en ese mismo hilo |
 | Procesador | 1 % de un núcleo, medido | Menos del 1 % en total, según [una comparativa](https://aurasync.net/openrgb-vs-signalrgb/) | Del 10 al 32 %, en [quejas de usuarios](https://forum.signalrgb.com/t/high-cpu-usage-from-qtwebengine-signal/3132) de 2024 |
-| Dispositivos compatibles | Pocos: RAM Kingston FURY DDR5, placas MSI, ASUS, Gigabyte y ASRock, y una pantalla LCD | Muchos, de muchas marcas | Más de 6000, según su web |
+| Dispositivos compatibles | Pocos: RAM Kingston FURY DDR5, placas MSI, ASUS, Gigabyte y ASRock, el teclado AULA S75 Pro y una pantalla LCD | Muchos, de muchas marcas | Más de 6000, según su web |
 | Mascota con IA para pantalla LCD | Sí | No figura entre sus funciones | No figura entre sus funciones |
 | Sistemas | Windows | Windows, Linux y macOS | Windows y Linux (beta) |
 | Código | Público en GitHub, aún sin licencia | Abierto (GPL) | Cerrado, con versión de pago |
@@ -72,13 +72,15 @@ La memoria con la ventana abierta depende sobre todo del controlador gráfico. L
 ### Iluminación RGB nativa
 - Control directo de módulos DDR5 RGB sobre SMBus mediante el controlador firmado PawnIO, con lectura del estado actual del hardware al abrir la app.
 - Soporte multi-fabricante por USB HID para cabeceras ARGB de placa base.
+- **Teclado AULA S75 Pro** por cable, tecla a tecla. Los colores se envían en vivo y no se guarda nada en él. El protocolo lo documentaron [AulaToolkit](https://github.com/livvaa/AulaToolkit) y [aula-s75-controller](https://github.com/onlyKaizz/aula-s75-controller); aquí está escrito desde cero.
+- **Ajuste del blanco** en cada aparato, para que no salga turquesa o rosado.
 - 17 efectos con icono propio, entre ellos el **giro de la luz alrededor de los ventiladores**, fuego, aurora, tormenta y latido.
-- **Creador de efectos LED a LED**: un plano con todos los LEDs para pintarlos con pincel, relleno o degradado y ponerlos en movimiento. También se pueden crear a partir de una paleta de hasta ocho colores.
+- **Creador de efectos LED a LED**: un plano con todos los LEDs para pintarlos con pincel, relleno o degradado y ponerlos en movimiento, con los ventiladores colocados como en tu caja. También se pueden crear a partir de una paleta de hasta ocho colores.
 - **Global**: el mismo color o animación en todo el RGB a la vez.
-- Modo **Pantalla**: las luces siguen los colores del monitor principal, también en los juegos. Leer la pantalla cuesta 0,15 ms porque la reduce la tarjeta gráfica. Mientras está puesto, el programa ocupa unos 65 MB más.
+- Modo **Pantalla**: las luces siguen los colores del monitor principal, también en los juegos. La RAM, que lleva un solo color, muestra el que más destaca. Leer la pantalla cuesta 0,15 ms porque la reduce la tarjeta gráfica. Mientras está puesto, el programa ocupa unos 65 MB más.
 - **La mascota puede controlar las luces**: cada expresión trae su color y su efecto, y se elige qué aparatos no debe tocar.
 - **Repertorio por juego**: con Minecraft, Fortnite, Geometry Dash o ARC Raiders abiertos, las mascotas de ojos van cambiando entre 24 animaciones propias. Cada expresión se puede apagar sin borrarla.
-- Los efectos animados usan entre un 0,2 y un 0,5 % de un núcleo. Funcionan LED a LED en placas MSI; la RAM usa sus propias animaciones, salvo «Carga», «Latido», «Vaivén» y los dibujos, que también van LED a LED, y las demás marcas, el efecto propio más parecido.
+- Los efectos animados usan entre un 0,2 y un 0,5 % de un núcleo. Funcionan LED a LED en placas MSI y en el teclado; la RAM usa sus propias animaciones, salvo «Carga», «Latido», «Vaivén» y los dibujos, que también van LED a LED, y las demás marcas, el efecto propio más parecido.
 - Vista previa fiel por componente con zonas LED mapeadas en tiempo real, sin gastar en dibujarla cuando la ventana está cerrada.
 
 ## Requisitos para compilar
@@ -127,7 +129,7 @@ Si prefieres compilar sin variables de entorno, puedes introducir tu **Client ID
 - `src/protocol.rs` y `src/hid.rs`: protocolo USB para paneles LCD en RGB565.
 - `src/media.rs`: procesamiento de imágenes, GIFs, video y captura de monitor con cursor en vivo.
 - `src/pet.rs`: motor de animaciones orgánicas, sprites personalizados, detección de ventanas y cliente de IA.
-- `src/rgb/`: controladores nativos para RAM DDR5 y placas base por USB HID, efectos y color según la pantalla.
+- `src/rgb/`: controladores nativos para RAM DDR5, placas base y teclado por USB HID, efectos y color según la pantalla.
 - `ui/assets/icons/`: iconos SVG de los efectos y los aparatos.
 - `src/voice.rs` y `src/tts.rs`: tecla para hablar, transcripción y voz de la mascota.
 - `src/calendar.rs`: conexión con Google Calendar.

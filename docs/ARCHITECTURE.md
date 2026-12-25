@@ -86,7 +86,7 @@ La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en o
 | `src/media.rs` | Imágenes, GIF, video y captura de monitor. |
 | `src/pet.rs` | Animaciones de la mascota, detección de programas abiertos y chat con IA. |
 | `src/ui/canvas.rs` | Lienzo para pintar efectos LED a LED. |
-| `src/rgb/` | Un controlador por fabricante. `mod.rs` los reúne y `fury.rs` maneja la RAM. |
+| `src/rgb/` | Un controlador por fabricante. `mod.rs` los reúne, `fury.rs` maneja la RAM y `keyboard.rs`, el teclado AULA S75 Pro. |
 | `src/rgb/engine.rs` | Hilo que habla con los aparatos RGB. Envía los efectos animados cuadro a cuadro y duerme si no hay ninguno. |
 | `src/rgb/effects.rs` | Color de cada LED en cada instante. Lo usan tanto las luces como la vista previa. |
 | `src/rgb/screen.rs` | Lee los colores de la pantalla, ya reducida por la tarjeta gráfica. |
@@ -107,7 +107,7 @@ Ejemplo: cambiar el color de la RAM.
 1. Eliges color y efecto en la ventana.
 2. `src/ui/rgb.rs` llama a `apply_rgb`, en `src/backend.rs`, con los dispositivos y el color.
 3. `apply_rgb` pone la orden en una cola. Un hilo aparte las atiende de una en una.
-4. El hilo de `src/rgb/engine.rs` recibe la orden. Si el efecto es animado y el aparato admite un color por LED, lo dibuja él; si no, sigue con el paso 5.
+4. El hilo de `src/rgb/engine.rs` recibe la orden. Si el efecto es animado y el aparato admite un color por LED, lo dibuja él; si no, sigue con el paso 5. La RAM pasa de un color fijo a otro poco a poco, y cada color se corrige con el blanco ajustado para ese aparato.
 5. `apply_to_device`, en `src/rgb/mod.rs`, elige el controlador según el identificador (la RAM es `fury:smbus`).
 6. `src/rgb/fury.rs` usa `PawnIOLib.dll` para escribir en los módulos por SMBus.
 7. Si sale bien, guarda el ajuste en `profile.json` y envía un aviso a la ventana.
