@@ -128,23 +128,6 @@ pub struct Paint {
     pub fans: Vec<Vec<[u8; 3]>>,
 }
 
-impl CustomEffect {
-    /// Colores para un aparato que no se puede pintar LED a LED: los más usados del dibujo de la RAM.
-    pub fn main_colors(&self) -> Vec<[u8; 3]> {
-        let Some(paint) = &self.paint else { return self.colors.clone() };
-        let mut count: Vec<([u8; 3], usize)> = Vec::new();
-        for &c in paint.ram.iter().flatten().filter(|c| **c != [0; 3]) {
-            match count.iter_mut().find(|x| x.0 == c) {
-                Some(x) => x.1 += 1,
-                None => count.push((c, 1)),
-            }
-        }
-        count.sort_by_key(|x| std::cmp::Reverse(x.1));
-        count.truncate(MAX_COLORS);
-        if count.is_empty() { vec![[0; 3]] } else { count.into_iter().map(|x| x.0).collect() }
-    }
-}
-
 fn default_color2() -> [u8; 3] {
     [0x8B, 0x5C, 0xF6]
 }
@@ -217,8 +200,13 @@ impl RgbApplyParams {
 
     /// La RAM no lo sabe hacer bien sola y se le dibuja LED a LED. El resto lo hace ella, más fluido.
     pub fn drawn_on_ram(&self) -> bool {
-        let painted = self.effect == RgbEffect::Custom && self.custom.as_ref().is_some_and(|c| c.paint.is_some());
-        fury::LED_BY_LED && (painted || self.effect == RgbEffect::Fill)
+        self.effect == RgbEffect::Fill || self.painted().is_some()
+    }
+
+    /// Movimiento del efecto pintado LED a LED, si lo es.
+    pub fn painted(&self) -> Option<Motion> {
+        let custom = self.custom.as_ref().filter(|c| self.effect == RgbEffect::Custom && c.paint.is_some());
+        custom.map(|c| c.motion)
     }
 
     pub fn set_color(&mut self, c: [u8; 3]) {

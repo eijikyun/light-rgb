@@ -78,7 +78,7 @@ La memoria con la ventana abierta depende sobre todo del controlador gráfico. L
 - Modo **Pantalla**: las luces siguen los colores del monitor principal, también en los juegos. Leer la pantalla cuesta 0,15 ms porque la reduce la tarjeta gráfica. Mientras está puesto, el programa ocupa unos 65 MB más.
 - **La mascota puede controlar las luces**: cada expresión trae su color y su efecto, y se elige qué aparatos no debe tocar.
 - **Repertorio por juego**: con Minecraft, Fortnite, Geometry Dash o ARC Raiders abiertos, las mascotas de ojos van cambiando entre 24 animaciones propias. Cada expresión se puede apagar sin borrarla.
-- Los efectos animados usan entre un 0,2 y un 0,5 % de un núcleo. Funcionan LED a LED en placas MSI; la RAM usa sus propias animaciones y las demás marcas, el efecto propio más parecido.
+- Los efectos animados usan entre un 0,2 y un 0,5 % de un núcleo. Funcionan LED a LED en placas MSI; la RAM usa sus propias animaciones, salvo «Carga» y los dibujos, que también van LED a LED, y las demás marcas, el efecto propio más parecido.
 - Vista previa fiel por componente con zonas LED mapeadas en tiempo real, sin gastar en dibujarla cuando la ventana está cerrada.
 
 ## Requisitos para compilar

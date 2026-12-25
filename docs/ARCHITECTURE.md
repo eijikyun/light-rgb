@@ -126,7 +126,7 @@ El controlador gráfico no devuelve toda su memoria al cerrar la ventana. Por es
 
 `PawnIOLib.dll` carga una copia del núcleo de Windows que ocupa 6 MB. Por eso, tras aplicar los colores guardados al arrancar, `fury::release` la cierra; se vuelve a abrir sola cuando hace falta.
 
-A la RAM le habla un hilo propio que solo guarda el último encargo, con 16 ms de pausa entre registros. **No se debe escribir más rápido ni en un módulo que no se identifique**: el controlador puede quedar en mal estado. Por eso el dibujo LED a LED de la RAM (`fury::LED_BY_LED`) sigue apagado hasta que pase la prueba `la_ram_guarda_lo_que_se_le_dibuja`.
+A la RAM le habla un hilo propio que solo guarda el último encargo, con 16 ms de pausa entre registros. **No se debe escribir más rápido ni en un módulo que no se identifique**: el controlador puede quedar en mal estado. Si pasa, se recupera apagando el PC del todo. La prueba `la_ram_guarda_lo_que_se_le_dibuja` dibuja, relee cada LED y vigila que el módulo siga identificándose.
 
 ## Ejecutar, compilar y distribuir
 

@@ -351,7 +351,12 @@ impl Worker {
         for (id, mut slot) in std::mem::take(&mut self.slots) {
             if slot.ram && lights_on {
                 self.ram.clear();
-                let _ = super::apply_to_device(&id, &slot.params);
+                if slot.params.painted().is_some() {
+                    // El dibujo se queda puesto; solo se espera a que termine lo que estaba escribiendo.
+                    fury::present();
+                } else {
+                    let _ = super::apply_to_device(&id, &slot.params);
+                }
             }
             if let Some(mut direct) = slot.direct.take()
                 && lights_on
@@ -377,6 +382,42 @@ mod tests {
         unsafe { GetProcessTimes(GetCurrentProcess(), a, b, k, u) }.unwrap();
         let ns = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) * 100;
         Duration::from_nanos(ns(t[2]) + ns(t[3]))
+    }
+
+    /// La mascota toma la RAM sin efecto previo y luego la deja apagada. Necesita permisos de administrador.
+    #[test]
+    #[ignore = "cambia las luces de la RAM de este PC"]
+    fn la_mascota_usa_la_ram() {
+        let mut w = Worker::default();
+        let look = |w: &Worker| {
+            std::thread::sleep(Duration::from_millis(100));
+            while w.ram.busy() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!w.ram.failed());
+            let s = fury::read_current_state().expect("la RAM se sigue identificando");
+            (s.effect, s.color())
+        };
+        let mut out = String::new();
+        let light = |effect| RgbApplyParams { effect, r: 255, g: 40, b: 0, brightness: 60, ..Default::default() };
+        for effect in [RgbEffect::Static, RgbEffect::Breathing] {
+            w.start_mood(light(effect), &["msi:0db0:0076".into()]);
+            assert!(w.mood.contains(RAM));
+            let seen = look(&w);
+            out += &format!("{effect:?}: {seen:?}\n");
+            assert_eq!(seen, (effect, [255, 40, 0]));
+        }
+        w.start_mood(light(RgbEffect::Fill), &["msi:0db0:0076".into()]);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(6) {
+            w.draw(start.elapsed().as_secs_f64());
+            std::thread::sleep(FRAME);
+        }
+        w.end_mood();
+        let seen = look(&w);
+        out += &format!("al acabar: {seen:?}\n");
+        std::fs::write(std::env::var("SALIDA").unwrap(), &out).unwrap();
+        assert_eq!(seen.0, RgbEffect::Off);
     }
 
     /// Prueba dos efectos en los ventiladores de una placa MSI y la deja como estaba.

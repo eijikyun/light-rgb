@@ -104,7 +104,8 @@ fn painted(c: &CustomEffect, paint: &Paint, part: Part, unit: usize, ring: f32, 
     };
     let still = || at(unit as i64, ring);
     match c.motion {
-        Motion::Still | Motion::Fade => still(),
+        // El pulso va en `pulse`.
+        Motion::Still | Motion::Fade | Motion::Pulse => still(),
         Motion::Spin => at(unit as i64, ring - turn(t, 0.3)),
         Motion::Wave => {
             // Todo el dibujo pasa de un ventilador o módulo al siguiente.
@@ -113,7 +114,6 @@ fn painted(c: &CustomEffect, paint: &Paint, part: Part, unit: usize, ring: f32, 
             at(x.floor() as i64, x)
         }
         Motion::Bounce => at(unit as i64, ring + 0.25 - 0.5 * swing(turn(t, 0.25))),
-        Motion::Pulse => dim(still(), 0.12 + 0.88 * swing(turn(t, 0.4))),
         Motion::Twinkle => {
             let blink = swing(turn(t, 0.2 + 0.3 * hash(led, 1) as f64) + hash(led, 2));
             dim(still(), 0.1 + 0.9 * blink.powi(2))
@@ -154,8 +154,13 @@ fn custom(c: &CustomEffect, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
 
 /// Tiempo del efecto según su velocidad.
 fn pace(p: &RgbApplyParams, part: Part, t: f64) -> f64 {
-    // La RAM cambia menos veces por segundo: llenándose más despacio se ve continuo.
-    let slow = if part == Part::Ram && p.effect == RgbEffect::Fill { 0.65 } else { 1.0 };
+    // La RAM recibe pocos datos por segundo: más despacio se ve continuo.
+    let slow = match p.painted() {
+        _ if part == Part::Fan => 1.0,
+        _ if p.effect == RgbEffect::Fill => 0.65,
+        Some(Motion::Spin | Motion::Wave | Motion::Bounce | Motion::Twinkle) => 0.35,
+        _ => 1.0,
+    };
     t * slow * [0.6, 1.15, 2.0][p.speed.min(2) as usize]
 }
 
@@ -163,6 +168,7 @@ fn pace(p: &RgbApplyParams, part: Part, t: f64) -> f64 {
 fn pulse(p: &RgbApplyParams, t: f64) -> f32 {
     match p.effect {
         RgbEffect::Fill => ((1.0 - turn(t, 0.3)) / 0.2).min(1.0),
+        _ if p.painted() == Some(Motion::Pulse) => 0.12 + 0.88 * swing(turn(t, 0.4)),
         _ => 1.0,
     }
 }

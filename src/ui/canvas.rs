@@ -5,7 +5,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::{App, svg};
 use crate::rgb::effects::Part;
-use crate::rgb::fury::{LED_BY_LED, MODULE_LEDS};
+use crate::rgb::fury::MODULE_LEDS;
 use crate::rgb::{Motion, Paint};
 use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
@@ -270,9 +270,6 @@ impl App {
             paint.fans.resize(fans, vec![[0; 3]; leds]);
             note(ui, "Si tienes más, el dibujo se repite.");
         }
-        if with_ram && !LED_BY_LED {
-            note(ui, "De momento la RAM no se pinta LED a LED: usará los colores de su dibujo con un efecto propio.");
-        }
         field_label(ui, "Movimiento");
         let Some(c) = &mut rgb.edit.custom else { return };
         for row in [Motion::Still, Motion::Spin, Motion::Wave, Motion::Bounce, Motion::Pulse, Motion::Twinkle].chunks(3) {
@@ -284,6 +281,9 @@ impl App {
                     }
                 }
             });
+        }
+        if with_ram && !matches!(c.motion, Motion::Still | Motion::Pulse) {
+            note(ui, "La RAM admite pocos cambios por segundo: ahí este movimiento va más lento.");
         }
         ui.checkbox(&mut c.smooth, "Mezclar un LED con el siguiente al moverse");
     }
