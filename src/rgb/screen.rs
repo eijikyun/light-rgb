@@ -132,7 +132,7 @@ impl Screen {
 
     /// Recoge la imagen pedida la vez anterior y pide otra; así nunca se espera a la tarjeta gráfica.
     /// `None` si no hay nada nuevo. Un error obliga a volver a abrir (cambio de resolución, bloqueo…).
-    pub fn read(&mut self) -> Result<Option<Sectors>> {
+    pub fn read(&mut self) -> Result<Option<(Sectors, Rgb)>> {
         let mut out = None;
         unsafe {
             if self.pending {
@@ -142,7 +142,8 @@ impl Screen {
                     Ok(()) => {
                         let len = map.RowPitch as usize * self.size.1;
                         let pixels = std::slice::from_raw_parts(map.pData.cast::<u8>(), len);
-                        out = Some(sectors(pixels, map.RowPitch as usize, self.size));
+                        let pitch = map.RowPitch as usize;
+                        out = Some((sectors(pixels, pitch, self.size), main_color(pixels, pitch, self.size)));
                         self.ctx.Unmap(&self.small, 0);
                         self.pending = false;
                     }
@@ -172,6 +173,48 @@ impl Screen {
     }
 }
 
+/// Color de un punto, de 0 a 1 y en luz real, con su máximo y su mínimo.
+fn point(p: &[u8]) -> (Rgb, f32, f32) {
+    let c = [p[2], p[1], p[0]].map(|v| (v as f32 / 255.0).powi(2));
+    (c, c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]))
+}
+
+/// El color que más destaca, para las luces que solo enseñan uno. No es la media: un rojo en un lado y un
+/// azul en el otro darían un rosa que no está en la pantalla.
+fn main_color(bgra: &[u8], pitch: usize, (w, h): (usize, usize)) -> Rgb {
+    const HUES: usize = 12;
+    // Un grupo por tono y, al final, el de los grises.
+    let mut groups = [([0.0f32; 3], 0.0f32); HUES + 1];
+    for p in (0..h).flat_map(|y| bgra[y * pitch..][..w * 4].as_chunks::<4>().0) {
+        let (c, hi, lo) = point(p);
+        let chroma = hi - lo;
+        let group = if chroma < 0.3 * hi || hi < 0.01 {
+            HUES
+        } else {
+            let sector = if hi == c[0] {
+                (c[1] - c[2]) / chroma
+            } else if hi == c[1] {
+                2.0 + (c[2] - c[0]) / chroma
+            } else {
+                4.0 + (c[0] - c[1]) / chroma
+            };
+            (sector.rem_euclid(6.0) / 6.0 * HUES as f32).round() as usize % HUES
+        };
+        let weight = 0.02 + chroma + 0.2 * hi;
+        let (acc, total) = &mut groups[group];
+        for (a, v) in acc.iter_mut().zip(c) {
+            *a += v * weight;
+        }
+        *total += weight;
+    }
+    // Un color entre dos tonos cae repartido en ambos: cada uno cuenta con sus vecinos.
+    let near = |i: usize| if i == HUES { [i, i, i] } else { [(i + HUES - 1) % HUES, i, (i + 1) % HUES] };
+    let score = |i: usize| if i == HUES { groups[i].1 } else { near(i).iter().map(|&n| groups[n].1).sum() };
+    let best = (0..=HUES).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(HUES);
+    let total = near(best).iter().map(|&n| groups[n].1).sum::<f32>().max(0.001);
+    vivid(std::array::from_fn(|k| near(best).iter().map(|&n| groups[n].0[k]).sum::<f32>() / total))
+}
+
 /// Media de cada porción de la pantalla vista desde el centro. Los colores vivos pesan más: si no,
 /// casi cualquier escena acaba en gris.
 fn sectors(bgra: &[u8], pitch: usize, (w, h): (usize, usize)) -> Sectors {
@@ -180,9 +223,7 @@ fn sectors(bgra: &[u8], pitch: usize, (w, h): (usize, usize)) -> Sectors {
         let dy = (y as f32 + 0.5) / h as f32 - 0.5;
         for x in 0..w {
             let dx = (x as f32 + 0.5) / w as f32 - 0.5;
-            let p = &bgra[y * pitch + x * 4..];
-            let c = [p[2], p[1], p[0]].map(|v| (v as f32 / 255.0).powi(2));
-            let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+            let (c, hi, lo) = point(&bgra[y * pitch + x * 4..]);
             let weight = 0.1 + (hi - lo) + 0.2 * hi;
             let turn = (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0);
             let (acc, total) = &mut sum[(turn * SECTORS as f32).round() as usize % SECTORS];
@@ -195,10 +236,13 @@ fn sectors(bgra: &[u8], pitch: usize, (w, h): (usize, usize)) -> Sectors {
     sum.map(|(acc, total)| vivid(acc.map(|v| v / total.max(0.001))))
 }
 
-/// Quita parte del blanco y levanta un poco las escenas oscuras.
+/// Quita parte del blanco y levanta un poco las escenas oscuras. Un gris se queda gris: si no, el menor
+/// tinte de un fondo oscuro acabaría en un color que nadie ve en la pantalla.
 fn vivid(c: Rgb) -> Rgb {
-    let lo = c[0].min(c[1]).min(c[2]);
-    c.map(|v| (v - 0.6 * lo).max(0.0).powf(0.75))
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let color = (((hi - lo) / hi.max(0.001) - 0.3) / 0.3).clamp(0.0, 1.0);
+    let gray = 0.4 * (c[0] + c[1] + c[2]) / 3.0;
+    c.map(|v| (gray + (v - 0.6 * lo - gray) * color).max(0.0).powf(0.75))
 }
 
 #[cfg(test)]
@@ -215,6 +259,24 @@ mod tests {
         assert!(s[SECTORS / 2][0] > 0.9 && s[SECTORS / 2][2] < 0.1, "a la izquierda, rojo");
         let black = sectors(&vec![0; w * h * 4], w * 4, (w, h));
         assert!(black.iter().flatten().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn el_color_principal_esta_en_la_pantalla() {
+        let (w, h) = (40, 22);
+        let main = |f: &dyn Fn(usize) -> [u8; 3]| {
+            let image: Vec<u8> = (0..w * h).flat_map(|i| f(i).into_iter().rev().chain([255])).collect();
+            main_color(&image, w * 4, (w, h))
+        };
+        let [r, _, b] = main(&|i| if i % w < 22 { [255, 0, 0] } else { [0, 0, 255] });
+        assert!(r > 0.9 && b < 0.1, "rojo y azul no dan rosa");
+        let [r, g, b] = main(&|_| [44, 40, 45]);
+        assert!(r == g && g == b && r > 0.0, "un gris algo rosado se queda gris: {:?}", [r, g, b]);
+        let [r, g, _] = main(&|i| if i % w < 6 { [255, 130, 0] } else { [30, 30, 32] });
+        assert!(r > 0.6 && g < r, "un color vivo gana a un fondo oscuro");
+        let white = main(&|i| if i % w < 2 { [0, 80, 255] } else { [250, 250, 250] });
+        assert!(white[0] == white[2], "y una pantalla blanca es blanca: {white:?}");
+        assert_eq!(main(&|_| [0; 3]), [0.0; 3]);
     }
 
     #[test]

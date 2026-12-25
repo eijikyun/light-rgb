@@ -1,7 +1,7 @@
 //! Hilo que maneja los aparatos RGB. Los efectos que ya trae cada aparato se mandan una vez; los que
 //! calcula el programa se envían cuadro a cuadro. Si no hay ninguno de estos, el hilo duerme.
 
-use super::effects::{self, SECTORS, Sectors};
+use super::effects::{self, Rgb, SECTORS, Sectors};
 use super::screen::Screen;
 use super::fury::{self, Ram};
 use super::{Direct, RgbApplyParams, RgbEffect};
@@ -19,10 +19,8 @@ const SUSPENDED: Duration = Duration::from_secs(4);
 /// Identificador de la RAM, que va por su cuenta.
 const RAM: &str = "fury:smbus";
 
-/// La RAM es lenta: sigue a la pantalla con un solo color y como mucho a este ritmo.
-const RAM_STEP: Duration = Duration::from_millis(350);
-/// Cambio de color por debajo del cual no merece la pena escribir en la RAM.
-const RAM_MIN_CHANGE: u8 = 10;
+/// Lo que tarda la RAM en recorrer dos tercios del camino hacia un color nuevo, en segundos.
+const RAM_FADE: f32 = 0.3;
 /// Tras perder la pantalla (bloqueo, cambio de resolución) se espera esto para reabrirla.
 const SCREEN_RETRY: Duration = Duration::from_secs(2);
 
@@ -93,6 +91,8 @@ struct Follow {
     retry_at: Option<Instant>,
     target: Sectors,
     shown: Sectors,
+    /// Color que más destaca, sin suavizar.
+    main: Rgb,
     odd: bool,
 }
 
@@ -103,7 +103,7 @@ impl Follow {
         if self.odd {
             match &mut self.source {
                 Some(s) => match s.read() {
-                    Ok(Some(new)) => self.target = new,
+                    Ok(Some((new, main))) => (self.target, self.main) = (new, main),
                     Ok(None) => {}
                     Err(_) => {
                         self.source = None;
@@ -123,6 +123,36 @@ impl Follow {
     }
 }
 
+/// Color fijo que tiene la RAM y hacia el que va, con el brillo como cuarto dato.
+struct Fade {
+    zone: Option<String>,
+    shown: [f32; 4],
+    at: Instant,
+}
+
+impl Fade {
+    fn new(zone: Option<String>, shown: [u8; 4]) -> Self {
+        Self { zone, shown: shown.map(f32::from), at: Instant::now() }
+    }
+
+    fn bytes(&self) -> [u8; 4] {
+        self.shown.map(|v| v.round() as u8)
+    }
+
+    /// Un paso hacia `to`. Devuelve lo que hay que mandar, si cambia algo.
+    fn step(&mut self, to: [u8; 4], fade: f32) -> Option<[u8; 4]> {
+        let before = self.bytes();
+        // Tras un rato quieta no se da de golpe todo el salto.
+        let dt = self.at.elapsed().as_secs_f32().min(0.15);
+        self.at = Instant::now();
+        let ease = 1.0 - (-dt / fade).exp();
+        for (s, t) in self.shown.iter_mut().zip(to.map(f32::from)) {
+            *s = if (t - *s).abs() < 2.0 { t } else { *s + (t - *s) * ease };
+        }
+        Some(self.bytes()).filter(|b| *b != before)
+    }
+}
+
 #[derive(Default)]
 struct Worker {
     slots: BTreeMap<String, Slot>,
@@ -139,6 +169,8 @@ struct Worker {
     ram: Ram,
     /// Ya se comprobó que no hay RAM con luces.
     no_ram: bool,
+    /// La RAM está en un color fijo y se puede pasar a otro poco a poco.
+    fade: Option<Fade>,
     /// Luz de la mascota que está puesta.
     light: Option<RgbApplyParams>,
 }
@@ -194,6 +226,25 @@ impl Worker {
             *self.shared.lock().unwrap() = None;
         }
         reply
+    }
+
+    /// Color fijo que le toca a la RAM: el elegido o el que más destaca en la pantalla.
+    fn ram_target(&self, params: &RgbApplyParams) -> [u8; 4] {
+        let p = if params.effect == RgbEffect::Screen {
+            let main = self.follow.as_ref().map_or([0.0; 3], |f| f.main);
+            let [r, g, b] = main.map(|v| (v * 255.0).round() as u8);
+            RgbApplyParams { r, g, b, brightness: params.brightness, ..Default::default() }
+        } else {
+            params.clone()
+        };
+        [p.r, p.g, p.b, p.brightness.min(100)]
+    }
+
+    /// Pone la RAM en un color fijo, sin transición.
+    fn ram_solid(&mut self, params: &RgbApplyParams, look: [u8; 4]) -> RgbApplyParams {
+        let [r, g, b, brightness] = look;
+        self.fade = Some(Fade::new(params.zone.clone(), look));
+        RgbApplyParams { zone: params.zone.clone(), effect: RgbEffect::Static, r, g, b, brightness, ..Default::default() }
     }
 
     fn start_mood(&mut self, light: RgbApplyParams, excluded: &[String]) {
@@ -254,6 +305,11 @@ impl Worker {
             let _ = direct.leave();
         }
         if id == RAM {
+            // Con algo a medias o fallido no se sabe qué color tiene.
+            let pending = wait && self.ram.busy();
+            if self.ram.failed() || pending {
+                self.fade = None;
+            }
             if wait {
                 self.no_ram = false;
                 self.ram.clear();
@@ -262,20 +318,33 @@ impl Worker {
                 }
             }
             let slot = Slot { params, direct: None, ram: true, last: Vec::new(), retry_at: Instant::now() };
+            let solid = matches!(slot.params.effect, RgbEffect::Static | RgbEffect::Screen);
+            if solid && self.fade.as_ref().is_some_and(|f| f.zone == slot.params.zone) {
+                self.slots.insert(id, slot);
+                return Ok("La RAM cambia de color".into());
+            }
+            self.fade = None;
             if slot.params.drawn_on_ram() {
                 self.slots.insert(id, slot);
                 return Ok("Efecto animado en marcha".into());
             }
             if slot.params.effect == RgbEffect::Screen {
-                self.ram.effect(slot.params.clone());
+                // Parte de negro y sube hasta el color de la pantalla.
+                let first = self.ram_solid(&slot.params, [0, 0, 0, slot.params.brightness.min(100)]);
+                self.ram.effect(first);
                 self.slots.insert(id, slot);
                 return Ok("La RAM sigue la pantalla".into());
             }
+            let look = self.ram_target(&slot.params);
+            let params = if solid { self.ram_solid(&slot.params, look) } else { slot.params };
             if !wait {
-                self.ram.effect(slot.params);
+                self.ram.effect(params);
                 return Ok(String::new());
             }
-            return super::apply_to_device(&id, &slot.params).map_err(|e| e.to_string());
+            return super::apply_to_device(&id, &params).map_err(|e| {
+                self.fade = None;
+                e.to_string()
+            });
         }
         let reply = super::apply_to_device(&id, &params).map_err(|e| e.to_string());
         if params.effect == RgbEffect::Screen && reply.is_ok() {
@@ -292,36 +361,9 @@ impl Worker {
             *self.shared.lock().unwrap() = Some(follow.shown);
         }
         let screen = self.follow.as_ref().map_or([[0.0; 3]; SECTORS], |f| f.shown);
+        self.draw_ram(&screen, t);
         for (id, slot) in &mut self.slots {
             if slot.ram {
-                if self.ram.failed() {
-                    slot.last.clear();
-                    slot.retry_at = Instant::now() + RETRY;
-                }
-                // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
-                let wait = slot.params.effect == RgbEffect::Screen && self.ram.busy();
-                if Instant::now() < slot.retry_at || wait {
-                    continue;
-                }
-                let zone = slot.params.zone.clone();
-                if slot.params.effect != RgbEffect::Screen {
-                    let (mut leds, level) = effects::ram_frame(&slot.params, &screen, t);
-                    leds.push([level; 3]);
-                    if leds != slot.last {
-                        slot.last.clone_from(&leds);
-                        leds.pop();
-                        self.ram.leds(zone, leds, level);
-                    }
-                    continue;
-                }
-                slot.retry_at = Instant::now() + RAM_STEP;
-                let mean = |k: usize| screen.iter().map(|c| c[k]).sum::<f32>() / SECTORS as f32;
-                let color = [0, 1, 2].map(|k| (mean(k) * 255.0) as u8);
-                let far = |a: &[u8; 3]| a.iter().zip(color).any(|(a, b)| a.abs_diff(b) >= RAM_MIN_CHANGE);
-                if slot.last.first().is_none_or(far) {
-                    self.ram.color(zone, color);
-                    slot.last = vec![color];
-                }
                 continue;
             }
             if slot.direct.is_none() {
@@ -346,6 +388,47 @@ impl Worker {
                 slot.last.clone_from(&self.frame);
             }
         }
+    }
+
+    fn draw_ram(&mut self, screen: &Sectors, t: f64) {
+        let Some(mut slot) = self.slots.remove(RAM) else { return };
+        if self.ram.failed() {
+            slot.last.clear();
+            slot.retry_at = Instant::now() + RETRY;
+            self.fade = None;
+        }
+        if Instant::now() < slot.retry_at {
+            self.slots.insert(RAM.into(), slot);
+            return;
+        }
+        let zone = slot.params.zone.clone();
+        if slot.params.drawn_on_ram() {
+            let (mut leds, level) = effects::ram_frame(&slot.params, screen, t);
+            leds.push([level; 3]);
+            // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
+            if leds != slot.last {
+                slot.last.clone_from(&leds);
+                leds.pop();
+                self.ram.leds(zone, leds, level);
+            }
+        } else if !self.ram.busy() {
+            let to = self.ram_target(&slot.params);
+            let follows = slot.params.effect == RgbEffect::Screen;
+            let fade = if follows { [0.9, 0.5, 0.25][slot.params.speed.min(2) as usize] } else { RAM_FADE };
+            if let Some(f) = &mut self.fade {
+                if let Some([r, g, b, brightness]) = f.step(to, fade) {
+                    self.ram.color(zone, [r, g, b], brightness);
+                } else if !follows && f.bytes() == to {
+                    // Ya está en su color: no hace falta seguir.
+                    return;
+                }
+            } else {
+                // Falló y toca volver a empezar.
+                let first = self.ram_solid(&slot.params, to);
+                self.ram.effect(first);
+            }
+        }
+        self.slots.insert(RAM.into(), slot);
     }
 
     fn stop(&mut self, lights_on: bool) {
@@ -376,6 +459,21 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::rgb::{RgbEffect, msi::MsiDirect};
+
+    #[test]
+    fn la_ram_pasa_de_un_color_a_otro_sin_saltos() {
+        let mut f = Fade::new(None, [250, 0, 0, 35]);
+        let (mut before, mut steps) = (f.bytes(), 0);
+        while f.bytes() != [0, 0, 250, 80] {
+            f.at = Instant::now() - Duration::from_millis(90);
+            let now = f.step([0, 0, 250, 80], RAM_FADE).unwrap_or(before);
+            assert!(now[0] <= before[0] && now[2] >= before[2] && now[2] - before[2] < 80, "{before:?} -> {now:?}");
+            (before, steps) = (now, steps + 1);
+            assert!(steps < 30);
+        }
+        assert!(steps > 8, "{steps} pasos");
+        assert_eq!(f.step([0, 0, 250, 80], RAM_FADE), None, "ya no se le manda nada");
+    }
 
     fn cpu() -> Duration {
         use windows::Win32::{Foundation::FILETIME, System::Threading::*};
@@ -420,6 +518,21 @@ mod tests {
             }
             out += &format!("{effect:?}: {:.1} cambios por segundo\n", sent as f32 / 6.0);
         }
+        // De un color fijo a otro, poco a poco y sin quedarse a medias.
+        w.start_mood(light(RgbEffect::Static), &["msi:0db0:0076".into()]);
+        look(&w);
+        w.start_mood(RgbApplyParams { r: 0, g: 40, b: 255, ..light(RgbEffect::Static) }, &["msi:0db0:0076".into()]);
+        let (start, mut path) = (Instant::now(), Vec::new());
+        while w.slots.contains_key(RAM) && start.elapsed() < Duration::from_secs(8) {
+            w.draw(0.0);
+            let now = w.fade.as_ref().unwrap().bytes();
+            if path.last() != Some(&now) {
+                path.push(now);
+            }
+            std::thread::sleep(FRAME);
+        }
+        out += &format!("transición: {} pasos en {:.1} s: {path:?}\n", path.len(), start.elapsed().as_secs_f32());
+        assert_eq!(look(&w), (RgbEffect::Static, [0, 40, 255]));
         w.end_mood();
         let seen = look(&w);
         out += &format!("al acabar: {seen:?}\n");

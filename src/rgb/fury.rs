@@ -547,8 +547,8 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
 /// Trabajo para el hilo de la RAM.
 enum Job {
     Effect(RgbApplyParams),
-    /// Solo cambia el color, con la RAM ya en un color fijo: cinco registros en vez de trece.
-    Color(Option<String>, [u8; 3]),
+    /// Solo cambia el color y el brillo, con la RAM ya en un color fijo: seis registros en vez de trece.
+    Color(Option<String>, [u8; 3], u8),
     /// Un color por LED, con los módulos seguidos, y el brillo.
     Leds(Option<String>, Vec<[u8; 3]>, u8),
 }
@@ -573,8 +573,8 @@ impl Ram {
         self.post(Some(Job::Effect(params)));
     }
 
-    pub fn color(&self, zone: Option<String>, color: [u8; 3]) {
-        self.post(Some(Job::Color(zone, color)));
+    pub fn color(&self, zone: Option<String>, color: [u8; 3], brightness: u8) {
+        self.post(Some(Job::Color(zone, color, brightness)));
     }
 
     pub fn leds(&self, zone: Option<String>, leds: Vec<[u8; 3]>, brightness: u8) {
@@ -622,11 +622,12 @@ fn serve((desk, bell): &(Mutex<Desk>, Condvar)) {
         let result = with_bus(false, |bus| match desk.lock().unwrap().job.take() {
             Some(Job::Effect(p)) => bus.effect(&p).map(drop),
             Some(Job::Leds(zone, leds, brightness)) => bus.draw(zone.as_deref(), &leds, brightness),
-            Some(Job::Color(zone, c)) => {
+            Some(Job::Color(zone, c, brightness)) => {
                 let slots = bus.slots(zone.as_deref());
                 let colors = (0..3).map(|k| (FURY_REG_MODE_BASE_RED + k as u8, c[k]));
                 let begin = (FURY_REG_APPLY, FURY_BEGIN_TRANSFER);
-                for (reg, val) in [begin].into_iter().chain(colors).chain([(FURY_REG_APPLY, FURY_END_TRANSFER)]) {
+                let end = [(FURY_REG_BRIGHTNESS, brightness), (FURY_REG_APPLY, FURY_END_TRANSFER)];
+                for (reg, val) in [begin].into_iter().chain(colors).chain(end) {
                     bus.write_all(slots.iter().map(|&a| (a, reg, val)))?;
                 }
                 Ok(())
