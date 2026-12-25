@@ -119,17 +119,30 @@ pub struct PetController {
     on_shown: std::sync::OnceLock<Box<dyn Fn(PetEmotion) + Send + Sync>>,
 }
 
+/// Una expresión y su dibujo.
+pub type Face = (PetEmotion, Option<String>);
+
+/// Programa abierto y todo lo que sabe hacer la mascota con él.
+struct Playing {
+    name: String,
+    faces: Vec<Face>,
+    /// La última que tocó, para no repetirla seguida.
+    face: usize,
+}
+
 struct PetInner {
     reaction: Option<(PetEmotion, Option<String>, Instant, Duration)>,
     speaking: Option<(String, Instant, Duration)>,
     listening: bool,
     no_ai: bool,
     random_moods: bool,
-    mood_candidates: Vec<(PetEmotion, Option<String>)>,
+    mood_candidates: Vec<Face>,
+    /// Expresiones de juego que no son de ninguno en concreto.
+    game_faces: Vec<Face>,
     next_mood_at: Instant,
     detect_games: bool,
     builtin_kind: String,
-    detected_match: Option<(PetEmotion, String, Option<String>)>,
+    playing: Option<Playing>,
     custom_sprites: HashMap<String, String>,
     app_rules: Vec<PetAppRule>,
     layout: PetLayout,
@@ -144,17 +157,32 @@ impl PetInner {
         self.next_mood_at = Instant::now() + quiet_gap();
     }
 
-    /// Sin IA: la cara del programa abierto o, si no hay ninguno, una al azar.
+    /// Con un juego abierto las expresiones duran más, van más seguidas y cambian cada vez.
+    fn play(&mut self) {
+        let extra: Vec<&Face> = self.mood_candidates.iter().filter(|(emo, _)| *emo != PetEmotion::Sleep).collect();
+        let Some(p) = &mut self.playing else { return };
+        let n = p.faces.len();
+        if n > 1 {
+            p.face = (p.face + 1 + pseudo_rand_u64() as usize % (n - 1)) % n;
+        }
+        // Con poco repertorio se intercala alguna expresión de las de siempre.
+        let mix = n < FEW_FACES && self.random_moods && !extra.is_empty() && pseudo_rand_u64() % 3 == 0;
+        let face = if mix { extra[pseudo_rand_u64() as usize % extra.len()].clone() } else { p.faces[p.face].clone() };
+        let lasts = between(GAME_EXPRESSION);
+        if self.no_ai || mix {
+            self.reaction = Some((face.0, face.1, Instant::now(), lasts));
+        }
+        self.next_mood_at = Instant::now() + lasts + if self.no_ai { between(GAME_GAP) } else { Duration::ZERO };
+    }
+
+    /// Sin IA: una expresión al azar.
     fn quiet_expression(&mut self) {
         let faces: Vec<_> = self.mood_candidates.iter().filter(|(emo, _)| *emo != PetEmotion::Sleep).collect();
-        let face = match &self.detected_match {
-            Some((emo, _, sprite)) if self.detect_games => Some((*emo, sprite.clone())),
-            _ if self.random_moods && !faces.is_empty() => Some(faces[pseudo_rand_u64() as usize % faces.len()].clone()),
-            _ => None,
-        };
-        match face {
-            Some((emotion, sprite)) => self.express(emotion, sprite),
-            None => self.next_mood_at = Instant::now() + quiet_gap(),
+        if self.random_moods && !faces.is_empty() {
+            let (emotion, sprite) = faces[pseudo_rand_u64() as usize % faces.len()].clone();
+            self.express(emotion, sprite);
+        } else {
+            self.next_mood_at = Instant::now() + quiet_gap();
         }
     }
 }
@@ -180,6 +208,16 @@ fn next_random_mood_interval() -> Duration {
 const MIN_EXPRESSION: Duration = Duration::from_secs(3);
 const MAX_EXPRESSION: Duration = Duration::from_secs(5);
 
+/// Jugando: lo que dura cada expresión (se repite entera hasta llegar) y el descanso, en segundos.
+const GAME_EXPRESSION: (u64, u64) = (12, 28);
+const GAME_GAP: (u64, u64) = (3, 9);
+/// Por debajo de estas expresiones, un juego se queda corto.
+const FEW_FACES: usize = 3;
+
+fn between((min, max): (u64, u64)) -> Duration {
+    Duration::from_millis(min * 1000 + pseudo_rand_u64() % ((max - min) * 1000))
+}
+
 /// Sin IA: descanso entre dos expresiones, siempre distinto y de más de 20 segundos (los 10 de más
 /// cubren lo que tarda en acabar el reposo y la propia expresión).
 fn quiet_gap() -> Duration {
@@ -201,7 +239,13 @@ fn first_person_mood_phrase(emo: PetEmotion) -> &'static str {
     }
 }
 
-fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<(PetEmotion, Option<String>)> {
+fn build_game_faces(active: &crate::config::PetProfile) -> Vec<Face> {
+    let actions = active.actions.iter().filter(|a| !a.app_only);
+    let faces = actions.map(|a| (PetEmotion::from_str_loose(&a.emotion), a.sprite_path.clone().filter(|s| !s.trim().is_empty())));
+    faces.filter(|(emo, _)| matches!(emo, PetEmotion::Minecraft | PetEmotion::Gaming)).collect()
+}
+
+fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<Face> {
     let is_cat = active.builtin_kind == "cat" || active.id == "cat";
     let mut out = Vec::new();
     for a in &active.actions {
@@ -259,10 +303,11 @@ impl PetController {
                 no_ai: cfg.no_ai,
                 random_moods: cfg.random_moods,
                 mood_candidates,
+                game_faces: build_game_faces(&active),
                 next_mood_at: Instant::now() + if cfg.no_ai { quiet_gap() } else { next_random_mood_interval() },
                 detect_games: cfg.detect_games,
                 builtin_kind: active.builtin_kind.clone(),
-                detected_match: None,
+                playing: None,
                 custom_sprites,
                 app_rules,
                 layout: active.layout,
@@ -320,6 +365,7 @@ impl PetController {
                 g.next_mood_at = Instant::now() + if cfg.no_ai { quiet_gap() } else { next_random_mood_interval() };
             }
             g.mood_candidates = mood_candidates;
+            g.game_faces = build_game_faces(&active);
             g.builtin_kind = active.builtin_kind;
             g.custom_sprites = custom_sprites;
             g.app_rules = app_rules;
@@ -328,8 +374,9 @@ impl PetController {
                 g.active_pet_id = active.id;
                 g.history.clear();
             }
+            // Se vuelve a buscar enseguida, ya con las expresiones nuevas.
             if !cfg.detect_games {
-                g.detected_match = None;
+                g.playing = None;
             }
         }
     }
@@ -400,13 +447,19 @@ impl PetController {
     /// Selecciona un estado de ánimo aleatorio no dependiente de apps cuando la mascota está libre.
     pub fn tick_random_mood(&self) {
         if let Ok(mut g) = self.inner.lock() {
+            if g.playing.is_some() && g.detect_games {
+                if !g.listening && g.reaction.is_none() && Instant::now() >= g.next_mood_at {
+                    g.play();
+                }
+                return;
+            }
             if g.no_ai {
                 if g.reaction.is_none() && Instant::now() >= g.next_mood_at {
                     g.quiet_expression();
                 }
                 return;
             }
-            if !g.random_moods || g.listening || g.reaction.is_some() || g.detected_match.is_some() {
+            if !g.random_moods || g.listening || g.reaction.is_some() {
                 return;
             }
             if g.mood_candidates.is_empty() || Instant::now() < g.next_mood_at {
@@ -478,13 +531,32 @@ impl PetController {
         }
     }
 
-    pub fn update_detected_match(&self, detected: Option<(PetEmotion, String, Option<String>)>) {
-        if let Ok(mut g) = self.inner.lock() {
-            let name = |m: &Option<(PetEmotion, String, Option<String>)>| m.as_ref().map(|m| m.1.clone());
-            let opened = detected.is_some() && name(&detected) != name(&g.detected_match);
-            g.detected_match = detected;
-            if g.no_ai && opened {
-                g.quiet_expression();
+    /// Programa que está abierto ahora, con sus expresiones; si no tiene propias, las generales de juego.
+    pub fn update_detected(&self, detected: Option<(PetEmotion, String, Vec<Face>)>) {
+        let Ok(mut g) = self.inner.lock() else { return };
+        let Some((emotion, name, mut faces)) = detected else {
+            if g.playing.take().is_some() {
+                // La expresión del juego puede durar mucho: al cerrarlo se acaba.
+                g.reaction = None;
+                g.next_mood_at = Instant::now() + if g.no_ai { quiet_gap() } else { next_random_mood_interval() };
+            }
+            return;
+        };
+        if faces.is_empty() {
+            faces = g.game_faces.iter().filter(|(emo, _)| *emo == emotion).cloned().collect();
+        }
+        if faces.is_empty() {
+            faces.push((emotion, None));
+        }
+        match &mut g.playing {
+            Some(p) if p.name == name => {
+                p.face = p.face.min(faces.len() - 1);
+                p.faces = faces;
+            }
+            _ => {
+                let face = pseudo_rand_u64() as usize % faces.len();
+                g.playing = Some(Playing { name, faces, face });
+                g.play();
             }
         }
     }
@@ -496,14 +568,14 @@ impl PetController {
                     let sprite = sprite_override
                         .filter(|s| !s.trim().is_empty())
                         .or_else(|| g.custom_sprites.get(emo.key_name()).cloned());
-                    let game_name = g.detected_match.as_ref().map(|x| x.1.clone());
+                    let game_name = g.playing.as_ref().map(|p| p.name.clone());
                     return (emo, game_name, sprite);
                 } else {
                     g.reaction = None;
                 }
             }
             if g.detect_games {
-                if let Some((emo, name, rule_sprite)) = g.detected_match.clone() {
+                if let Some((name, (emo, rule_sprite))) = g.playing.as_ref().map(|p| (p.name.clone(), p.faces[p.face].clone())) {
                     if g.no_ai {
                         return (PetEmotion::Sleep, Some(name), g.custom_sprites.get("sleep").cloned());
                     }
@@ -547,7 +619,7 @@ impl PetController {
 
 #[cfg(windows)]
 mod win_detect {
-    use super::PetEmotion;
+    use super::{Face, PetEmotion};
     use crate::config::PetAppRule;
     use std::ffi::c_void;
 
@@ -708,7 +780,7 @@ mod win_detect {
         }
     }
 
-    pub fn detect_running_app(rules: &[PetAppRule]) -> Option<(PetEmotion, String, Option<String>)> {
+    pub fn detect_running_app(rules: &[PetAppRule]) -> Option<(PetEmotion, String, Vec<Face>)> {
         let mut entries: Vec<WindowEntry> = Vec::new();
         unsafe {
             EnumWindows(collect_cb, (&mut entries as *mut Vec<WindowEntry>) as isize);
@@ -728,8 +800,12 @@ mod win_detect {
                     || (!needle_base.is_empty() && entry.title_lower.contains(needle_base))
                     || (needle.contains("arc raiders") && entry.exe_lower.contains("pioneergame"));
                 if exe_match || title_match {
-                    let emo = PetEmotion::from_str_loose(&rule.emotion);
-                    return Some((emo, rule.match_text.trim().to_string(), rule.sprite_path.clone()));
+                    // Todas las acciones de ese programa forman su repertorio.
+                    let same = rules.iter().filter(|r| r.match_text.trim().to_lowercase() == needle);
+                    let faces: Vec<Face> = same
+                        .map(|r| (PetEmotion::from_str_loose(&r.emotion), r.sprite_path.clone().filter(|s| !s.trim().is_empty())))
+                        .collect();
+                    return Some((faces[0].0, rule.match_text.trim().to_string(), faces));
                 }
             }
         }
@@ -742,7 +818,7 @@ mod win_detect {
                 || entry.title_lower.contains("feather client")
                 || entry.exe_lower.contains("minecraft")
             {
-                return Some((PetEmotion::Minecraft, "Minecraft".to_string(), None));
+                return Some((PetEmotion::Minecraft, "Minecraft".to_string(), Vec::new()));
             }
         }
 
@@ -750,7 +826,7 @@ mod win_detect {
         for entry in &entries {
             for (needle, pretty) in KNOWN_GAMES {
                 if entry.title_lower.contains(needle) || entry.exe_lower.contains(needle) {
-                    return Some((PetEmotion::Gaming, (*pretty).to_string(), None));
+                    return Some((PetEmotion::Gaming, (*pretty).to_string(), Vec::new()));
                 }
             }
         }
@@ -760,9 +836,9 @@ mod win_detect {
 
 #[cfg(not(windows))]
 mod win_detect {
-    use super::PetEmotion;
+    use super::{Face, PetEmotion};
     use crate::config::PetAppRule;
-    pub fn detect_running_app(_rules: &[PetAppRule]) -> Option<(PetEmotion, String, Option<String>)> {
+    pub fn detect_running_app(_rules: &[PetAppRule]) -> Option<(PetEmotion, String, Vec<Face>)> {
         None
     }
     pub fn game_running() -> Option<String> {
@@ -1746,10 +1822,12 @@ pub struct CachedSprite<T = RgbaImage> {
     pub total_nanos: u128,
 }
 
-/// Un cuadro sobre el fondo de la pantalla y con sus colores de 16 bits: ocupa la mitad.
+/// Un cuadro sobre el fondo de la pantalla, con colores de 16 bits y en tramos (largo y color) si así
+/// ocupa menos. En el pixel art son unas pocas decenas por fila y caben animaciones largas.
 struct PanelFrame {
     size: (u32, u32),
     pixels: Vec<u16>,
+    runs: bool,
 }
 
 const BACKGROUND: Rgba<u8> = Rgba([0, 0, 0, 255]);
@@ -1761,20 +1839,37 @@ impl PanelFrame {
             base.blend(px);
             *px = base;
         }
-        Self { size: img.dimensions(), pixels: img.pixels().map(|p| rgb565(p.0)).collect() }
+        let size = img.dimensions();
+        let pixels: Vec<u16> = img.pixels().map(|p| rgb565(p.0)).collect();
+        let mut runs = Vec::new();
+        for run in pixels.chunks(size.0.max(1) as usize).flat_map(|row| row.chunk_by(|a, b| a == b)) {
+            runs.extend([run.len() as u16, run[0]]);
+        }
+        if runs.len() < pixels.len() {
+            runs.shrink_to_fit();
+            Self { size, pixels: runs, runs: true }
+        } else {
+            Self { size, pixels, runs: false }
+        }
     }
 
     fn draw(&self, img: &mut RgbaImage, x: i64, y: i64) {
-        for (py, row) in self.pixels.chunks_exact(self.size.0 as usize).enumerate() {
-            let y = y + py as i64;
-            if !(0..img.height() as i64).contains(&y) {
-                continue;
+        let (w, right, bottom) = (self.size.0 as i64, img.width() as i64, img.height() as i64);
+        let mut at = 0i64;
+        let mut put = |len: u16, color: u16| {
+            let (px, py) = (x + at % w, y + at / w);
+            at += len as i64;
+            if (0..bottom).contains(&py) {
+                let color = Rgba(from_rgb565(color));
+                for px in px.clamp(0, right)..(px + len as i64).clamp(0, right) {
+                    img.put_pixel(px as u32, py as u32, color);
+                }
             }
-            let left = (-x).clamp(0, row.len() as i64);
-            let right = (img.width() as i64 - x).clamp(left, row.len() as i64);
-            for px in left..right {
-                img.put_pixel((x + px) as u32, y as u32, Rgba(from_rgb565(row[px as usize])));
-            }
+        };
+        if self.runs {
+            self.pixels.as_chunks::<2>().0.iter().for_each(|&[len, color]| put(len, color));
+        } else {
+            self.pixels.iter().for_each(|&color| put(1, color));
         }
     }
 }
@@ -2256,7 +2351,7 @@ pub fn run_pet_loop(
             } else {
                 None
             };
-            controller.update_detected_match(detected);
+            controller.update_detected(detected);
             last_game_scan = Instant::now();
         }
 
@@ -2341,14 +2436,31 @@ mod tests {
         pet.set_speaking(Some("hola".into()), Duration::from_secs(5));
         assert!(pet.speaking_text_now().is_none(), "no dice frases");
 
-        let game = Some((PetEmotion::Gaming, "Juego".to_string(), None));
-        pet.update_detected_match(game.clone());
-        assert!(pet.current_target().0 == PetEmotion::Gaming, "reacciona al abrirlo");
-        pet.inner.lock().unwrap().reaction = None;
-        pet.update_detected_match(game);
-        assert!(resting(&pet), "seguir abierto no la mantiene puesta");
+        let faces: Vec<Face> = (0..4).map(|i| (PetEmotion::Gaming, Some(format!("{i}.gif")))).collect();
+        let game = Some((PetEmotion::Gaming, "Juego".to_string(), faces));
+        pet.update_detected(game.clone());
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            let (_, name, sprite) = pet.current_target();
+            assert_eq!(name.as_deref(), Some("Juego"));
+            assert!(seen.last() != Some(&sprite), "no repite la anterior");
+            seen.push(sprite);
+            let lasts = pet.inner.lock().unwrap().reaction.take().unwrap().3;
+            assert!(lasts >= Duration::from_secs(12), "da tiempo a verla");
+            assert!(wait(&pet) < lasts + Duration::from_secs(10), "y vuelve pronto");
+            pet.update_detected(game.clone());
+            assert!(resting(&pet), "entre una y otra descansa");
+            pet.inner.lock().unwrap().next_mood_at = Instant::now();
+            pet.tick_random_mood();
+        }
+        assert!((0..4).all(|i| seen.contains(&Some(format!("{i}.gif")))), "salen todas");
+        pet.update_detected(None);
+        assert!(resting(&pet) && wait(&pet) > Duration::from_secs(20), "al cerrarlo se acaba");
+        pet.update_detected(Some((PetEmotion::Gaming, "Otro".to_string(), Vec::new())));
+        assert!(!resting(&pet), "sin expresiones propias usa las generales");
 
         cfg.no_ai = false;
+        cfg.random_moods = false;
         pet.apply_config(&cfg);
         assert!(pet.current_target().0 == PetEmotion::Gaming, "con IA sigue como siempre");
     }
