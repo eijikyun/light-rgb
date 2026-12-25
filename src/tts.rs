@@ -5,7 +5,7 @@ mod imp {
     use anyhow::{Context, Result};
     use std::sync::Mutex;
     use windows::Media::Core::MediaSource;
-    use windows::Media::Playback::MediaPlayer;
+    use windows::Media::Playback::{MediaPlaybackState, MediaPlayer};
     use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceInformation};
     use windows::Storage::Streams::{DataWriter, IRandomAccessStream, InMemoryRandomAccessStream};
     use windows::core::{HSTRING, Interface};
@@ -37,6 +37,12 @@ mod imp {
     }
 
     impl Tts {
+        pub fn playing(&self) -> bool {
+            let player = self.player.lock().unwrap();
+            let state = player.as_ref().and_then(|p| p.PlaybackSession().ok()?.PlaybackState().ok());
+            matches!(state, Some(MediaPlaybackState::Playing | MediaPlaybackState::Opening | MediaPlaybackState::Buffering))
+        }
+
         fn play(&self, stream: &IRandomAccessStream, mime: &HSTRING) -> Result<()> {
             let source = MediaSource::CreateFromStream(stream, mime)?;
             let player = MediaPlayer::new()?;
@@ -138,6 +144,9 @@ mod imp {
     }
 
     impl Tts {
+        pub fn playing(&self) -> bool {
+            false
+        }
         pub fn play_bytes(&self, _: &[u8], _: &str) -> Result<()> {
             bail!("La voz solo está disponible en Windows")
         }

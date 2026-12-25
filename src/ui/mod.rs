@@ -14,16 +14,25 @@ mod tests;
 
 use crate::backend::{Backend, EventSink, PickTarget, UiEvent};
 use crate::calendar;
-use crate::config::{PetConfig, SavedProfile, UiPrefs, UserPreset, load_profile};
+use crate::config::{PetConfig, SavedLcd, SavedProfile, UiPrefs, UserPreset, load_profile};
 use crate::system;
+use eframe::UserEvent;
 use eframe::egui::{self, Align, CentralPanel, Frame, Key as KeyCode, Layout, Margin, Panel, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
 use images::{Images, PetPreview};
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use theme::*;
 use widgets::*;
+use winit::application::ApplicationHandler;
+use winit::event::{StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+use winit::window::WindowId;
 
 const SIDEBAR_CLOSED: f32 = 68.0;
 const SIDEBAR_OPEN: f32 = 222.0;
@@ -37,10 +46,24 @@ enum View {
     Settings,
 }
 
+#[derive(Serialize, Deserialize)]
 struct LogLine {
     time: String,
     msg: String,
     error: bool,
+}
+
+/// Lo que una copia del programa le pasa a la siguiente y no está en el perfil guardado.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Session {
+    log: VecDeque<LogLine>,
+    chat: Vec<(String, bool)>,
+    history: Vec<(String, String)>,
+    notified: HashSet<String>,
+    placement: Option<[f32; 4]>,
+    /// Lo elegido para la pantalla, aunque no se haya aplicado.
+    lcd: Option<SavedLcd>,
 }
 
 pub struct App {
@@ -48,9 +71,10 @@ pub struct App {
     events: Receiver<UiEvent>,
     images: Images,
     pet_preview: PetPreview,
-    hwnd: Option<isize>,
-    start_hidden: bool,
-    frames: u32,
+    /// Lo que solo se pide al abrir la ventana ya está cargado.
+    loaded: bool,
+    /// Sitio y tamaño que tenía la ventana al cerrarla.
+    placement: Option<egui::Rect>,
 
     view: View,
     last_main: View,
@@ -73,20 +97,18 @@ pub struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, backend: Arc<Backend>, events: Receiver<UiEvent>, profile: SavedProfile) -> Self {
-        theme::install(ctx);
+    fn new(backend: Arc<Backend>, events: Receiver<UiEvent>, profile: SavedProfile) -> Self {
         let mut app = Self {
-            images: Images::new(ctx),
-            pet_preview: PetPreview::new(ctx, backend.pet.clone()),
-            hwnd: None,
-            start_hidden: false,
-            frames: 0,
+            images: Images::idle(),
+            pet_preview: PetPreview::idle(),
+            loaded: false,
+            placement: None,
             view: View::Lcd,
             last_main: View::Lcd,
             sidebar_opened: None,
             feedback: ("Listo.".into(), false),
             log: VecDeque::new(),
-            refreshing: true,
+            refreshing: false,
             autostart: false,
             presets: profile.presets,
             active_preset: profile.active_preset_id,
@@ -105,6 +127,65 @@ impl App {
             app.lcd.load_saved(lcd);
         }
         app
+    }
+
+    /// Prepara lo que necesita la ventana: letras, imágenes y vista previa.
+    fn enter_window(&mut self, ctx: &egui::Context) {
+        theme::install(ctx);
+        self.images = Images::new(ctx);
+        self.pet_preview = PetPreview::new(ctx, self.backend.pet.clone());
+        self.backend.events.set_window(Some(ctx.clone()));
+        if !self.loaded {
+            self.loaded = true;
+            self.refreshing = true;
+            self.backend.load_window_data();
+        }
+    }
+
+    /// Suelta todo lo anterior. Los ajustes, el chat y el registro se conservan.
+    fn leave_window(&mut self) {
+        self.save_pet_if_dirty();
+        self.backend.events.set_window(None);
+        self.images = Images::idle();
+        self.pet_preview = PetPreview::idle();
+        self.rgb.free_textures();
+    }
+
+    fn session(&self) -> Session {
+        Session {
+            log: self.log.iter().map(|l| LogLine { time: l.time.clone(), msg: l.msg.clone(), error: l.error }).collect(),
+            chat: self.pet_ui.chat().to_vec(),
+            history: self.backend.pet.get_history(),
+            notified: self.backend.notified.lock().unwrap().clone(),
+            placement: self.placement.map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]),
+            lcd: self.lcd.to_saved().ok(),
+        }
+    }
+
+    fn restore(&mut self, s: Session) {
+        self.log = s.log;
+        if !s.chat.is_empty() {
+            self.pet_ui.set_chat(s.chat);
+        }
+        for turn in s.history.chunks_exact(2) {
+            self.backend.pet.push_history(&turn[0].1, &turn[1].1);
+        }
+        *self.backend.notified.lock().unwrap() = s.notified;
+        self.placement = s.placement.map(|[x0, y0, x1, y1]| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)));
+        if let Some(lcd) = &s.lcd {
+            self.lcd.load_saved(lcd);
+        }
+    }
+
+    /// Los controladores gráficos no devuelven toda la memoria al cerrar la ventana (unos 100 MB).
+    /// Una copia nueva del programa, que nunca ha abierto ventana, ocupa el sitio de esta.
+    fn hand_over(&mut self) {
+        let Ok(state) = serde_json::to_string(&self.session()) else { return };
+        tray::set_visible(false);
+        if let Err(e) = self.backend.finish_with(|| system::relaunch(&state)) {
+            tray::set_visible(true);
+            self.push_log(format!("No se pudo liberar la memoria de la ventana: {e}"), true);
+        }
     }
 
     fn say(&mut self, msg: impl Into<String>) {
@@ -537,21 +618,18 @@ fn background(ui: &Ui) {
 }
 
 impl eframe::App for App {
-    /// También se ejecuta con la ventana escondida en la bandeja.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
         self.images.poll(ctx);
         self.poll_key_binding(ctx);
         self.flush_pet_layout(ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) {
-            // La X esconde la ventana; para cerrar de verdad está «Salir» en la bandeja.
-            if let Some(hwnd) = self.hwnd {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.save_pet_if_dirty();
-                system::hide_window(hwnd);
-            }
-        }
+        self.placement = ctx.input(|i| {
+            let v = i.viewport();
+            let normal = v.maximized != Some(true) && v.minimized != Some(true);
+            let now = v.outer_rect.zip(v.inner_rect).map(|(o, i)| egui::Rect::from_min_size(o.min, i.size()));
+            now.filter(|_| normal).or(self.placement)
+        });
         // Lo escrito en Ajustes se guarda al salir del campo o de la ventana.
         let typing = ctx.egui_wants_keyboard_input() && ctx.input(|i| i.focused);
         if self.pet_dirty && !typing && !ctx.input(|i| i.pointer.any_down()) {
@@ -560,21 +638,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        // eframe enseña la ventana tras el primer dibujo: si se pidió arrancar en la bandeja
-        // nace fuera de la pantalla y aquí se esconde y se coloca en su sitio.
-        self.frames = self.frames.saturating_add(1);
-        if self.start_hidden {
-            if self.frames >= 2 {
-                self.start_hidden = false;
-                if let Some(hwnd) = self.hwnd {
-                    system::hide_window(hwnd);
-                    system::center_window(hwnd);
-                }
-                return;
-            }
-            ui.ctx().request_repaint();
-        }
-
         background(ui);
         self.sidebar(ui);
         self.topbar(ui);
@@ -583,11 +646,6 @@ impl eframe::App for App {
         } else {
             self.main_view(ui);
         }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_pet_if_dirty();
-        self.backend.stop_current();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -608,51 +666,177 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
     let minimized = std::env::args().any(|a| a == "--minimized");
-    open_window(load_profile(), minimized, true, eframe::NativeOptions::default())
+    let event_loop = EventLoop::with_user_event().build().map_err(|e| e.to_string())?;
+    let mut session = Session::default();
+    if std::env::args().any(|a| a == "--relay") {
+        session = serde_json::from_reader(std::io::stdin()).unwrap_or_default();
+    }
+    run_app(load_profile(), session, minimized, true, event_loop)
+}
+
+/// La aplicación mientras no hay ventana: atiende los avisos y espera, sin gastar procesador.
+struct InTray<'a> {
+    app: &'a mut App,
+    /// Cuándo soltar la memoria que dejó la ventana.
+    release_at: Option<Instant>,
+}
+
+/// Margen por si la ventana se vuelve a abrir enseguida.
+const RELEASE_AFTER: Duration = Duration::from_secs(10);
+
+impl ApplicationHandler<UserEvent> for InTray<'_> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.attend(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(self.release_at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, _: StartCause) {
+        if self.release_at.is_some_and(|t| Instant::now() >= t) && !tray::open_requested() {
+            let quiet = self.app.backend.idle() && !self.app.pet_ui.chat_busy && !self.app.pet_ui.voice_status.ends_with('…');
+            self.release_at = if quiet {
+                self.app.hand_over();
+                None
+            } else {
+                Some(Instant::now() + RELEASE_AFTER)
+            };
+        }
+    }
+
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+
+    /// Llega con cada aviso (`EventSink::wake`).
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: UserEvent) {
+        self.attend(event_loop);
+    }
+}
+
+impl InTray<'_> {
+    fn attend(&mut self, event_loop: &ActiveEventLoop) {
+        self.app.handle_events();
+        if tray::open_requested() {
+            event_loop.exit();
+        }
+    }
+}
+
+type Home = Rc<RefCell<Option<App>>>;
+
+/// La aplicación dentro de la ventana. Al cerrarse, vuelve a la bandeja con sus datos.
+struct InWindow {
+    app: Option<App>,
+    home: Home,
+}
+
+impl eframe::App for InWindow {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(app) = &mut self.app {
+            app.logic(ctx, frame);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if let Some(app) = &mut self.app {
+            app.ui(ui, frame);
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        BG.to_normalized_gamma_f32()
+    }
+}
+
+impl Drop for InWindow {
+    fn drop(&mut self) {
+        tray::set_window(None);
+        if let Some(mut app) = self.app.take() {
+            app.leave_window();
+            *self.home.borrow_mut() = Some(app);
+        }
+    }
 }
 
 /// Con `live` en falso (pruebas) la ventana funciona sin tocar hardware, disco ni red.
-fn open_window(
+///
+/// La ventana y el motor gráfico solo existen mientras se ven: al cerrarla se destruyen y queda el
+/// icono de la bandeja con el trabajo en segundo plano.
+fn run_app(
     profile: SavedProfile,
+    session: Session,
     minimized: bool,
     live: bool,
-    mut options: eframe::NativeOptions,
+    mut event_loop: EventLoop<UserEvent>,
 ) -> Result<(), String> {
-    let (rgba, width, height) = tray::app_icon();
-    options.viewport = egui::ViewportBuilder::default()
-        .with_title(system::WINDOW_TITLE)
-        .with_inner_size([1180.0, 740.0])
-        .with_min_inner_size([960.0, 640.0])
-        .with_icon(egui::IconData { rgba, width, height });
-    options.centered = !minimized;
-    if minimized {
-        options.viewport = options.viewport.with_position([-30000.0, -30000.0]).with_active(false);
+    let (tx, rx) = channel();
+    let events = EventSink::new(tx, Some(event_loop.create_proxy()));
+    let backend = Backend::new(events.clone(), profile.clone(), live);
+    let mut app = App::new(backend.clone(), rx, profile);
+    app.restore(session);
+    let in_tray = match tray::install(backend.clone()) {
+        Ok(()) => true,
+        Err(e) => {
+            // Sin icono en la bandeja la X debe cerrar, o no habría forma de volver.
+            app.push_log(format!("No se pudo crear el icono de la bandeja: {e}"), true);
+            false
+        }
+    };
+    if live {
+        backend.start();
+        system::on_second_launch(move || tray::request_open(&events));
     }
 
-    eframe::run_native(
+    let home: Home = Rc::new(RefCell::new(Some(app)));
+    let mut open = !minimized || !in_tray;
+    let mut opened = false;
+    loop {
+        if open {
+            opened = true;
+            show_window(&home, &mut event_loop)?;
+            if !in_tray {
+                backend.stop_current();
+                return Ok(());
+            }
+        }
+        tray::clear_request();
+        let mut parked = home.borrow_mut();
+        let app = parked.as_mut().ok_or("La ventana se cerró de forma inesperada")?;
+        let release_at = (opened && live).then(|| Instant::now() + RELEASE_AFTER);
+        event_loop.run_app_on_demand(&mut InTray { app, release_at }).map_err(|e| e.to_string())?;
+        open = true;
+    }
+}
+
+/// Abre la ventana y vuelve cuando se cierra.
+fn show_window(home: &Home, event_loop: &mut EventLoop<UserEvent>) -> Result<(), String> {
+    let placement = home.borrow().as_ref().and_then(|a| a.placement);
+    let (rgba, width, height) = tray::app_icon();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(system::WINDOW_TITLE)
+        .with_inner_size(placement.map_or(vec2(1180.0, 740.0), |r| r.size()))
+        .with_min_inner_size([960.0, 640.0])
+        .with_icon(egui::IconData { rgba, width, height });
+    if let Some(r) = placement {
+        viewport = viewport.with_position(r.min);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        centered: placement.is_none(),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    let home = home.clone();
+    let mut window = eframe::create_native(
         system::WINDOW_TITLE,
         options,
         Box::new(move |cc| {
-            let (tx, rx) = channel();
-            let backend = Backend::new(EventSink::new(tx, cc.egui_ctx.clone()), profile.clone(), live);
-            let mut app = App::new(&cc.egui_ctx, backend.clone(), rx, profile);
-            app.refreshing = live;
-            app.hwnd = native_handle(cc);
-            match app.hwnd.map(|h| tray::install(&cc.egui_ctx, backend.clone(), h)) {
-                Some(Ok(())) => app.start_hidden = minimized,
-                other => {
-                    // Sin icono en la bandeja la X debe cerrar, o no habría forma de volver.
-                    app.hwnd = None;
-                    if let Some(Err(e)) = other {
-                        app.push_log(format!("No se pudo crear el icono de la bandeja: {e}"), true);
-                    }
-                }
-            }
-            if live {
-                backend.start();
-            }
-            Ok(Box::new(app))
+            let mut app = home.borrow_mut().take().ok_or("la ventana ya está abierta")?;
+            app.enter_window(&cc.egui_ctx);
+            tray::set_window(native_handle(cc));
+            Ok(Box::new(InWindow { app: Some(app), home }))
         }),
-    )
-    .map_err(|e| e.to_string())
+        event_loop,
+    );
+    event_loop.run_app_on_demand(&mut window).map_err(|e| e.to_string())
 }

@@ -8,6 +8,13 @@ fn main() {
         return;
     }
 
+    // OpenGL solo se carga al abrir la ventana: en la bandeja no hace falta, y con él entran también
+    // el controlador gráfico y los programas que dibujan encima (RivaTuner añade unos 50 MB).
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
+
     let mut res = winresource::WindowsResource::new();
     res.set_icon("icons/icon.ico");
     res.set("ProductName", "Light RGB");

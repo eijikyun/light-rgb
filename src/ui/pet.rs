@@ -85,6 +85,14 @@ impl PetUi {
         self.edit.as_mut().expect("editor abierto").name = name.into();
     }
 
+    pub fn chat(&self) -> &[(String, bool)] {
+        &self.chat
+    }
+
+    pub fn set_chat(&mut self, chat: Vec<(String, bool)>) {
+        self.chat = chat;
+    }
+
     pub fn push_chat(&mut self, text: String, user: bool) {
         if self.chat.len() >= MAX_CHAT {
             self.chat.remove(0);

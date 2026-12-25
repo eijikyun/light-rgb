@@ -94,6 +94,10 @@ impl RgbState {
         }
     }
 
+    pub fn free_textures(&mut self) {
+        self.textures = None;
+    }
+
     pub fn select(&mut self, id: &str) {
         self.target = id.into();
         self.zone.clear();

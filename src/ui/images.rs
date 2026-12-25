@@ -3,7 +3,7 @@
 use crate::protocol::MAX_FPS;
 use crate::pet::{self, PetController, PetEmotion, PetRenderer};
 use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
-use image::{DynamicImage, RgbaImage};
+use image::RgbaImage;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -64,17 +64,13 @@ fn load(key: &Key) -> Option<Frames> {
         }
         Key::Cat(name) => Some(still(pet::cat_thumbnail(PetEmotion::from_str_loose(name), THUMB))),
         Key::Media(path) => {
-            let sprite = pet::load_sprite_asset(Path::new(path))?;
-            let max = if sprite.frames.len() > 1 { GIF_MAX } else { MEDIA_MAX };
-            let frames = sprite.frames.into_iter().map(|(img, end)| {
-                let img = if img.width().max(img.height()) > max {
-                    DynamicImage::ImageRgba8(img).thumbnail(max, max).to_rgba8()
-                } else {
-                    img
-                };
-                (to_color_image(&img), end)
-            });
-            Some(frames.collect())
+            let gif = Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+            let max = if gif { GIF_MAX } else { MEDIA_MAX };
+            let sprite = pet::load_sprite_asset(Path::new(path), |w, h| {
+                let k = max as f32 / w.max(h) as f32;
+                ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
+            })?;
+            Some(sprite.frames.iter().map(|(img, end)| (to_color_image(img), *end)).collect())
         }
     }
 }
@@ -94,6 +90,11 @@ impl Images {
             }
         });
         Self { tx, rx, map: HashMap::new(), start: Instant::now() }
+    }
+
+    /// Sin ventana: no ocupa memoria ni tiene hilo.
+    pub fn idle() -> Self {
+        Self { tx: channel().0, rx: channel().1, map: HashMap::new(), start: Instant::now() }
     }
 
     pub fn poll(&mut self, ctx: &Context) {
@@ -164,19 +165,16 @@ impl PetPreview {
             const FRAME: Duration = Duration::from_millis(1000 / MAX_FPS as u64);
             const IDLE: Duration = Duration::from_secs(1);
             let mut renderer = PetRenderer::new(&pet);
-            let mut last = RgbaImage::new(0, 0);
             for (w, h) in asked {
                 // El ritmo se lleva aquí: la ventana solo se redibuja si el cuadro cambió.
                 let asked_at = Instant::now();
                 loop {
                     std::thread::sleep(FRAME);
-                    let img = renderer.frame(&pet, w, h);
-                    if img != last || asked_at.elapsed() >= IDLE {
-                        last = img;
+                    if renderer.frame(&pet, w, h) || asked_at.elapsed() >= IDLE {
                         break;
                     }
                 }
-                if tx.send(to_color_image(&last)).is_err() {
+                if tx.send(to_color_image(renderer.image())).is_err() {
                     break;
                 }
                 // Con espera mínima egui dibuja una vez; con `request_repaint` dibuja dos.
@@ -184,6 +182,10 @@ impl PetPreview {
             }
         });
         Self { ask, frames, tex: None, waiting: false }
+    }
+
+    pub fn idle() -> Self {
+        Self { ask: channel().0, frames: channel().1, tex: None, waiting: false }
     }
 
     pub fn texture(&mut self, ctx: &Context, w: u32, h: u32) -> Option<TextureId> {

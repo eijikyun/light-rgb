@@ -13,13 +13,16 @@ use crate::system;
 use crate::tts::{self, Tts};
 use crate::vdd::{self, VddStatus};
 use crate::voice::{self, VoiceController, VoiceCtx};
+use eframe::UserEvent;
+use eframe::egui::{Context, ViewportId};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use winit::event_loop::EventLoopProxy;
 
 /// Para qué se eligió un archivo en el diálogo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,20 +60,40 @@ pub enum UiEvent {
     Picked(PickTarget, String),
 }
 
+/// Avisa a la ventana si está abierta y, si no, al bucle de la bandeja.
+struct Wake {
+    window: Option<Context>,
+    tray: Option<EventLoopProxy<UserEvent>>,
+}
+
 #[derive(Clone)]
 pub struct EventSink {
     tx: Sender<UiEvent>,
-    ctx: eframe::egui::Context,
+    wake: Arc<Mutex<Wake>>,
 }
 
 impl EventSink {
-    pub fn new(tx: Sender<UiEvent>, ctx: eframe::egui::Context) -> Self {
-        Self { tx, ctx }
+    pub fn new(tx: Sender<UiEvent>, tray: Option<EventLoopProxy<UserEvent>>) -> Self {
+        Self { tx, wake: Arc::new(Mutex::new(Wake { window: None, tray })) }
+    }
+
+    pub fn set_window(&self, ctx: Option<Context>) {
+        self.wake.lock().unwrap().window = ctx;
+    }
+
+    pub fn wake(&self) {
+        let wake = self.wake.lock().unwrap();
+        if let Some(ctx) = &wake.window {
+            ctx.request_repaint();
+        } else if let Some(tray) = &wake.tray {
+            let when = Instant::now();
+            let _ = tray.send_event(UserEvent::RequestRepaint { viewport_id: ViewportId::ROOT, when, cumulative_pass_nr: 0 });
+        }
     }
 
     pub fn send(&self, ev: UiEvent) {
         let _ = self.tx.send(ev);
-        self.ctx.request_repaint();
+        self.wake();
     }
 
     pub fn log(&self, msg: impl Into<String>, error: bool) {
@@ -106,8 +129,12 @@ pub struct Backend {
     jobs: Sender<Job>,
     /// Órdenes de voz; van aparte porque pueden esperar a una transcripción.
     voice_jobs: Sender<Job>,
+    /// Tareas largas en marcha.
+    busy: AtomicUsize,
+    /// Citas ya avisadas.
+    pub notified: Mutex<HashSet<String>>,
     /// En `false` (pruebas) no se toca hardware, disco ni red.
-    live: bool,
+    pub live: bool,
 }
 
 pub fn lcd_label(cfg: &SavedLcd) -> &'static str {
@@ -149,6 +176,8 @@ impl Backend {
             events,
             jobs,
             voice_jobs,
+            busy: AtomicUsize::new(0),
+            notified: Mutex::default(),
             live,
         });
         if live {
@@ -176,7 +205,11 @@ impl Backend {
     fn detached(self: &Arc<Self>, f: impl FnOnce(&Arc<Backend>) + Send + 'static) {
         if self.live {
             let b = self.clone();
-            std::thread::spawn(move || f(&b));
+            b.busy.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                f(&b);
+                b.busy.fetch_sub(1, Ordering::SeqCst);
+            });
         }
     }
 
@@ -208,10 +241,44 @@ impl Backend {
         if self.profile().pet.voice_wake {
             self.set_voice_hotkey(true);
         }
+        let b = self.clone();
+        std::thread::spawn(move || b.calendar_reminders());
+    }
+
+    /// Nada a medias: se puede pasar el trabajo a otra copia del programa.
+    pub fn idle(&self) -> bool {
+        self.busy.load(Ordering::SeqCst) == 0
+            && !self.voice.is_recording()
+            && !self.pet.is_listening()
+            && !self.tts.playing()
+    }
+
+    /// Suelta el hardware, llama a `f` y termina el programa. Si `f` falla, todo sigue como estaba.
+    pub fn finish_with(&self, f: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+        let (ready, is_ready) = channel();
+        let (resume, resumed) = channel::<()>();
+        self.job(move |b| {
+            // Va en la cola del hardware para no cortar una escritura en la RAM.
+            b.stop_current();
+            let _ = ready.send(());
+            if resumed.recv().is_ok()
+                && let Some(lcd) = b.profile().lcd
+            {
+                let _ = b.start_lcd(lcd);
+            }
+        });
+        let _ = is_ready.recv();
+        f().inspect_err(|_| {
+            let _ = resume.send(());
+        })?;
+        std::process::exit(0)
+    }
+
+    /// Lo que solo hace falta para enseñar la ventana. En la bandeja no se carga.
+    pub fn load_window_data(self: &Arc<Self>) {
         self.refresh();
         self.refresh_mics();
         self.detached(|b| b.events.send(UiEvent::Voices(tts::list_voices())));
-        self.detached(|b| b.calendar_reminders());
     }
 
     /* ---------------------------- Pantalla LCD ---------------------------- */
@@ -784,7 +851,6 @@ impl Backend {
     }
 
     fn calendar_reminders(self: &Arc<Self>) {
-        let mut notified = HashSet::new();
         loop {
             std::thread::sleep(Duration::from_secs(60));
             let mut cal = self.profile().pet.calendar;
@@ -801,7 +867,7 @@ impl Backend {
                     continue;
                 };
                 let left = start - calendar::now_unix();
-                if left > -60 && left <= remind_secs && notified.insert(ev.id) {
+                if left > -60 && left <= remind_secs && self.notified.lock().unwrap().insert(ev.id) {
                     let msg = format!("Recordatorio: {}", ev.summary);
                     self.events.send(UiEvent::Chat { text: msg.clone(), user: false });
                     self.pet.trigger_emotion(PetEmotion::Surprised, Duration::from_secs(8));

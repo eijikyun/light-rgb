@@ -1,9 +1,10 @@
 //! Icono junto al reloj: abre la ventana o cierra la aplicación.
 
-use crate::backend::Backend;
+use crate::backend::{Backend, EventSink};
 use crate::system;
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -21,7 +22,47 @@ pub fn app_icon() -> (Vec<u8>, u32, u32) {
     (img.into_raw(), w, h)
 }
 
-pub fn install(ctx: &eframe::egui::Context, backend: Arc<Backend>, hwnd: isize) -> Result<(), String> {
+/// Ventana abierta, o 0 si solo está el icono.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_window(hwnd: Option<isize>) {
+    WINDOW.store(hwnd.unwrap_or(0), Ordering::SeqCst);
+}
+
+/// Trae la ventana al frente o, si está cerrada, pide abrirla.
+pub fn request_open(events: &EventSink) {
+    match WINDOW.load(Ordering::SeqCst) {
+        0 => {
+            OPEN.store(true, Ordering::SeqCst);
+            events.wake();
+        }
+        hwnd => system::show_window(hwnd),
+    }
+}
+
+#[cfg(test)]
+pub fn window() -> isize {
+    WINDOW.load(Ordering::SeqCst)
+}
+
+pub fn open_requested() -> bool {
+    OPEN.load(Ordering::SeqCst)
+}
+
+pub fn clear_request() {
+    OPEN.store(false, Ordering::SeqCst);
+}
+
+pub fn set_visible(visible: bool) {
+    TRAY.with(|t| {
+        if let Some(tray) = t.borrow().as_ref() {
+            let _ = tray.set_visible(visible);
+        }
+    });
+}
+
+pub fn install(backend: Arc<Backend>) -> Result<(), String> {
     let open = MenuItem::with_id("open", "Abrir Light RGB", true, None);
     let quit = MenuItem::with_id("quit", "Salir", true, None);
     let menu = Menu::new();
@@ -36,25 +77,16 @@ pub fn install(ctx: &eframe::egui::Context, backend: Arc<Backend>, hwnd: isize) 
         .map_err(|e| e.to_string())?;
     TRAY.with(|t| *t.borrow_mut() = Some(tray));
 
-    let ctx_click = ctx.clone();
+    let events = backend.events.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-            system::show_window(hwnd);
-            ctx_click.request_repaint();
+            request_open(&events);
         }
     }));
-    let ctx = ctx.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| match event.id.as_ref() {
-        "open" => {
-            system::show_window(hwnd);
-            ctx.request_repaint();
-        }
+        "open" => request_open(&backend.events),
         "quit" => {
-            TRAY.with(|t| {
-                if let Some(tray) = t.borrow().as_ref() {
-                    let _ = tray.set_visible(false);
-                }
-            });
+            set_visible(false);
             backend.stop_current();
             std::process::exit(0);
         }

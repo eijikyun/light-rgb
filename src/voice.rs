@@ -270,6 +270,8 @@ fn run_hotkey_loop(
     let mut active_stop: Option<Arc<AtomicBool>> = None;
     let mut active_cancel: Option<Arc<AtomicBool>> = None;
     let mut active_handle: Option<JoinHandle<()>> = None;
+    // Cambiar la tecla reinicia este hilo (`restart_voice_hotkey`).
+    let (need_ctrl, need_alt, need_shift, vk) = parse_hotkey(&(ctx.cfg)().ptt_key);
 
     while running.load(Ordering::SeqCst) {
         // Limpiar si el hilo de grabación ya terminó solo
@@ -285,8 +287,6 @@ fn run_hotkey_loop(
             active_cancel = None;
         }
 
-        let cfg = (ctx.cfg)();
-        let (need_ctrl, need_alt, need_shift, vk) = parse_hotkey(&cfg.ptt_key);
         let ctrl_ok = !need_ctrl || is_vk_down(0x11);
         let alt_ok = !need_alt || is_vk_down(0x12);
         let shift_ok = !need_shift || is_vk_down(0x10);

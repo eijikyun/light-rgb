@@ -198,7 +198,7 @@ mod tests {
         };
         let disabled = || device::find().is_some_and(device::is_disabled);
         let (tx, _rx) = std::sync::mpsc::channel();
-        let events = EventSink::new(tx, eframe::egui::Context::default());
+        let events = EventSink::new(tx, None);
         let marker = std::env::temp_dir().join("light-rgb-prueba-pausa");
         let guard = LcdGuard::new(Some(marker.clone()));
         assert!(device::find().is_some() && !disabled(), "la pantalla tiene que estar conectada y activa");

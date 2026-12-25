@@ -79,7 +79,7 @@ La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en o
 | `src/lib.rs` | Reúne los módulos en una biblioteca, para poder probarlos sin permisos de administrador. |
 | `src/ui/` | La ventana. `mod.rs` es el marco, `theme.rs` los colores y letras, `widgets.rs` los botones e iconos, `images.rs` las imágenes y `tests.rs` las pruebas. |
 | `src/backend.rs` | Estado, hilo de la pantalla, perfiles, chat y avisos. |
-| `src/system.rs` | Instancia única, inicio con Windows y mostrar o esconder la ventana. |
+| `src/system.rs` | Instancia única, inicio con Windows, traer la ventana al frente y relevo de proceso. |
 | `src/lcd_guard.rs` | Pausa la pantalla cuando falla durante un juego. |
 | `src/protocol.rs` | Abre la pantalla, hace el saludo inicial y envía los paquetes (RGB565). |
 | `src/media.rs` | Imágenes, GIF, video y captura de monitor. |
@@ -110,7 +110,13 @@ Las órdenes de la pantalla (`apply_lcd`) son parecidas, con una diferencia: `ba
 
 Si la pantalla falla tres veces seguidas con un juego conocido abierto, `src/lcd_guard.rs` la desactiva en Windows y la vuelve a activar unos 10 segundos después de cerrar el juego. Mientras tanto existe el archivo `lcd-en-pausa` junto a `profile.json`; si la aplicación se cierra antes, la reactiva la próxima vez que se abra.
 
-Al abrir la aplicación se vuelve a aplicar lo guardado. Cerrar la ventana solo la esconde en la bandeja; para salir se usa **Salir** en el icono de la bandeja.
+Al abrir la aplicación se vuelve a aplicar lo guardado. Cerrar la ventana la destruye y deja el programa en la bandeja; para salir se usa **Salir** en el icono de la bandeja.
+
+## Cómo gasta poco en la bandeja
+
+`run_app`, en `src/ui/mod.rs`, alterna dos estados: con ventana (`InWindow`, dibujada por eframe) y sin ella (`InTray`, que solo espera avisos). Los datos de la aplicación (`App`) pasan de un estado al otro; las imágenes, las letras y el motor gráfico no.
+
+El controlador gráfico no devuelve toda su memoria al cerrar la ventana. Por eso, 10 segundos después y si no hay nada a medias, el programa arranca una copia de sí mismo con `--minimized --relay`, le pasa el registro, el chat y lo elegido en la ventana (`Session`) y se cierra. La pantalla LCD se reconecta en ese momento. OpenGL se enlaza con carga diferida (`build.rs`), así que la copia nueva no lo carga hasta que se abre la ventana.
 
 ## Ejecutar, compilar y distribuir
 

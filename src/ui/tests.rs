@@ -3,7 +3,6 @@
 use super::lcd::{Mode, placed_image};
 use super::rgb::{parse_hex, to_hex};
 use super::*;
-use crate::config::SavedLcd;
 use crate::media::MonitorInfo;
 use crate::protocol::{DeviceInfo, FitMode, ImageTransform, prepare_image_for_panel};
 use crate::rgb::{RgbApplyParams, RgbDeviceInfo, RgbEffect};
@@ -44,8 +43,10 @@ fn open(size: [f32; 2], lcd: bool) -> (Harness<'static, App>, Sender<UiEvent>) {
     let mut h = Harness::builder().with_size(size).with_max_steps(4).build_eframe(move |cc| {
         let mut profile = SavedProfile::default();
         profile.pet.ensure_valid();
-        let backend = Backend::new(EventSink::new(tx, cc.egui_ctx.clone()), profile.clone(), false);
-        App::new(&cc.egui_ctx, backend, rx, profile)
+        let backend = Backend::new(EventSink::new(tx, None), profile.clone(), false);
+        let mut app = App::new(backend, rx, profile);
+        app.enter_window(&cc.egui_ctx);
+        app
     });
     let info = DeviceInfo {
         interface_num: 0,
@@ -240,6 +241,24 @@ fn cada_modo_vuelve_igual_tras_guardarse() {
     }
 }
 
+/// Lo que recibe la copia del programa que sustituye a la que tuvo la ventana abierta.
+#[test]
+fn la_sesion_pasa_entera_a_la_siguiente_copia() {
+    let (mut a, _tx) = open([1180.0, 740.0], true);
+    let app = a.state_mut();
+    app.push_log("una caída".into(), true);
+    app.pet_ui.push_chat("hola".into(), true);
+    app.backend.pet.push_history("hola", "miau");
+    app.lcd.file = "C:/a.gif".into();
+    app.lcd.set_mode(Mode::Gif);
+    app.placement = Some(Rect::from_min_size(egui::pos2(-900.0, 40.0), vec2(1000.0, 700.0)));
+    let state = serde_json::to_string(&app.session()).unwrap();
+    let (mut b, _tx) = open([1180.0, 740.0], true);
+    b.state_mut().restore(serde_json::from_str(&state).unwrap());
+    assert_eq!(serde_json::to_string(&b.state().session()).unwrap(), state);
+    assert!(b.state().lcd.mode == Mode::Gif && b.state().log[0].error);
+}
+
 #[test]
 fn hex_de_ida_y_vuelta() {
     assert_eq!(parse_hex("#00E5FF"), Some([0, 229, 255]));
@@ -271,73 +290,71 @@ fn la_vista_previa_coincide_con_la_pantalla() {
     }
 }
 
-/// Abre la ventana de verdad unos segundos: arranque en la bandeja, abrir, cerrar con la X y
-/// volver a abrir. Se ejecuta aparte: `cargo test --lib ventana_real -- --ignored`.
+/// Memoria privada (MB) y procesador usado (ms) por este proceso.
 #[cfg(windows)]
-#[test]
-#[ignore = "abre una ventana en el escritorio"]
-fn ventana_real() {
-    use std::time::Duration;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
-        fn IsWindowVisible(hwnd: isize) -> i32;
-        fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
-        fn GetWindowRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
-    }
+fn usage() -> (f32, u64) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetProcessTimes(p: isize, a: *mut u64, b: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
         fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(p: isize, out: *mut [usize; 10], size: u32) -> i32;
     }
-    let cpu_ms = || {
-        let (mut a, mut b, mut k, mut u) = (0, 0, 0, 0);
-        unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u) };
-        (k + u) / 10_000
-    };
+    let (mut a, mut b, mut k, mut u) = (0, 0, 0, 0);
+    // El último campo de PROCESS_MEMORY_COUNTERS_EX es la memoria privada.
+    let mut mem = [0usize; 10];
+    unsafe {
+        GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u);
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut mem, size_of_val(&mem) as u32);
+    }
+    (mem[9] as f32 / 1048576.0, (k + u) / 10_000)
+}
+
+/// Abre la ventana de verdad unos segundos: arranque en la bandeja, abrir, cerrar con la X y
+/// volver a abrir. Se ejecuta aparte: `cargo test --lib ventana_real -- --ignored --nocapture`.
+#[cfg(windows)]
+#[test]
+#[ignore = "abre una ventana en el escritorio"]
+fn ventana_real() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
+    }
+    let event_loop = EventLoop::with_user_event().with_any_thread(true).build().unwrap();
+    let events = EventSink::new(channel().0, Some(event_loop.create_proxy()));
     std::thread::spawn(move || {
         let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
-        let title: Vec<u16> = system::WINDOW_TITLE.encode_utf16().chain([0]).collect();
+        let window = tray::window;
         let mut ok = true;
         let mut check = |name: &str, pass: bool| {
-            eprintln!("{} {name}", if pass { "bien " } else { "FALLO" });
+            let (mb, _) = usage();
+            eprintln!("{} {name} ({mb:.0} MB)", if pass { "bien " } else { "FALLO" });
             ok &= pass;
         };
-        wait(4000);
-        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-        let visible = || unsafe { IsWindowVisible(hwnd) != 0 };
-        check("la ventana existe", hwnd != 0);
-        check("arranca escondida", !visible());
-        let mut r = [0; 4];
-        unsafe { GetWindowRect(hwnd, &mut r) };
-        check("queda dentro del escritorio", r[0] >= 0 && r[1] >= 0);
-        let before = cpu_ms();
+        wait(2000);
+        check("arranca sin ventana", window() == 0);
+        let before = usage().1;
         wait(3000);
-        let hidden = cpu_ms() - before;
-        check(&format!("escondida casi no gasta ({hidden} ms de CPU en 3 s)"), hidden < 300);
-        system::show_window(hwnd);
-        wait(3000);
-        check("se abre", visible());
-        for _ in 0..2 {
+        let spent = usage().1 - before;
+        check(&format!("en la bandeja casi no gasta: {spent} ms de CPU en 3 s"), spent < 50);
+        for _ in 0..3 {
+            tray::request_open(&events);
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(5) && unsafe { IsWindowVisible(window()) } == 0 {
+                wait(10);
+            }
+            eprintln!("      tarda {} ms", t.elapsed().as_millis());
+            wait(1500);
+            let hwnd = window();
+            check("se abre", hwnd != 0 && unsafe { IsWindowVisible(hwnd) } != 0);
             unsafe { PostMessageW(hwnd, 0x0010, 0, 0) }; // WM_CLOSE
-            wait(1000);
-            check("la X la esconde", !visible());
-            system::show_window(hwnd);
-            wait(1000);
-            check("se vuelve a abrir", visible());
+            wait(1500);
+            check("la X la cierra y queda en la bandeja", window() == 0);
         }
         std::process::exit(if ok { 0 } else { 1 });
     });
-    let options = eframe::NativeOptions {
-        // El mismo motor gráfico que usa el ejecutable.
-        renderer: eframe::Renderer::Glow,
-        event_loop_builder: Some(Box::new(|b| {
-            use winit::platform::windows::EventLoopBuilderExtWindows;
-            b.with_any_thread(true);
-        })),
-        ..Default::default()
-    };
     let mut profile = SavedProfile::default();
     profile.pet.ensure_valid();
-    open_window(profile, true, false, options).unwrap();
+    run_app(profile, Session::default(), true, false, event_loop).unwrap();
 }

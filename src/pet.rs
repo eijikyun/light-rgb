@@ -1,11 +1,11 @@
 use crate::config::{PetAppRule, PetConfig, PetLayout};
 use crate::protocol::{
-    ThermalrightLcd, apply_rotation, build_rgb565_packet_from_rgba32,
+    ThermalrightLcd, build_rgb565_packet_from_rgba32,
 };
 use anyhow::{Context, Result, bail};
 use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
-use image::{AnimationDecoder, DynamicImage, Rgba, RgbaImage};
+use image::{AnimationDecoder, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -1670,83 +1670,52 @@ pub struct CachedSprite {
     pub total_nanos: u128,
 }
 
-pub fn load_sprite_asset(path: &Path) -> Option<CachedSprite> {
-    if !path.exists() {
+/// Abre una imagen o un GIF. `fit` da el tamaño al que se va a dibujar: los cuadros más grandes se
+/// reducen según se leen, para no guardar en memoria píxeles que no se van a ver.
+pub fn load_sprite_asset(path: &Path, fit: impl Fn(u32, u32) -> (u32, u32)) -> Option<CachedSprite> {
+    let shrink = |img: RgbaImage| {
+        let (w, h) = fit(img.width(), img.height());
+        if w < img.width() && h < img.height() {
+            image::imageops::resize(&img, w.max(1), h.max(1), FilterType::Triangle)
+        } else {
+            img
+        }
+    };
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+    if ext != "gif" {
+        let img = shrink(image::open(path).ok()?.to_rgba8());
+        return Some(CachedSprite { frames: vec![(img, Duration::from_secs(1))], total_nanos: 1_000_000_000 });
+    }
+
+    let decoder = GifDecoder::new(BufReader::new(File::open(path).ok()?)).ok()?;
+    let mut frames = Vec::new();
+    let mut cumulative = Duration::ZERO;
+    for f in decoder.into_frames() {
+        let f = f.ok()?;
+        let (numer, denom) = f.delay().numer_denom_ms();
+        let ms = if denom == 0 || numer == 0 { 50.0 } else { (numer as f32 / denom as f32).max(20.0) };
+        cumulative += Duration::from_secs_f32(ms / 1000.0);
+        frames.push((shrink(f.into_buffer()), cumulative));
+    }
+    if frames.is_empty() {
         return None;
     }
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    if ext == "gif" {
-        let file = File::open(path).ok()?;
-        let decoder = GifDecoder::new(BufReader::new(file)).ok()?;
-        let decoded = decoder.into_frames().collect_frames().ok()?;
-        if decoded.is_empty() {
-            return None;
-        }
-        let mut frames = Vec::with_capacity(decoded.len());
-        let mut cumulative = Duration::ZERO;
-        for f in decoded {
-            let (numer, denom) = f.delay().numer_denom_ms();
-            let ms = if denom == 0 || numer == 0 {
-                50.0
-            } else {
-                (numer as f32 / denom as f32).max(20.0)
-            };
-            cumulative += Duration::from_secs_f32(ms / 1000.0);
-            frames.push((f.into_buffer(), cumulative));
-        }
-        let total_nanos = cumulative.as_nanos().max(1);
-        return Some(CachedSprite { frames, total_nanos });
-    }
-
-    let img = image::open(path).ok()?.to_rgba8();
-    Some(CachedSprite {
-        frames: vec![(img, Duration::from_secs(1))],
-        total_nanos: 1_000_000_000,
-    })
+    Some(CachedSprite { frames, total_nanos: cumulative.as_nanos().max(1) })
 }
 
-fn render_sprite_in_container(
-    sprite: &CachedSprite,
-    layout: PetLayout,
-    elapsed_nanos: u128,
-    w: u32,
-    h: u32,
-) -> RgbaImage {
-    let mut canvas = RgbaImage::from_pixel(w, h, Rgba([7, 9, 15, 255]));
-    let frame_img = if sprite.frames.len() == 1 {
-        &sprite.frames[0].0
-    } else {
-        let pos = Duration::from_nanos((elapsed_nanos % sprite.total_nanos) as u64);
-        let idx = match sprite.frames.binary_search_by(|(_, end)| end.cmp(&pos)) {
-            Ok(i) => (i + 1) % sprite.frames.len(),
-            Err(i) => i.min(sprite.frames.len() - 1),
-        };
-        &sprite.frames[idx].0
-    };
+impl CachedSprite {
+    /// Cuadro que toca en ese momento del ciclo.
+    fn index_at(&self, elapsed_nanos: u128) -> usize {
+        let pos = Duration::from_nanos((elapsed_nanos % self.total_nanos) as u64);
+        self.frames.partition_point(|(_, end)| *end <= pos).min(self.frames.len() - 1)
+    }
+}
 
-    let sw = frame_img.width().max(1) as f32;
-    let sh = frame_img.height().max(1) as f32;
-    let base_fit = (w as f32 / sw).min(h as f32 / sh) * 0.85;
-    let final_scale = base_fit * layout.scale.clamp(0.4, 1.8);
-    let dst_w = (sw * final_scale).round().max(8.0) as u32;
-    let dst_h = (sh * final_scale).round().max(8.0) as u32;
-
-    let resized = DynamicImage::ImageRgba8(frame_img.clone())
-        .resize_exact(dst_w, dst_h, FilterType::Triangle)
-        .to_rgba8();
-
-    let cx = w as f32 * (0.5 + layout.offset_x * 0.42);
-    let cy = h as f32 * (0.5 + layout.offset_y * 0.42);
-    let ox = (cx - dst_w as f32 * 0.5).round() as i64;
-    let oy = (cy - dst_h as f32 * 0.5).round() as i64;
-
-    image::imageops::overlay(&mut canvas, &resized, ox, oy);
-    canvas
+/// Tamaño con el que se dibuja un sprite dentro de la pantalla.
+fn sprite_size(sw: u32, sh: u32, layout: PetLayout, w: u32, h: u32) -> (u32, u32) {
+    let (sw, sh) = (sw.max(1) as f32, sh.max(1) as f32);
+    let scale = (w as f32 / sw).min(h as f32 / sh) * 0.85 * layout.scale.clamp(0.4, 1.8);
+    ((sw * scale).round().max(8.0) as u32, (sh * scale).round().max(8.0) as u32)
 }
 
 /* ============================================================================
@@ -1956,7 +1925,11 @@ fn draw_speech_bubble(img: &mut RgbaImage, text: &str, t: f32) {
 /// así ambas se ven igual.
 pub struct PetRenderer {
     rig: CatRig,
-    sprites: HashMap<String, Option<CachedSprite>>,
+    /// Solo el sprite en uso, ya al tamaño de la pantalla.
+    sprite: Option<(SpriteKey, Option<CachedSprite>)>,
+    /// Lo que hay dibujado en `img`; `None` si se anima en cada cuadro.
+    shown: Option<Shown>,
+    img: RgbaImage,
     emotion: PetEmotion,
     sprite_path: Option<String>,
     start: Instant,
@@ -1965,12 +1938,29 @@ pub struct PetRenderer {
     prev_cycle_pos: u128,
 }
 
+#[derive(PartialEq, Clone)]
+struct SpriteKey {
+    path: String,
+    scale: f32,
+    view: (u32, u32),
+}
+
+#[derive(PartialEq)]
+struct Shown {
+    sprite: Option<SpriteKey>,
+    frame: usize,
+    offset: (f32, f32),
+    view: (u32, u32),
+}
+
 impl PetRenderer {
     pub fn new(controller: &PetController) -> Self {
         let (emotion, _, sprite_path) = controller.current_target();
         Self {
             rig: CatRig::default(),
-            sprites: HashMap::new(),
+            sprite: None,
+            shown: None,
+            img: RgbaImage::new(0, 0),
             emotion,
             sprite_path,
             start: Instant::now(),
@@ -1996,13 +1986,19 @@ impl PetRenderer {
         self.prev_cycle_pos = 0;
     }
 
-    /// Siguiente cuadro, en la orientación en la que se mira la pantalla.
-    pub fn frame(&mut self, controller: &PetController, view_w: u32, view_h: u32) -> RgbaImage {
+    /// Último cuadro dibujado, en la orientación en la que se mira la pantalla.
+    pub fn image(&self) -> &RgbaImage {
+        &self.img
+    }
+
+    /// Avanza la animación. Devuelve `false` si el dibujo es el mismo de antes: así un sprite que
+    /// tarda medio segundo en cambiar no cuesta nada durante ese medio segundo.
+    pub fn frame(&mut self, controller: &PetController, view_w: u32, view_h: u32) -> bool {
         let (desired_emotion, _, desired_sprite) = controller.current_target();
         let speaking = controller.speaking_text_now();
         let listening = controller.is_listening();
         let layout = controller.get_layout();
-        let is_cat = controller.is_builtin_cat();
+        let view = (view_w, view_h);
 
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.01, 0.15);
@@ -2010,22 +2006,12 @@ impl PetRenderer {
         let elapsed_ns = self.start.elapsed().as_nanos();
         let t = self.start.elapsed().as_secs_f32();
 
-        if let Some(path) = &self.sprite_path {
-            self.sprites
-                .entry(path.clone())
-                .or_insert_with(|| load_sprite_asset(Path::new(path)));
-        }
+        self.load_sprite(layout, view);
         // Posición dentro del ciclo del GIF actual, si es animado
-        let cycle = self
-            .sprite_path
-            .as_ref()
-            .and_then(|p| self.sprites.get(p))
-            .and_then(|s| s.as_ref())
-            .filter(|s| s.frames.len() > 1)
-            .map(|s| {
-                let inside = elapsed_ns.saturating_sub(self.sprite_started_ns);
-                (inside, inside % s.total_nanos, s.total_nanos)
-            });
+        let cycle = self.sprite.as_ref().and_then(|(_, s)| s.as_ref()).filter(|s| s.frames.len() > 1).map(|s| {
+            let inside = elapsed_ns.saturating_sub(self.sprite_started_ns);
+            (inside, inside % s.total_nanos, s.total_nanos)
+        });
 
         // Cambio orgánico: un GIF en reproducción termina su ciclo antes de cambiar
         if desired_emotion != self.emotion || desired_sprite != self.sprite_path {
@@ -2035,44 +2021,78 @@ impl PetRenderer {
                 self.prev_cycle_pos = cycle.map_or(0, |c| c.1);
             } else {
                 self.switch_to(controller, desired_emotion, desired_sprite, elapsed_ns);
+                self.load_sprite(layout, view);
             }
         } else if let Some((_, pos, _)) = cycle {
             self.prev_cycle_pos = pos;
         }
 
-        self.rig.step(self.emotion, t, dt);
-        if speaking.is_some() {
-            // Boca y cabeza en movimiento mientras habla
-            self.rig.mouth_open = 0.25 + (t * 14.0).sin().abs() * 0.7;
-            self.rig.head_y += (t * 9.0).sin() * 2.2;
-        }
-
-        let sprite = self.sprite_path.as_ref().and_then(|p| {
-            self.sprites
-                .entry(p.clone())
-                .or_insert_with(|| load_sprite_asset(Path::new(p)))
-                .as_ref()
-        });
-        let mut img = if let Some(sprite) = sprite {
-            let mut talk_layout = layout;
+        const BACKGROUND: Rgba<u8> = Rgba([7, 9, 15, 255]);
+        let sprite = self.sprite.as_ref().and_then(|(key, s)| Some((key, s.as_ref()?)));
+        if sprite.is_none() && controller.is_builtin_cat() {
+            self.rig.step(self.emotion, t, dt);
             if speaking.is_some() {
-                talk_layout.offset_y += ((t * 9.0).sin() * 0.025).clamp(-0.04, 0.04);
+                // Boca y cabeza en movimiento mientras habla
+                self.rig.mouth_open = 0.25 + (t * 14.0).sin().abs() * 0.7;
+                self.rig.head_y += (t * 9.0).sin() * 2.2;
+            }
+            self.img = render_cat_frame(&self.rig, layout, t, view_w, view_h);
+            self.shown = None;
+        } else {
+            let mut offset_y = layout.offset_y;
+            if speaking.is_some() {
+                offset_y += ((t * 9.0).sin() * 0.025).clamp(-0.04, 0.04);
             }
             let inside = elapsed_ns.saturating_sub(self.sprite_started_ns);
-            render_sprite_in_container(sprite, talk_layout, inside, view_w, view_h)
-        } else if is_cat {
-            render_cat_frame(&self.rig, layout, t, view_w, view_h)
-        } else {
-            RgbaImage::from_pixel(view_w, view_h, Rgba([7, 9, 15, 255]))
-        };
+            let next = Shown {
+                sprite: sprite.map(|(key, _)| key.clone()),
+                frame: sprite.map_or(0, |(_, s)| s.index_at(inside)),
+                offset: (layout.offset_x, offset_y),
+                view,
+            };
+            let overlay = speaking.is_some() || listening;
+            if !overlay && self.shown.as_ref() == Some(&next) {
+                return false;
+            }
+            if self.img.dimensions() == view {
+                self.img.pixels_mut().for_each(|p| *p = BACKGROUND);
+            } else {
+                self.img = RgbaImage::from_pixel(view_w, view_h, BACKGROUND);
+            }
+            if let Some((_, s)) = sprite {
+                let frame = &s.frames[next.frame].0;
+                let (w, h) = sprite_size(frame.width(), frame.height(), layout, view_w, view_h);
+                let x = (view_w as f32 * (0.5 + next.offset.0 * 0.42) - w as f32 * 0.5).round() as i64;
+                let y = (view_h as f32 * (0.5 + next.offset.1 * 0.42) - h as f32 * 0.5).round() as i64;
+                if frame.dimensions() == (w, h) {
+                    image::imageops::overlay(&mut self.img, frame, x, y);
+                } else {
+                    let resized = image::imageops::resize(frame, w, h, FilterType::Triangle);
+                    image::imageops::overlay(&mut self.img, &resized, x, y);
+                }
+            }
+            // Con burbuja o punto rojo encima, el siguiente cuadro se vuelve a dibujar.
+            self.shown = (!overlay).then_some(next);
+        }
 
         if let Some(msg) = &speaking {
-            draw_speech_bubble(&mut img, msg, t);
+            draw_speech_bubble(&mut self.img, msg, t);
         }
         if listening {
-            draw_listening_dot(&mut img, t);
+            draw_listening_dot(&mut self.img, t);
         }
-        img
+        true
+    }
+
+    fn load_sprite(&mut self, layout: PetLayout, view: (u32, u32)) {
+        let key = self.sprite_path.clone().map(|path| SpriteKey { path, scale: layout.scale, view });
+        if self.sprite.as_ref().map(|(k, _)| k) != key.as_ref() {
+            self.sprite = key.map(|key| {
+                let fit = |w, h| sprite_size(w, h, layout, view.0, view.1);
+                let sprite = load_sprite_asset(Path::new(&key.path), fit);
+                (key, sprite)
+            });
+        }
     }
 }
 
@@ -2100,9 +2120,10 @@ pub fn run_pet_loop(
 
     let mut renderer = PetRenderer::new(&controller);
     let mut last_game_scan = Instant::now() - Duration::from_secs(10);
+    let mut rotated = RgbaImage::new(0, 0);
     let mut usb_packet = Vec::new();
     let mut last_packet: Vec<u8> = Vec::new();
-    let keepalive = Duration::from_millis(900);
+    let keepalive = Duration::from_millis(1500);
     let mut last_sent = Instant::now() - keepalive;
     let frame_interval = Duration::from_millis(1000 / crate::protocol::MAX_FPS as u64);
 
@@ -2124,22 +2145,28 @@ pub fn run_pet_loop(
         // Cambio aleatorio orgánico de ánimo (solo estados que NO dependen de apps)
         controller.tick_random_mood();
 
-        let logical = renderer.frame(&controller, view_w, view_h);
-        let final_rgba = if rotate != 0 {
-            apply_rotation(DynamicImage::ImageRgba8(logical), rotate).to_rgba8()
-        } else {
-            logical
-        };
-
-        build_rgb565_packet_from_rgba32(final_rgba.as_raw(), width, height, false, &mut usb_packet);
-        if usb_packet != last_packet || last_sent.elapsed() >= keepalive {
+        let mut changed = renderer.frame(&controller, view_w, view_h);
+        if changed {
+            let img = renderer.image();
+            match rotate {
+                90 => rotated = image::imageops::rotate90(img),
+                180 => rotated = image::imageops::rotate180(img),
+                270 => rotated = image::imageops::rotate270(img),
+                _ => {}
+            }
+            let pixels = if matches!(rotate, 90 | 180 | 270) { &rotated } else { img };
+            build_rgb565_packet_from_rgba32(pixels.as_raw(), width, height, false, &mut usb_packet);
+            changed = usb_packet != last_packet;
+        }
+        if changed || last_sent.elapsed() >= keepalive {
             if let Err(err) = lcd.send_packet(&usb_packet) {
                 // Reintento rápido ante un microcorte USB antes de dejar que el supervisor reconecte
                 std::thread::sleep(Duration::from_millis(120));
                 lcd.send_packet(&usb_packet).map_err(|_| err)?;
             }
-            last_packet.clear();
-            last_packet.extend_from_slice(&usb_packet);
+            if changed {
+                last_packet.clone_from(&usb_packet);
+            }
             last_sent = Instant::now();
         }
 
@@ -2149,4 +2176,42 @@ pub fn run_pet_loop(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_for_change(r: &mut PetRenderer, pet: &PetController) -> bool {
+        (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            r.frame(pet, 320, 240)
+        })
+    }
+
+    #[test]
+    fn un_cuadro_repetido_no_se_vuelve_a_dibujar() {
+        let mut cfg = PetConfig::default();
+        cfg.ensure_valid();
+        cfg.random_moods = false;
+        let pet = PetController::new(&cfg);
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/assets/sprites/");
+        let show = |name: &str| {
+            pet.trigger_emotion_with_sprite(PetEmotion::Happy, Some(format!("{dir}{name}")), Duration::from_secs(60));
+        };
+        show("happy.jpg");
+        let mut r = PetRenderer::new(&pet);
+        assert!(r.frame(&pet, 320, 240), "el primero se dibuja");
+        assert!(!r.frame(&pet, 320, 240), "una imagen fija no cambia");
+        let before = r.image().clone();
+        pet.set_layout(PetLayout { offset_x: 0.5, ..PetLayout::default() });
+        assert!(r.frame(&pet, 320, 240) && *r.image() != before, "moverla la redibuja");
+        pet.set_speaking(Some("hola".into()), Duration::from_millis(60));
+        assert!(r.frame(&pet, 320, 240) && r.frame(&pet, 320, 240), "con burbuja se anima");
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(r.frame(&pet, 320, 240), "se borra la burbuja");
+        assert!(!r.frame(&pet, 320, 240));
+        show("happy.gif");
+        assert!(wait_for_change(&mut r, &pet) && wait_for_change(&mut r, &pet), "un GIF avanza");
+    }
 }

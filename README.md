@@ -4,9 +4,52 @@
 
 # Light RGB
 
-Aplicación nativa de escritorio para Windows escrita por completo en Rust, con interfaz en [egui](https://github.com/emilk/egui) y sin navegador web, para controlar pantallas LCD USB de enfriamiento líquido, iluminación RGB de memoria RAM DDR5, ventiladores ARGB de placa base y una mascota interactiva con inteligencia artificial.
+**Unos 12 MB de memoria en segundo plano, con la pantalla LCD en marcha.** Aplicación nativa de escritorio para Windows escrita por completo en Rust, con interfaz en [egui](https://github.com/emilk/egui) y sin navegador web, para controlar pantallas LCD USB de enfriamiento líquido, iluminación RGB de memoria RAM DDR5, ventiladores ARGB de placa base y una mascota interactiva con inteligencia artificial.
 
 Nació para reemplazar varios programas pesados en segundo plano con una sola herramienta ligera, sin procesos innecesarios y con control directo sobre el hardware.
+
+## Rendimiento
+
+Medido en un mismo PC, con una mascota animada en la pantalla LCD:
+
+| | Antes de optimizar | Ahora |
+| --- | --- | --- |
+| Memoria en la bandeja | 231 MB | **12 MB** |
+| Procesador en la bandeja | 8,0 % de un núcleo | **2,5 – 3,7 % de un núcleo** (menos del 0,4 % del procesador) |
+| Memoria con la ventana abierta | 232 MB | 170 MB |
+| Procesador con la ventana abierta | 7,4 % de un núcleo | 2,7 % de un núcleo |
+| Ejecutable | 14,8 MB | 13,5 MB, un solo archivo |
+
+Cómo se consigue:
+
+- **La ventana solo existe mientras se ve.** Al cerrarla se destruye junto con el motor gráfico, y a los pocos segundos una copia limpia del programa sigue con el trabajo desde la bandeja.
+- **Un cuadro que no cambia no se dibuja ni se envía de nuevo**, salvo un aviso cada segundo y medio para que la pantalla no se apague.
+- **Las animaciones se guardan al tamaño al que se ven**, y solo la que está en uso.
+- **El mini monitor pide a Windows la imagen ya reducida**, en vez de copiar el monitor entero en cada cuadro.
+
+### Comparación con otros programas
+
+| | Light RGB | [OpenRGB](https://openrgb.org) | [SignalRGB](https://signalrgb.com) |
+| --- | --- | --- | --- |
+| Memoria en segundo plano | 12 MB, medido | Menos de 20 MB, según [un análisis](https://www.s-config.com/corsair-bad-at-software/) | 350 – 400 MB al arrancar, según [un usuario](https://forum.signalrgb.com/t/signal-still-has-a-big-memory-leak-issue/8990); 400 – 1200 MB es normal, según una respuesta en ese mismo hilo |
+| Procesador | 2,5 – 3,7 % de un núcleo, medido | Menos del 1 % en total, según [una comparativa](https://aurasync.net/openrgb-vs-signalrgb/) | Del 10 al 32 %, en [quejas de usuarios](https://forum.signalrgb.com/t/high-cpu-usage-from-qtwebengine-signal/3132) de 2024 |
+| Dispositivos compatibles | Pocos: RAM Kingston FURY DDR5, placas MSI, ASUS, Gigabyte y ASRock, y una pantalla LCD | Muchos, de muchas marcas | Más de 6000, según su web |
+| Mascota con IA para pantalla LCD | Sí | No figura entre sus funciones | No figura entre sus funciones |
+| Sistemas | Windows | Windows, Linux y macOS | Windows y Linux (beta) |
+| Código | Público en GitHub, aún sin licencia | Abierto (GPL) | Cerrado, con versión de pago |
+
+**Solo las cifras de Light RGB están medidas por este proyecto.** Las demás son de terceros, en otros equipos, con otras versiones y otros efectos: sirven de orientación, no como prueba en igualdad de condiciones. Si necesitas compatibilidad con muchos dispositivos, OpenRGB también es muy ligero y cubre muchos más.
+
+<details>
+<summary>Cómo se midió</summary>
+
+Windows 11, Ryzen 5 9600X (6 núcleos, 12 hilos) y GeForce RTX 5060, el 25 de diciembre de 2026. Memoria privada del proceso y tiempo de procesador durante 8 segundos por medida, con una repetición de 30 segundos en la bandeja. La pantalla LCD de 240×320 mostraba una mascota con GIF.
+
+RivaTuner Statistics Server estaba abierto. Añade unos 50 MB a cualquier programa que cargue OpenGL, así que esos 50 MB están en todas las cifras menos en las de la bandeja de la versión actual, que ya no lo carga. Sin RivaTuner, la versión anterior habría usado unos 180 MB en la bandeja.
+
+La memoria con la ventana abierta depende sobre todo del controlador gráfico. Los videos usan `ffmpeg`, que es un proceso aparte y no está incluido.
+
+</details>
 
 ## Qué incluye
 
@@ -26,7 +69,7 @@ Nació para reemplazar varios programas pesados en segundo plano con una sola he
 ### Iluminación RGB nativa
 - Control directo de módulos DDR5 RGB sobre SMBus mediante el controlador firmado PawnIO, con lectura del estado actual del hardware al abrir la app.
 - Soporte multi-fabricante por USB HID para cabeceras ARGB de placa base.
-- Vista previa fiel por componente con zonas LED mapeadas en tiempo real y consumo nulo cuando la ventana está en la bandeja del sistema.
+- Vista previa fiel por componente con zonas LED mapeadas en tiempo real, sin gastar en dibujarla cuando la ventana está cerrada.
 
 ## Requisitos para compilar
 
