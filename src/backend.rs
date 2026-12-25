@@ -164,6 +164,26 @@ fn open_lcd() -> anyhow::Result<ThermalrightLcd> {
     Ok(lcd)
 }
 
+/// Luz de cada expresión. En reposo no hay: manda la iluminación del usuario.
+fn mood_light(emotion: PetEmotion) -> Option<RgbApplyParams> {
+    use RgbEffect::*;
+    let (effect, main, second, speed) = match emotion {
+        PetEmotion::Sleep => return None,
+        PetEmotion::Happy => (Wave, [255, 190, 0], [255, 80, 0], 1),
+        PetEmotion::Curious => (Bounce, [0, 255, 120], [0; 3], 1),
+        PetEmotion::Surprised => (Twinkle, [255, 255, 255], [0, 200, 255], 2),
+        PetEmotion::Thinking => (Spin, [140, 60, 255], [0; 3], 0),
+        PetEmotion::Love => (Heartbeat, [255, 20, 110], [0; 3], 1),
+        PetEmotion::Sad => (Wave, [0, 60, 255], [0, 10, 50], 0),
+        PetEmotion::Angry => (DoubleSpin, [255, 0, 0], [255, 45, 0], 2),
+        PetEmotion::Minecraft => (Wave, [50, 200, 40], [120, 60, 15], 0),
+        PetEmotion::Gaming => (RainbowSpin, [255, 0, 0], [0; 3], 1),
+    };
+    let mut light = RgbApplyParams { effect, color2: second, speed, ..Default::default() };
+    light.set_color(main);
+    Some(light)
+}
+
 impl Backend {
     pub fn new(events: EventSink, profile: SavedProfile, live: bool) -> Arc<Self> {
         let (jobs, jobs_rx) = channel::<Job>();
@@ -184,6 +204,12 @@ impl Backend {
             live,
         });
         if live {
+            let b = Arc::downgrade(&backend);
+            backend.pet.on_shown(move |emotion| {
+                if let Some(b) = b.upgrade() {
+                    b.light_mood(emotion);
+                }
+            });
             for rx in [jobs_rx, voice_rx] {
                 let b = backend.clone();
                 std::thread::spawn(move || {
@@ -286,6 +312,15 @@ impl Backend {
         self.detached(|b| b.events.send(UiEvent::Voices(tts::list_voices())));
     }
 
+    /// Pone en las luces la expresión de la mascota; en reposo vuelve la iluminación normal.
+    fn light_mood(&self, emotion: PetEmotion) {
+        let (on, excluded) = {
+            let p = self.profile.lock().unwrap();
+            (p.pet.rgb_control, p.pet.rgb_excluded.clone())
+        };
+        self.rgb.mood(mood_light(emotion).filter(|_| on), excluded);
+    }
+
     fn restore_rgb(&self, states: &HashMap<String, RgbApplyParams>) {
         for (id, params) in states {
             if let Err(e) = self.rgb.apply(id, params) {
@@ -306,6 +341,7 @@ impl Backend {
         if let Some(task) = self.lcd_task.lock().unwrap().take() {
             task.running.store(false, Ordering::SeqCst);
             let _ = task.handle.join();
+            self.rgb.mood(None, Vec::new());
         }
     }
 
@@ -642,7 +678,15 @@ impl Backend {
         cfg.ensure_valid();
         self.pet.apply_config(&cfg);
         // En el momento, para que lo que venga después (voz, calendario) ya use lo nuevo.
-        self.edit_profile(|p| p.pet = cfg);
+        let lights = self.edit_profile(|p| {
+            let changed = (p.pet.rgb_control, &p.pet.rgb_excluded) != (cfg.rgb_control, &cfg.rgb_excluded);
+            p.pet = cfg;
+            changed
+        });
+        if lights {
+            // Lo que estuviera puesto vuelve a lo suyo; la siguiente expresión ya usa lo nuevo.
+            self.rgb.mood(None, Vec::new());
+        }
         if let Some(msg) = done {
             self.events.feedback(Ok(msg));
         }

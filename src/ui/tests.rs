@@ -121,7 +121,7 @@ fn capturas_pantalla() {
 #[test]
 fn capturas_mascota() {
     let _gpu = gpu();
-    let (mut h, tx) = open([1180.0, 740.0], true);
+    let (mut h, tx) = open([1180.0, 1040.0], true);
     h.state_mut().lcd.set_mode(Mode::Pet);
     for (text, user) in [("¿Qué tal?", true), ("¡Miau! Muy bien, con ganas de jugar un rato contigo.", false)] {
         tx.send(UiEvent::Chat { text: text.into(), user }).unwrap();
@@ -130,6 +130,11 @@ fn capturas_mascota() {
     click(&mut h, "Desactivar la IA");
     assert!(h.state().backend.profile().pet.no_ai, "se guarda");
     assert!(h.query_by_label("Enviar").is_none(), "se esconde el chat");
+    click(&mut h, "Luces de la mascota");
+    h.run_steps(3);
+    click(&mut h, "Memoria RAM");
+    let pet = h.state().backend.profile().pet;
+    assert!(pet.rgb_control && pet.rgb_excluded == ["fury:smbus"]);
     shot(&mut h, "mascota-sin-ia");
     click(&mut h, "Desactivar la IA");
     assert!(!h.state().backend.profile().pet.no_ai && h.query_by_label("Enviar").is_some());

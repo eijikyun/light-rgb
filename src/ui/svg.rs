@@ -3,6 +3,9 @@
 
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
+pub const RAM: &str = include_str!("../../ui/assets/icons/device/ram.svg");
+pub const FAN: &str = include_str!("../../ui/assets/icons/device/ventilador.svg");
+
 const CURVE_STEPS: usize = 8;
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {

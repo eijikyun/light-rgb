@@ -71,17 +71,26 @@ impl MsiDirect {
         (n == 185 || n == 186).then_some(cfg)
     }
 
+    #[cfg(test)]
+    pub fn restore(&self, cfg: &[u8; 185]) {
+        self.dev.send_feature_report(cfg).unwrap();
+    }
+
     pub fn config(&self) -> Option<[u8; 185]> {
         let mut cfg = self.raw_config()?;
-        // Si el programa se cerró a medias, la placa sigue esperando colores.
-        for zone in [JARGB[0], JARGB[1], ONBOARD] {
-            if cfg[zone] == PER_LED {
-                cfg[zone] = 0x01;
-            }
-        }
-        cfg[184] = 0;
+        calm(&mut cfg);
         Some(cfg)
     }
+}
+
+/// Si el programa se cerró a medias, la placa sigue esperando un color por LED: se pasa a color fijo.
+fn calm(cfg: &mut [u8; 185]) {
+    for zone in [JARGB[0], JARGB[1], ONBOARD] {
+        if cfg[zone] == PER_LED {
+            cfg[zone] = 0x01;
+        }
+    }
+    cfg[184] = 0;
 }
 
 /// Configuración para pasar a color por LED solo las zonas elegidas; las demás quedan como estaban.
@@ -126,12 +135,12 @@ impl Direct for MsiDirect {
         Ok(())
     }
 
-    fn leave(&mut self) -> Result<()> {
-        if let (true, Some(before)) = (self.entered, &self.before) {
+    fn leave(&mut self) -> Result<bool> {
+        let was = std::mem::take(&mut self.entered);
+        if let (true, Some(before)) = (was, &self.before) {
             self.dev.send_feature_report(before).context("No se pudo devolver la placa a su efecto")?;
         }
-        self.entered = false;
-        Ok(())
+        Ok(self.before.is_some())
     }
 
     fn send(&mut self, leds: &[[u8; 3]]) -> Result<()> {
@@ -249,6 +258,7 @@ impl RgbBackend for MsiHidBackend {
         let zone = params.zone.as_deref().unwrap_or("Todos").to_lowercase();
 
         if read_len == 185 || read_len == 186 {
+            calm(&mut old_pkt);
             let mut pkt185 = old_pkt;
             let br_step = if matches!(params.effect, RgbEffect::Off) {
                 0

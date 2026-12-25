@@ -115,6 +115,8 @@ pub struct PetChatReply {
 
 pub struct PetController {
     inner: Mutex<PetInner>,
+    /// A quién avisar cuando cambia la expresión que se ve en la pantalla.
+    on_shown: std::sync::OnceLock<Box<dyn Fn(PetEmotion) + Send + Sync>>,
 }
 
 struct PetInner {
@@ -267,6 +269,17 @@ impl PetController {
                 active_pet_id: active.id.clone(),
                 history: Vec::new(),
             }),
+            on_shown: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub fn on_shown(&self, f: impl Fn(PetEmotion) + Send + Sync + 'static) {
+        let _ = self.on_shown.set(Box::new(f));
+    }
+
+    fn shown(&self, emotion: PetEmotion) {
+        if let Some(f) = self.on_shown.get() {
+            f(emotion);
         }
     }
 
@@ -2055,6 +2068,7 @@ impl PetRenderer {
     pub fn new(controller: &PetController) -> Self {
         let (emotion, _, sprite_path) = controller.current_target();
         let current = (emotion, sprite_path.clone());
+        controller.shown(emotion);
         Self {
             rig: CatRig::default(),
             sprite: None,
@@ -2074,6 +2088,7 @@ impl PetRenderer {
     fn switch_to(&mut self, controller: &PetController, emotion: PetEmotion, sprite: Option<String>, now_ns: u128) {
         self.emotion = emotion;
         self.current = (emotion, sprite.clone());
+        controller.shown(emotion);
         let next = if sprite.is_some() {
             sprite
         } else if controller.is_builtin_cat() {

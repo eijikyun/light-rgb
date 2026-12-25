@@ -3,7 +3,7 @@
 use super::images::{Images, Key};
 use super::theme::*;
 use super::widgets::*;
-use super::{App, View};
+use super::{App, View, svg};
 use crate::backend::PickTarget;
 use crate::config::{PetAction, PetLayout, PetProfile, default_cat_profile};
 use crate::pet::PetEmotion;
@@ -256,6 +256,8 @@ impl App {
             self.pet_dirty |= ui.checkbox(&mut self.pet.voice_speak, "Hablar en voz alta").changed();
         }
 
+        self.light_controls(ui);
+
         ui.horizontal(|ui| {
             let w = ui.available_width() - 40.0;
             if ui.add_sized([w, 32.0], Button::new("Foto de perfil")).clicked() {
@@ -270,6 +272,58 @@ impl App {
         if !self.pet.no_ai && link(ui, "Configurar proveedor de IA en Ajustes").clicked() {
             self.open_view(View::Settings);
         }
+    }
+
+    /// Interruptor para que las luces sigan a la mascota y lista de aparatos que puede tocar.
+    fn light_controls(&mut self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        let label = "La mascota controla las luces";
+        self.pet_dirty |= ui
+            .horizontal(|ui| {
+                let on = switch(ui, &mut self.pet.rgb_control, "Luces de la mascota").changed();
+                ui.label(label);
+                on
+            })
+            .inner;
+        if !self.pet.rgb_control {
+            return ui.add_space(4.0);
+        }
+        note(ui, "Cada expresión pone su color y su efecto. En reposo vuelve tu iluminación. Desmarca lo que no deba tocar.");
+        for d in &self.rgb.devices {
+            let excluded = self.pet.rgb_excluded.contains(&d.id);
+            let ready = self.rgb.states.contains_key(&d.id);
+            let ram = d.id.starts_with("fury:");
+            let (icon, name) = if ram { (svg::RAM, "Memoria RAM") } else { (svg::FAN, "Ventiladores y placa") };
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+            let p = ui.painter();
+            let color = tile_background(p, rect, &resp, !excluded);
+            let at = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(20.0));
+            svg::paint(p, at, icon, if excluded { MUTED } else { CYAN });
+            let detail = if ready { d.name.as_str() } else { "Elige antes su efecto en RGB" };
+            for (text, font, color, y) in [
+                (name, semibold(12.5), color, rect.top() + 6.0),
+                (detail, FontId::proportional(11.0), MUTED, rect.top() + 23.0),
+            ] {
+                let g = elided(p, text, font, color, rect.width() - 84.0);
+                p.galley(pos2(rect.left() + 42.0, y), g, color);
+            }
+            let mark = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), Vec2::splat(16.0));
+            p.rect_stroke(mark, 4, Stroke::new(1.0, if excluded { BORDER_STRONG } else { CYAN }), StrokeKind::Inside);
+            if !excluded {
+                let c = mark.center();
+                p.line(vec![c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.0), c + vec2(4.0, -3.5)], Stroke::new(1.6, CYAN));
+            }
+            resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, !excluded, name));
+            if resp.clicked() {
+                if excluded {
+                    self.pet.rgb_excluded.retain(|id| *id != d.id);
+                } else {
+                    self.pet.rgb_excluded.push(d.id.clone());
+                }
+                self.pet_dirty = true;
+            }
+        }
+        ui.add_space(4.0);
     }
 
     fn pet_selector(&mut self, ui: &mut Ui) {

@@ -238,6 +238,12 @@ pub struct PetConfig {
     /// Sin chat, voz, frases ni recordatorios: la mascota solo reacciona a programas y cambia de cara.
     #[serde(default)]
     pub no_ai: bool,
+    /// Las luces acompañan a cada expresión.
+    #[serde(default)]
+    pub rgb_control: bool,
+    /// Aparatos RGB que la mascota no toca.
+    #[serde(default)]
+    pub rgb_excluded: Vec<String>,
     #[serde(default)]
     pub voice_wake: bool,
     #[serde(default)]
@@ -358,6 +364,8 @@ impl Default for PetConfig {
             detect_games: true,
             random_moods: true,
             no_ai: false,
+            rgb_control: false,
+            rgb_excluded: Vec::new(),
             voice_wake: false,
             voice_speak: false,
             mic_device: String::new(),

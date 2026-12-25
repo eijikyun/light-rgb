@@ -4,7 +4,7 @@
 use super::effects::{self, SECTORS, Sectors};
 use super::screen::Screen;
 use super::{Direct, RgbApplyParams, RgbEffect, fury};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -29,6 +29,7 @@ pub type Reply = Result<String, String>;
 
 enum Cmd {
     Apply(String, RgbApplyParams, Sender<Reply>),
+    Mood(Option<RgbApplyParams>, Vec<String>),
     Stop { lights_on: bool, done: Sender<()> },
 }
 
@@ -58,6 +59,12 @@ impl Engine {
         let (tx, rx) = channel();
         let _ = self.tx.send(Cmd::Apply(id.into(), params.clone(), tx));
         rx.recv().unwrap_or_else(|_| Err("El control RGB no responde".into()))
+    }
+
+    /// Luces de la expresión de la mascota en todos los aparatos menos `excluded`; con `None` vuelve cada
+    /// uno a lo suyo. No espera a que se aplique.
+    pub fn mood(&self, light: Option<RgbApplyParams>, excluded: Vec<String>) {
+        let _ = self.tx.send(Cmd::Mood(light, excluded));
     }
 
     /// Deja de animar. Con `lights_on` pasa cada aparato a un efecto propio parecido, para que las
@@ -118,6 +125,12 @@ impl Follow {
 #[derive(Default)]
 struct Worker {
     slots: BTreeMap<String, Slot>,
+    /// Lo que eligió el usuario para cada aparato.
+    base: BTreeMap<String, RgbApplyParams>,
+    /// Aparatos que ahora llevan la luz de la mascota.
+    mood: BTreeSet<String>,
+    /// Conexiones sin usar que se guardan para no recorrer los USB en cada expresión.
+    parked: BTreeMap<String, Box<dyn Direct>>,
     frame: Vec<[u8; 3]>,
     /// Solo existe mientras alguna luz sigue a la pantalla.
     follow: Option<Box<Follow>>,
@@ -141,6 +154,12 @@ impl Worker {
                 Ok(Cmd::Apply(id, params, reply)) => {
                     let _ = reply.send(self.apply(id, params));
                 }
+                Ok(Cmd::Mood(light, excluded)) => {
+                    self.end_mood();
+                    if let Some(light) = light {
+                        self.start_mood(&light, &excluded);
+                    }
+                }
                 Ok(Cmd::Stop { lights_on, done }) => {
                     self.stop(lights_on);
                     let _ = done.send(());
@@ -163,18 +182,51 @@ impl Worker {
     }
 
     fn apply(&mut self, id: String, params: RgbApplyParams) -> Reply {
-        let reply = self.set(id, params);
+        self.mood.remove(&id);
+        let reply = self.set(id.clone(), params.clone());
+        if reply.is_ok() {
+            self.base.insert(id, params);
+        }
         // Al dejar de seguir la pantalla se suelta la memoria de la tarjeta gráfica.
-        if self.slots.values().all(|s| s.params.effect != RgbEffect::Screen) {
+        if self.base.values().all(|p| p.effect != RgbEffect::Screen) {
             self.follow = None;
             *self.shared.lock().unwrap() = None;
         }
         reply
     }
 
+    fn start_mood(&mut self, light: &RgbApplyParams, excluded: &[String]) {
+        for (id, base) in self.base.clone() {
+            if excluded.contains(&id) {
+                continue;
+            }
+            // La zona, el brillo y los LEDs son los que eligió el usuario.
+            let params = RgbApplyParams { effect: light.effect, r: light.r, g: light.g, b: light.b, color2: light.color2, speed: light.speed, custom: None, ..base };
+            if self.set(id.clone(), params).is_ok() {
+                self.mood.insert(id);
+            }
+        }
+    }
+
+    fn end_mood(&mut self) {
+        for id in std::mem::take(&mut self.mood) {
+            let Some(base) = self.base.get(&id).cloned() else { continue };
+            if !base.effect.animated()
+                && let Some(mut direct) = self.slots.remove(&id).and_then(|s| s.direct)
+            {
+                let restored = direct.leave().unwrap_or(false);
+                self.parked.insert(id.clone(), direct);
+                if restored {
+                    continue;
+                }
+            }
+            let _ = self.set(id, base);
+        }
+    }
+
     fn set(&mut self, id: String, params: RgbApplyParams) -> Reply {
         // Se reutiliza la conexión abierta: así cambiar de efecto no vuelve a recorrer los USB.
-        let open = self.slots.remove(&id).and_then(|s| s.direct);
+        let open = self.slots.remove(&id).and_then(|s| s.direct).or_else(|| self.parked.remove(&id));
         if params.effect.animated() {
             let direct = match open {
                 Some(d) => Some(d),
@@ -253,6 +305,7 @@ impl Worker {
     }
 
     fn stop(&mut self, lights_on: bool) {
+        self.end_mood();
         for (id, mut slot) in std::mem::take(&mut self.slots) {
             if let Some(mut direct) = slot.direct.take()
                 && lights_on
@@ -300,10 +353,22 @@ mod tests {
             let share = (cpu() - used).as_secs_f64() / start.elapsed().as_secs_f64() * 100.0;
             eprintln!("{effect:?}: {share:.2} % de un núcleo");
         }
-        eprintln!("pantalla: {:.2?}", w.follow.as_ref().unwrap().shown);
-        let during = MsiDirect::open(BOARD).unwrap().raw_config().unwrap();
-        eprintln!("durante: {:02x?}", &during[31..53]);
-        w.slots.get_mut(BOARD).unwrap().direct.as_mut().unwrap().leave().unwrap();
+        let shown = w.follow.as_ref().unwrap().shown;
+        // La mascota toma las luces y las devuelve sin volver a abrir la placa.
+        w.apply(BOARD.into(), RgbApplyParams { effect: RgbEffect::Static, brightness: 60, ..Default::default() }).unwrap();
+        let fixed = MsiDirect::open(BOARD).unwrap().raw_config().unwrap();
+        for _ in 0..2 {
+            w.start_mood(&RgbApplyParams { effect: RgbEffect::DoubleSpin, r: 255, ..Default::default() }, &[]);
+            assert_eq!(w.slots[BOARD].params.brightness, 60);
+            w.draw(1.0);
+            w.end_mood();
+            assert!(w.slots.is_empty() && w.parked.contains_key(BOARD));
+            assert_eq!(MsiDirect::open(BOARD).unwrap().raw_config().unwrap(), fixed);
+        }
+        w.start_mood(&RgbApplyParams::default(), &[BOARD.into()]);
+        assert!(w.mood.is_empty(), "excluida");
+        MsiDirect::open(BOARD).unwrap().restore(&before);
+        eprintln!("pantalla: {:.2?}", shown);
         assert_eq!(MsiDirect::open(BOARD).unwrap().raw_config().unwrap(), before);
     }
 }

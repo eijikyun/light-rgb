@@ -197,8 +197,8 @@ impl RgbApplyParams {
 pub trait Direct: Send {
     /// Toma el control de la zona (todas, si no se dice cuál).
     fn enter(&mut self, zone: Option<&str>) -> Result<()>;
-    /// Devuelve el aparato a como estaba antes de `enter`.
-    fn leave(&mut self) -> Result<()>;
+    /// Devuelve el aparato a como estaba antes de `enter`. En falso, hay que volver a aplicar su efecto.
+    fn leave(&mut self) -> Result<bool>;
     fn send(&mut self, leds: &[[u8; 3]]) -> Result<()>;
 }
 
