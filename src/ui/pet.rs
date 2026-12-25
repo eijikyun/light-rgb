@@ -291,8 +291,8 @@ impl App {
         note(ui, "Cada expresión pone su color y su efecto. En reposo vuelve tu iluminación. Desmarca lo que no deba tocar.");
         for d in &self.rgb.devices {
             let excluded = self.pet.rgb_excluded.contains(&d.id);
-            let ready = self.rgb.states.contains_key(&d.id);
             let ram = d.id.starts_with("fury:");
+            let ready = ram || self.rgb.states.contains_key(&d.id);
             let (icon, name) = if ram { (svg::RAM, "Memoria RAM") } else { (svg::FAN, "Ventiladores y placa") };
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
             let p = ui.painter();

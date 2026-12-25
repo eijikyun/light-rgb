@@ -5,7 +5,7 @@ use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::{CustomEffect, MAX_COLORS, Motion, RgbApplyParams, RgbDeviceInfo, RgbEffect, effects};
+use crate::rgb::{CustomEffect, MAX_COLORS, Motion, RgbApplyParams, RgbDeviceInfo, RgbEffect, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -174,11 +174,11 @@ impl RgbState {
     }
 
     /// Color puro e intensidad de un punto en el instante `t`.
-    fn led(&self, t: f64, unit: usize, ring: f32) -> (Color32, f32) {
+    fn led(&self, t: f64, part: Part, unit: usize, ring: f32) -> (Color32, f32) {
         if self.edit.effect == RgbEffect::Off {
             return (Color32::from_rgb(40, 46, 58), 0.0);
         }
-        let c = effects::color(&self.edit, &self.screen, unit, ring, t);
+        let c = effects::color(&self.edit, &self.screen, part, unit, ring, t);
         let peak = c.iter().copied().fold(0.0, f32::max);
         let [r, g, b] = c.map(|v| (v / peak.max(0.001) * 255.0) as u8);
         (Color32::from_rgb(r, g, b), peak * (self.edit.brightness as f32 / 100.0).max(0.08))
@@ -218,7 +218,7 @@ impl RgbState {
         if selected && self.edit.effect != RgbEffect::Off {
             for i in 0..12 {
                 let x = (i as f32 + 0.5) / 12.0;
-                let (c, k) = self.led(t, idx, x);
+                let (c, k) = self.led(t, Part::Ram, idx, x);
                 let at = pos2(egui::lerp(r.x_range(), 0.04 + x * 0.92), r.top() + r.height() * bar / 2.0);
                 radial_glow(p, at, Vec2::splat(r.width() * 0.24), light(c, 0.2 * k));
             }
@@ -234,7 +234,7 @@ impl RgbState {
         let cols = || (0..=60).map(|i| 0.005 + 0.99 * i as f32 / 60.0);
         let at = |x: f32, y: f32| r.min + vec2(x * r.width(), y * r.height());
         let mul = strip(Mesh::with_texture(tex), cols().map(|x| {
-            let (c, k) = self.led(t, idx, x);
+            let (c, k) = self.led(t, Part::Ram, idx, x);
             let c = if selected && k > 0.0 { tint(c, k, 1.0) } else { Color32::from_gray(90).gamma_multiply(fade) };
             [(at(x, top(x)), pos2(x, top(x)), c), (at(x, bar), pos2(x, bar), c)]
         }));
@@ -242,7 +242,7 @@ impl RgbState {
         if selected && self.edit.effect != RgbEffect::Off {
             let uv = egui::epaint::WHITE_UV;
             let add = strip(Mesh::default(), cols().map(|x| {
-                let (c, k) = self.led(t, idx, x);
+                let (c, k) = self.led(t, Part::Ram, idx, x);
                 [(at(x, top(x)), uv, light(c, 0.3 * k)), (at(x, bar), uv, light(c, 0.3 * k))]
             }));
             p.add(add);
@@ -254,7 +254,7 @@ impl RgbState {
     fn paint_fan(&self, p: &Painter, tex: TextureId, center: Pos2, size: f32, idx: usize, t: f64) {
         // La luz que rodea al ventilador es la media de sus LEDs.
         let (main, level) = (0..8).fold(([0.0; 3], 0.0f32), |(sum, k), i| {
-            let (c, l) = self.led(t, idx, i as f32 / 8.0);
+            let (c, l) = self.led(t, Part::Fan, idx, i as f32 / 8.0);
             let c = [c.r(), c.g(), c.b()].map(|v| v as f32 * l / 8.0);
             (std::array::from_fn(|n| sum[n] + c[n]), k + l / 8.0)
         });
@@ -282,13 +282,13 @@ impl RgbState {
             }))
         };
         let mul = ring(Mesh::with_texture(tex), true, &|a| {
-            let (c, k) = self.led(t, idx, a);
+            let (c, k) = self.led(t, Part::Fan, idx, a);
             if on { tint(c, k, 1.0) } else { Color32::from_gray(100) }
         });
         p.add(mul);
         if on {
             let add = ring(Mesh::default(), false, &|a| {
-                let (c, k) = self.led(t, idx, a);
+                let (c, k) = self.led(t, Part::Fan, idx, a);
                 light(c, 0.4 * k)
             });
             p.add(add);

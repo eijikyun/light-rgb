@@ -3,7 +3,8 @@
 
 use super::effects::{self, SECTORS, Sectors};
 use super::screen::Screen;
-use super::{Direct, RgbApplyParams, RgbEffect, fury};
+use super::fury::{self, Ram};
+use super::{Direct, RgbApplyParams, RgbEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -15,8 +16,8 @@ const FRAME: Duration = Duration::from_millis(50);
 const RETRY: Duration = Duration::from_secs(30);
 /// Un parón así solo ocurre al suspender el equipo, y entonces la placa olvida el modo.
 const SUSPENDED: Duration = Duration::from_secs(4);
-/// Tiempo sin tocar la RAM antes de cerrar PawnIO, que ocupa 6 MB.
-const KEEP_BUS: Duration = Duration::from_secs(10);
+/// Identificador de la RAM, que va por su cuenta.
+const RAM: &str = "fury:smbus";
 
 /// La RAM es lenta: sigue a la pantalla con un solo color y como mucho a este ritmo.
 const RAM_STEP: Duration = Duration::from_millis(350);
@@ -79,7 +80,7 @@ impl Engine {
 struct Slot {
     params: RgbApplyParams,
     direct: Option<Box<dyn Direct>>,
-    /// La RAM no admite `Direct`: se le cambia el color de vez en cuando.
+    /// La RAM no admite `Direct`: se le encarga lo que cambia y tarda lo que necesite.
     ram: bool,
     last: Vec<[u8; 3]>,
     retry_at: Instant,
@@ -135,7 +136,11 @@ struct Worker {
     /// Solo existe mientras alguna luz sigue a la pantalla.
     follow: Option<Box<Follow>>,
     shared: Arc<Mutex<Option<Sectors>>>,
-    bus_used: Option<Instant>,
+    ram: Ram,
+    /// Ya se comprobó que no hay RAM con luces.
+    no_ram: bool,
+    /// Luz de la mascota que está puesta.
+    light: Option<RgbApplyParams>,
 }
 
 impl Worker {
@@ -145,8 +150,6 @@ impl Worker {
         loop {
             let cmd = if !self.slots.is_empty() {
                 rx.recv_timeout(next.saturating_duration_since(Instant::now()))
-            } else if let Some(used) = self.bus_used {
-                rx.recv_timeout(KEEP_BUS.saturating_sub(used.elapsed()))
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
@@ -155,9 +158,11 @@ impl Worker {
                     let _ = reply.send(self.apply(id, params));
                 }
                 Ok(Cmd::Mood(light, excluded)) => {
-                    self.end_mood();
-                    if let Some(light) = light {
-                        self.start_mood(&light, &excluded);
+                    match light {
+                        // Otra expresión con la misma luz: que siga sin saltos.
+                        Some(l) if self.light.as_ref() == Some(&l) => {}
+                        Some(l) => self.start_mood(l, &excluded),
+                        None => self.end_mood(),
                     }
                 }
                 Ok(Cmd::Stop { lights_on, done }) => {
@@ -174,16 +179,12 @@ impl Worker {
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if self.bus_used.is_some_and(|t| t.elapsed() >= KEEP_BUS) {
-                fury::release();
-                self.bus_used = None;
-            }
         }
     }
 
     fn apply(&mut self, id: String, params: RgbApplyParams) -> Reply {
         self.mood.remove(&id);
-        let reply = self.set(id.clone(), params.clone());
+        let reply = self.set(id.clone(), params.clone(), true);
         if reply.is_ok() {
             self.base.insert(id, params);
         }
@@ -195,20 +196,30 @@ impl Worker {
         reply
     }
 
-    fn start_mood(&mut self, light: &RgbApplyParams, excluded: &[String]) {
+    fn start_mood(&mut self, light: RgbApplyParams, excluded: &[String]) {
+        // La mascota puede usar la RAM aunque nunca se le haya puesto un efecto: al acabar se apaga.
+        if !self.base.contains_key(RAM) && !self.no_ram && !excluded.iter().any(|id| id == RAM) {
+            self.no_ram = !fury::present();
+            self.ram.clear();
+            if !self.no_ram {
+                self.base.insert(RAM.into(), RgbApplyParams { effect: RgbEffect::Off, ..Default::default() });
+            }
+        }
         for (id, base) in self.base.clone() {
             if excluded.contains(&id) {
                 continue;
             }
             // La zona, el brillo y los LEDs son los que eligió el usuario.
             let params = RgbApplyParams { effect: light.effect, r: light.r, g: light.g, b: light.b, color2: light.color2, speed: light.speed, custom: None, ..base };
-            if self.set(id.clone(), params).is_ok() {
+            if self.set(id.clone(), params, false).is_ok() {
                 self.mood.insert(id);
             }
         }
+        self.light = Some(light);
     }
 
     fn end_mood(&mut self) {
+        self.light = None;
         for id in std::mem::take(&mut self.mood) {
             let Some(base) = self.base.get(&id).cloned() else { continue };
             if !base.effect.animated()
@@ -220,11 +231,12 @@ impl Worker {
                     continue;
                 }
             }
-            let _ = self.set(id, base);
+            let _ = self.set(id, base, false);
         }
     }
 
-    fn set(&mut self, id: String, params: RgbApplyParams) -> Reply {
+    /// Con `wait` en falso, la RAM se pone al día por su cuenta y no se sabe si lo consigue.
+    fn set(&mut self, id: String, params: RgbApplyParams, wait: bool) -> Reply {
         // Se reutiliza la conexión abierta: así cambiar de efecto no vuelve a recorrer los USB.
         let open = self.slots.remove(&id).and_then(|s| s.direct).or_else(|| self.parked.remove(&id));
         if params.effect.animated() {
@@ -241,15 +253,33 @@ impl Worker {
         } else if let Some(mut direct) = open {
             let _ = direct.leave();
         }
-        if id.starts_with("fury:") {
-            self.bus_used = Some(Instant::now());
+        if id == RAM {
+            if wait {
+                self.no_ram = false;
+                self.ram.clear();
+                if !fury::present() {
+                    return Err("No se detectaron módulos Kingston FURY DDR5".into());
+                }
+            }
+            let slot = Slot { params, direct: None, ram: true, last: Vec::new(), retry_at: Instant::now() };
+            if slot.params.drawn_on_ram() {
+                self.slots.insert(id, slot);
+                return Ok("Efecto animado en marcha".into());
+            }
+            if slot.params.effect == RgbEffect::Screen {
+                self.ram.effect(slot.params.clone());
+                self.slots.insert(id, slot);
+                return Ok("La RAM sigue la pantalla".into());
+            }
+            if !wait {
+                self.ram.effect(slot.params);
+                return Ok(String::new());
+            }
+            return super::apply_to_device(&id, &slot.params).map_err(|e| e.to_string());
         }
         let reply = super::apply_to_device(&id, &params).map_err(|e| e.to_string());
         if params.effect == RgbEffect::Screen && reply.is_ok() {
-            if !id.starts_with("fury:") {
-                return Err("Este aparato no puede seguir la pantalla".into());
-            }
-            self.slots.insert(id, Slot { params, direct: None, ram: true, last: Vec::new(), retry_at: Instant::now() });
+            return Err("Este aparato no puede seguir la pantalla".into());
         }
         reply
     }
@@ -264,7 +294,22 @@ impl Worker {
         let screen = self.follow.as_ref().map_or([[0.0; 3]; SECTORS], |f| f.shown);
         for (id, slot) in &mut self.slots {
             if slot.ram {
-                if Instant::now() < slot.retry_at {
+                if self.ram.failed() {
+                    slot.last.clear();
+                    slot.retry_at = Instant::now() + RETRY;
+                }
+                if Instant::now() < slot.retry_at || self.ram.busy() {
+                    continue;
+                }
+                let zone = slot.params.zone.clone();
+                if slot.params.effect != RgbEffect::Screen {
+                    let (mut leds, level) = effects::ram_frame(&slot.params, &screen, t);
+                    leds.push([level; 3]);
+                    if leds != slot.last {
+                        slot.last.clone_from(&leds);
+                        leds.pop();
+                        self.ram.leds(zone, leds, level);
+                    }
                     continue;
                 }
                 slot.retry_at = Instant::now() + RAM_STEP;
@@ -272,11 +317,8 @@ impl Worker {
                 let color = [0, 1, 2].map(|k| (mean(k) * 255.0) as u8);
                 let far = |a: &[u8; 3]| a.iter().zip(color).any(|(a, b)| a.abs_diff(b) >= RAM_MIN_CHANGE);
                 if slot.last.first().is_none_or(far) {
-                    if fury::recolor(slot.params.zone.as_deref(), color).is_err() {
-                        slot.retry_at = Instant::now() + RETRY;
-                    }
+                    self.ram.color(zone, color);
                     slot.last = vec![color];
-                    self.bus_used = Some(Instant::now());
                 }
                 continue;
             }
@@ -307,6 +349,10 @@ impl Worker {
     fn stop(&mut self, lights_on: bool) {
         self.end_mood();
         for (id, mut slot) in std::mem::take(&mut self.slots) {
+            if slot.ram && lights_on {
+                self.ram.clear();
+                let _ = super::apply_to_device(&id, &slot.params);
+            }
             if let Some(mut direct) = slot.direct.take()
                 && lights_on
             {
@@ -358,14 +404,14 @@ mod tests {
         w.apply(BOARD.into(), RgbApplyParams { effect: RgbEffect::Static, brightness: 60, ..Default::default() }).unwrap();
         let fixed = MsiDirect::open(BOARD).unwrap().raw_config().unwrap();
         for _ in 0..2 {
-            w.start_mood(&RgbApplyParams { effect: RgbEffect::DoubleSpin, r: 255, ..Default::default() }, &[]);
+            w.start_mood(RgbApplyParams { effect: RgbEffect::DoubleSpin, r: 255, ..Default::default() }, &[RAM.into()]);
             assert_eq!(w.slots[BOARD].params.brightness, 60);
             w.draw(1.0);
             w.end_mood();
             assert!(w.slots.is_empty() && w.parked.contains_key(BOARD));
             assert_eq!(MsiDirect::open(BOARD).unwrap().raw_config().unwrap(), fixed);
         }
-        w.start_mood(&RgbApplyParams::default(), &[BOARD.into()]);
+        w.start_mood(RgbApplyParams::default(), &[BOARD.into(), RAM.into()]);
         assert!(w.mood.is_empty(), "excluida");
         MsiDirect::open(BOARD).unwrap().restore(&before);
         eprintln!("pantalla: {:.2?}", shown);

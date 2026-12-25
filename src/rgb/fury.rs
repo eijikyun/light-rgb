@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use libloading::{Library, Symbol};
 use std::ffi::{CString, c_char, c_void};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -33,7 +33,22 @@ const FURY_REG_MODE_BASE_BLUE: u8 = 0x33;
 
 const FURY_BEGIN_TRANSFER: u8 = 0x53;
 const FURY_END_TRANSFER: u8 = 0x44;
-const FURY_STEP_DELAY: Duration = Duration::from_millis(5);
+const FURY_REG_LED: u8 = 0x50;
+/// Modo en el que la RAM espera un color por LED.
+const FURY_MODE_DIRECT: u8 = 0x10;
+/// Respiro entre dos registros del mismo módulo. Escribiéndole sin pausa, el controlador deja de
+/// identificarse bien: no bajarlo sin medirlo antes.
+const FURY_STEP_DELAY: Duration = Duration::from_millis(16);
+/// Dibujar la RAM LED a LED. Apagado hasta que `la_ram_guarda_lo_que_se_le_dibuja` pase en un equipo real;
+/// mientras tanto usa sus propios efectos.
+pub const LED_BY_LED: bool = false;
+/// Diferencia de color que no se nota y no merece una escritura.
+const SAME: u8 = 3;
+/// Tiempo sin tocar la RAM antes de cerrar PawnIO, que ocupa 6 MB.
+const KEEP_BUS: Duration = Duration::from_secs(10);
+/// LEDs de cada módulo.
+pub const MODULE_LEDS: usize = 12;
+pub const MAX_MODULES: usize = 8;
 
 type Handle = *mut c_void;
 type HResult = i32;
@@ -58,6 +73,36 @@ struct PawnIoSmbus {
     close_fn: FnPawnIoClose,
     cached_slots: Vec<u8>,
     cached_model: String,
+    /// Lo último que se envió LED a LED a cada módulo; vacío si la RAM va con sus propios efectos.
+    drawn: Vec<Drawn>,
+}
+
+struct Drawn {
+    addr: u8,
+    leds: [u8; MODULE_LEDS * 3],
+    brightness: u8,
+}
+
+/// Mientras exista, las esperas de Windows son de 1 ms y no de 16: PawnIO duerme una por cada dato.
+struct FineTimer;
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(ms: u32) -> u32;
+    fn timeEndPeriod(ms: u32) -> u32;
+}
+
+impl FineTimer {
+    fn new() -> Self {
+        unsafe { timeBeginPeriod(1) };
+        Self
+    }
+}
+
+impl Drop for FineTimer {
+    fn drop(&mut self) {
+        unsafe { timeEndPeriod(1) };
+    }
 }
 
 unsafe impl Send for PawnIoSmbus {}
@@ -110,6 +155,7 @@ impl PawnIoSmbus {
                 close_fn,
                 cached_slots: Vec::new(),
                 cached_model: String::new(),
+                drawn: Vec::new(),
             };
 
             let _ = bus.execute("ioctl_piix4_port_sel", &[0], 1);
@@ -183,7 +229,7 @@ impl PawnIoSmbus {
             if self.write_byte_data(addr, reg, val).is_ok() {
                 return true;
             }
-            thread::sleep(Duration::from_millis(5 * retry));
+            thread::sleep(FURY_STEP_DELAY * retry);
         }
         false
     }
@@ -197,13 +243,102 @@ impl PawnIoSmbus {
         addr.map_or_else(|| self.cached_slots.clone(), |a| vec![a])
     }
 
+    /// Escribe un registro en varios módulos y espera lo que necesitan.
+    fn write_all(&self, writes: impl Iterator<Item = (u8, u8, u8)>) -> Result<()> {
+        let mut any = false;
+        for (addr, reg, val) in writes {
+            if !self.fury_write_reg(addr, reg, val) {
+                bail!("La RAM dejó de responder");
+            }
+            any = true;
+        }
+        if any {
+            thread::sleep(FURY_STEP_DELAY);
+        }
+        Ok(())
+    }
+
+    /// Pone un color por LED escribiendo solo lo que cambia. `leds` lleva los módulos seguidos.
+    fn draw(&mut self, zone: Option<&str>, leds: &[[u8; 3]], brightness: u8) -> Result<()> {
+        let slots = self.slots(zone);
+        if slots.is_empty() {
+            bail!("No hay módulos de RAM");
+        }
+        let fresh = !self.drawn.iter().map(|d| d.addr).eq(slots.iter().copied());
+        let mut drawn = std::mem::take(&mut self.drawn);
+        if fresh {
+            drawn = slots.iter().map(|&addr| Drawn { addr, leds: [0; MODULE_LEDS * 3], brightness }).collect();
+        }
+        let wanted: Vec<&[u8]> = slots
+            .iter()
+            .map(|a| {
+                let module = self.cached_slots.iter().position(|s| s == a).unwrap_or(0) * MODULE_LEDS;
+                leds.get(module..module + MODULE_LEDS).map_or(&[][..], |l| l.as_flattened())
+            })
+            .collect();
+        let changes = |old: u8, new: u8| fresh || old.abs_diff(new) >= SAME || (new == 0 && old != 0);
+        let every = |reg: u8, val: u8| slots.iter().map(move |&a| (a, reg, val));
+        self.write_all(every(FURY_REG_APPLY, FURY_BEGIN_TRANSFER))?;
+        if fresh {
+            for (reg, val) in [
+                (FURY_REG_INDEX, 0),
+                (FURY_REG_NUM_SLOTS, 1),
+                (FURY_REG_MODE, FURY_MODE_DIRECT),
+                (FURY_REG_DIRECTION, 1),
+                (FURY_REG_DELAY, 0),
+                (FURY_REG_SPEED, 0),
+            ] {
+                self.write_all(every(reg, val))?;
+            }
+        }
+        for i in 0..MODULE_LEDS * 3 {
+            let writes = drawn.iter_mut().zip(&wanted).filter_map(|(d, w)| {
+                let new = *w.get(i)?;
+                changes(d.leds[i], new).then(|| {
+                    d.leds[i] = new;
+                    (d.addr, FURY_REG_LED + i as u8, new)
+                })
+            });
+            self.write_all(writes)?;
+        }
+        if fresh || drawn[0].brightness != brightness {
+            self.write_all(every(FURY_REG_BRIGHTNESS, brightness))?;
+            drawn.iter_mut().for_each(|d| d.brightness = brightness);
+        }
+        self.write_all(every(FURY_REG_APPLY, FURY_END_TRANSFER))?;
+        self.drawn = drawn;
+        Ok(())
+    }
+
+    /// Pasa la RAM a uno de sus efectos.
+    fn effect(&mut self, params: &RgbApplyParams) -> Result<String> {
+        if self.cached_slots.is_empty() {
+            self.rescan_slots();
+        }
+        let slots = self.slots(params.zone.as_deref());
+        if slots.is_empty() {
+            bail!("No se detectaron módulos Kingston FURY DDR5");
+        }
+        self.drawn.clear();
+        for (reg, val) in ram_steps(params) {
+            self.write_all(slots.iter().map(|&a| (a, reg, val)))?;
+        }
+        Ok(format!("{}× {}", slots.len(), self.cached_model))
+    }
+
     fn rescan_slots(&mut self) {
         let mut found = Vec::new();
         let mut model_code: Option<u8> = None;
 
         for offset in 0..8u8 {
             let addr = FURY_BASE_ADDR_DDR5 + offset;
-            if let Ok(word) = self.read_word_data(addr, FURY_REG_MODEL) {
+            // Recién usado, el controlador puede no contestar a la primera.
+            let read = || self.read_word_data(addr, FURY_REG_MODEL);
+            let word = read().or_else(|_| {
+                thread::sleep(FURY_STEP_DELAY);
+                read()
+            });
+            if let Ok(word) = word {
                 let m = ((word >> 8) & 0xFF) as u8;
                 if matches!(m, 0x10 | 0x11 | 0x12 | 0x15) {
                     found.push(addr);
@@ -240,6 +375,7 @@ where
             bus.rescan_slots();
         }
     }
+    let _timer = FineTimer::new();
     f(guard.as_mut().unwrap())
 }
 
@@ -294,7 +430,7 @@ pub fn read_current_state() -> Option<RgbApplyParams> {
 }
 
 /// Animación propia de la RAM más parecida a cada efecto, como lista de registros y valores.
-/// Escribir en la RAM es lento, así que nunca se anima cuadro a cuadro.
+/// Son los que mejor se ven en la RAM; solo se dibuja a mano lo que ella no sabe hacer.
 fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
     use RgbEffect::*;
     let (c1, c2, black) = (p.color(), p.color2, [0; 3]);
@@ -358,25 +494,107 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
     steps
 }
 
-/// Cambia solo el color, con la RAM ya en un color fijo. Son cinco registros en vez de trece.
-pub fn recolor(zone: Option<&str>, c: [u8; 3]) -> Result<()> {
-    with_bus(false, |bus| {
-        let steps = [
-            (FURY_REG_APPLY, FURY_BEGIN_TRANSFER),
-            (FURY_REG_MODE_BASE_RED, c[0]),
-            (FURY_REG_MODE_BASE_GREEN, c[1]),
-            (FURY_REG_MODE_BASE_BLUE, c[2]),
-            (FURY_REG_APPLY, FURY_END_TRANSFER),
-        ];
-        let slots = bus.slots(zone);
-        for (reg, val) in steps {
-            if !slots.iter().all(|&addr| bus.fury_write_reg(addr, reg, val)) {
-                bail!("La RAM dejó de responder");
-            }
-            thread::sleep(FURY_STEP_DELAY);
+/// Trabajo para el hilo de la RAM.
+enum Job {
+    Effect(RgbApplyParams),
+    /// Solo cambia el color, con la RAM ya en un color fijo: cinco registros en vez de trece.
+    Color(Option<String>, [u8; 3]),
+    /// Un color por LED, con los módulos seguidos, y el brillo.
+    Leds(Option<String>, Vec<[u8; 3]>, u8),
+}
+
+#[derive(Default)]
+struct Desk {
+    job: Option<Job>,
+    busy: bool,
+    failed: bool,
+    running: bool,
+}
+
+/// La RAM tarda, así que se le habla desde su propio hilo: los ventiladores no esperan por ella. Solo se
+/// guarda el último encargo; si llega otro antes de empezarlo, lo sustituye.
+#[derive(Default)]
+pub struct Ram {
+    desk: Arc<(Mutex<Desk>, Condvar)>,
+}
+
+impl Ram {
+    pub fn effect(&self, params: RgbApplyParams) {
+        self.post(Some(Job::Effect(params)));
+    }
+
+    pub fn color(&self, zone: Option<String>, color: [u8; 3]) {
+        self.post(Some(Job::Color(zone, color)));
+    }
+
+    pub fn leds(&self, zone: Option<String>, leds: Vec<[u8; 3]>, brightness: u8) {
+        self.post(Some(Job::Leds(zone, leds, brightness)));
+    }
+
+    /// Olvida lo pendiente y, si nadie más usa la RAM, cierra PawnIO al cabo de un rato.
+    pub fn clear(&self) {
+        self.post(None);
+    }
+
+    pub fn busy(&self) -> bool {
+        let desk = self.desk.0.lock().unwrap();
+        desk.busy || desk.job.is_some()
+    }
+
+    /// Si falló el último encargo. Preguntarlo lo olvida.
+    pub fn failed(&self) -> bool {
+        std::mem::take(&mut self.desk.0.lock().unwrap().failed)
+    }
+
+    fn post(&self, job: Option<Job>) {
+        let mut desk = self.desk.0.lock().unwrap();
+        desk.job = job;
+        if !std::mem::replace(&mut desk.running, true) {
+            let shared = Arc::clone(&self.desk);
+            thread::spawn(move || serve(&shared));
         }
-        Ok(())
-    })
+        self.desk.1.notify_one();
+    }
+}
+
+fn serve((desk, bell): &(Mutex<Desk>, Condvar)) {
+    loop {
+        let (mut d, wait) = bell.wait_timeout_while(desk.lock().unwrap(), KEEP_BUS, |d| d.job.is_none()).unwrap();
+        if wait.timed_out() && d.job.is_none() {
+            // Sin encargos no hace falta ni el hilo.
+            d.running = false;
+            drop(d);
+            return release();
+        }
+        d.busy = true;
+        drop(d);
+        // El encargo se recoge ya con la RAM reservada: así uno viejo nunca pisa a otro posterior.
+        let result = with_bus(false, |bus| match desk.lock().unwrap().job.take() {
+            Some(Job::Effect(p)) => bus.effect(&p).map(drop),
+            Some(Job::Leds(zone, leds, brightness)) => bus.draw(zone.as_deref(), &leds, brightness),
+            Some(Job::Color(zone, c)) => {
+                let slots = bus.slots(zone.as_deref());
+                let colors = (0..3).map(|k| (FURY_REG_MODE_BASE_RED + k as u8, c[k]));
+                let begin = (FURY_REG_APPLY, FURY_BEGIN_TRANSFER);
+                for (reg, val) in [begin].into_iter().chain(colors).chain([(FURY_REG_APPLY, FURY_END_TRANSFER)]) {
+                    bus.write_all(slots.iter().map(|&a| (a, reg, val)))?;
+                }
+                Ok(())
+            }
+            None => Ok(()),
+        });
+        let mut d = desk.lock().unwrap();
+        d.busy = false;
+        if result.is_err() {
+            d.job = None;
+            d.failed = true;
+        }
+    }
+}
+
+/// Hay módulos que se pueden manejar.
+pub fn present() -> bool {
+    with_bus(false, |bus| Ok(!bus.cached_slots.is_empty())).unwrap_or(false)
 }
 
 pub struct FuryRamBackend;
@@ -411,39 +629,67 @@ impl RgbBackend for FuryRamBackend {
     }
 
     fn apply(&self, _device_id: &str, params: &RgbApplyParams) -> Result<String> {
-        with_bus(false, |bus| {
+        with_bus(false, |bus| bus.effect(params))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rgb::effects::{SECTORS, ram_frame};
+    use std::time::Instant;
+
+    /// Dibuja la carga unos segundos, relee los LEDs y comprueba que no se ha tocado nada más.
+    /// Necesita permisos de administrador; el resultado va al archivo de la variable `SALIDA`.
+    #[test]
+    #[ignore = "cambia las luces de la RAM de este PC"]
+    fn la_ram_guarda_lo_que_se_le_dibuja() {
+        let mut out = String::new();
+        let mut run = |bus: &mut PawnIoSmbus| -> Result<bool> {
+            out += &format!("módulos: {:x?}\n", bus.cached_slots);
+            // Sin identificar no se escribe nada: podría estar en mal estado.
             if bus.cached_slots.is_empty() {
-                bus.rescan_slots();
+                bail!("ningún módulo se identifica");
             }
-            if bus.cached_slots.is_empty() {
-                bail!("No se detectaron módulos Kingston FURY DDR5");
+            let read = |bus: &PawnIoSmbus, a: u8, reg: u8| {
+                (0..4).find_map(|_| {
+                    thread::sleep(Duration::from_millis(20));
+                    bus.read_word_data(a, reg).ok().map(|w| (w >> 8) as u8)
+                })
+            };
+            let ids = |bus: &PawnIoSmbus| -> Vec<Option<u8>> {
+                bus.cached_slots.iter().flat_map(|&a| (1..8).map(move |r| (a, r))).map(|(a, r)| read(bus, a, r)).collect()
+            };
+            bus.write_all(bus.cached_slots.iter().map(|&a| (a, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)))?;
+            let before = ids(bus);
+            let p = RgbApplyParams { effect: RgbEffect::Fill, r: 255, g: 40, b: 0, brightness: 60, ..Default::default() };
+            let (start, mut n, mut worst) = (Instant::now(), 0, Duration::ZERO);
+            while start.elapsed() < Duration::from_secs(12) {
+                let t = Instant::now();
+                let (leds, level) = ram_frame(&p, &[[0.0; 3]; SECTORS], start.elapsed().as_secs_f64());
+                bus.draw(None, &leds, level)?;
+                n += 1;
+                worst = worst.max(t.elapsed());
+                thread::sleep(Duration::from_millis(50).saturating_sub(t.elapsed()));
             }
-
-            let target_slots = bus.slots(params.zone.as_deref());
-            let steps = ram_steps(params);
-
-            let mut ok_counts = vec![0usize; target_slots.len()];
-            for &(reg, val) in &steps {
-                for (i, &addr) in target_slots.iter().enumerate() {
-                    if bus.fury_write_reg(addr, reg, val) {
-                        ok_counts[i] += 1;
-                    }
-                }
-                thread::sleep(FURY_STEP_DELAY);
+            out += &format!("{:.1} cuadros/s, el peor tarda {worst:?}\n", n as f32 / 12.0);
+            let leds: Vec<[u8; 3]> = (0..24).map(|i| [i * 9 + 5, 250 - i * 8, i * 3 + 90]).collect();
+            bus.draw(None, &leds, 60)?;
+            bus.write_all(bus.cached_slots.iter().map(|&a| (a, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)))?;
+            let mut same = 0;
+            for (m, &a) in bus.cached_slots.iter().enumerate() {
+                let got: Vec<_> = (0..36u8).map(|i| read(bus, a, FURY_REG_LED + i)).collect();
+                same += got.iter().zip(leds[m * 12..].as_flattened()).filter(|(g, w)| **g == Some(**w)).count();
+                out += &format!("{a:x}: {got:?}\n");
             }
-
-            let summary = target_slots
-                .iter()
-                .zip(ok_counts.iter())
-                .map(|(a, c)| format!("0x{a:02X}:{c}/{}", steps.len()))
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            Ok(format!(
-                "{}× {} [{summary}]",
-                target_slots.len(),
-                bus.cached_model
-            ))
-        })
+            let after = ids(bus);
+            out += &format!("LEDs iguales: {same}/{}\nidentidad antes  {before:x?}\nidentidad después {after:x?}\n", bus.cached_slots.len() * 36);
+            bus.effect(&RgbApplyParams { effect: RgbEffect::Off, ..Default::default() })?;
+            Ok(before == after && same == bus.cached_slots.len() * 36)
+        };
+        let ok = with_bus(false, &mut run);
+        out += &format!("{ok:?}\n");
+        std::fs::write(std::env::var("SALIDA").unwrap(), &out).unwrap();
+        assert!(ok.unwrap(), "{out}");
     }
 }

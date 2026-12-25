@@ -1,6 +1,7 @@
 //! Efectos que calcula el programa, LED a LED. La vista previa de la ventana y los LEDs de verdad
 //! usan estas mismas cuentas.
 
+use super::fury::{MAX_MODULES, MODULE_LEDS};
 use super::{CustomEffect, Motion, RgbApplyParams, RgbEffect};
 use std::f32::consts::TAU;
 
@@ -16,6 +17,13 @@ pub type Sectors = [Rgb; SECTORS];
 /// Lo que enseña la vista previa si no se está siguiendo la pantalla.
 pub fn sample_screen(t: f64) -> Sectors {
     std::array::from_fn(|i| dim(hue(0.5 + 0.35 * swing(i as f32 / SECTORS as f32 + turn(t, 0.05))), 0.9))
+}
+
+/// Dónde está el LED: la RAM es una barra y el ventilador un anillo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Ram,
+    Fan,
 }
 
 fn rgb(c: [u8; 3]) -> Rgb {
@@ -108,12 +116,32 @@ fn custom(c: &CustomEffect, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
     }
 }
 
-/// Color de un punto, sin aplicar el brillo. `ring` va de 0 a 1 alrededor del ventilador número `unit`.
-pub fn color(p: &RgbApplyParams, screen: &Sectors, unit: usize, ring: f32, t: f64) -> Rgb {
+/// Tiempo del efecto según su velocidad.
+fn pace(p: &RgbApplyParams, part: Part, t: f64) -> f64 {
+    // La RAM cambia menos veces por segundo: llenándose más despacio se ve continuo.
+    let slow = if part == Part::Ram && p.effect == RgbEffect::Fill { 0.65 } else { 1.0 };
+    t * slow * [0.6, 1.15, 2.0][p.speed.min(2) as usize]
+}
+
+/// Parte del brillo que sube y baja igual en todos los LEDs. Va separada porque en la RAM es un solo dato.
+fn pulse(p: &RgbApplyParams, t: f64) -> f32 {
+    match p.effect {
+        RgbEffect::Fill => ((1.0 - turn(t, 0.3)) / 0.2).min(1.0),
+        _ => 1.0,
+    }
+}
+
+/// Color de un punto, sin aplicar el brillo. `ring` va de 0 a 1 alrededor del ventilador número `unit`,
+/// o a lo largo de ese módulo de RAM.
+pub fn color(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f32, t: f64) -> Rgb {
+    let t = pace(p, part, t);
+    dim(shape(p, screen, unit, ring, t), pulse(p, t))
+}
+
+fn shape(p: &RgbApplyParams, screen: &Sectors, unit: usize, ring: f32, t: f64) -> Rgb {
     let ring = if p.reverse { 1.0 - ring } else { ring };
     let (c1, c2) = (rgb([p.r, p.g, p.b]), rgb(p.color2));
     let led = (unit * 64 + (ring * p.leds.max(1) as f32) as usize) as u32;
-    let t = t * [0.6, 1.15, 2.0][p.speed.min(2) as usize];
     match p.effect {
         RgbEffect::Off => [0.0; 3],
         RgbEffect::Static => c1,
@@ -140,8 +168,7 @@ pub fn color(p: &RgbApplyParams, screen: &Sectors, unit: usize, ring: f32, t: f6
         RgbEffect::Fill => {
             // Se llena, espera un poco y se apaga entero.
             let x = turn(t, 0.3);
-            let edge = ((x / 0.65 * 1.1 - ring) / 0.1).clamp(0.0, 1.0);
-            dim(c1, edge * ((1.0 - x) / 0.2).min(1.0))
+            dim(c1, ((x / 0.65 * 1.1 - ring) / 0.1).clamp(0.0, 1.0))
         }
         RgbEffect::Alternate => if (ring < 0.5) == (turn(t, 0.9) < 0.5) { c1 } else { c2 },
         RgbEffect::Twinkle => {
@@ -180,8 +207,18 @@ pub fn frame(p: &RgbApplyParams, screen: &Sectors, t: f64, out: &mut Vec<[u8; 3]
     out.clear();
     out.extend((0..LEDS).map(|i| {
         let ring = (i % per_fan) as f32 / per_fan as f32;
-        color(p, screen, i / per_fan, ring, t).map(|v| (v * level * 255.0).round() as u8)
+        color(p, screen, Part::Fan, i / per_fan, ring, t).map(|v| (v * level * 255.0).round() as u8)
     }));
+}
+
+/// Lo mismo para la RAM, que recibe aparte el brillo.
+pub fn ram_frame(p: &RgbApplyParams, screen: &Sectors, t: f64) -> (Vec<[u8; 3]>, u8) {
+    let t = pace(p, Part::Ram, t);
+    let leds = (0..MAX_MODULES * MODULE_LEDS).map(|i| {
+        let ring = ((i % MODULE_LEDS) as f32 + 0.5) / MODULE_LEDS as f32;
+        shape(p, screen, i / MODULE_LEDS, ring, t).map(|v| (v * 255.0).round() as u8)
+    });
+    (leds.collect(), (p.brightness.min(100) as f32 * pulse(p, t)).round() as u8)
 }
 
 #[cfg(test)]
@@ -196,7 +233,7 @@ mod tests {
             let p = RgbApplyParams { effect, ..Default::default() };
             let mut seen = std::collections::HashSet::new();
             for i in 0..400 {
-                let c = color(&p, &DARK, i % 5, (i % 13) as f32 / 13.0, 1e6 + i as f64 * 0.05);
+                let c = color(&p, &DARK, Part::Fan, i % 5, (i % 13) as f32 / 13.0, 1e6 + i as f64 * 0.05);
                 assert!(c.iter().all(|v| (-1e-4..=1.0001).contains(v)), "{effect:?}: {c:?}");
                 let mut leds = Vec::new();
                 frame(&p, &DARK, 1e6 + i as f64 * 0.05, &mut leds);
@@ -227,6 +264,20 @@ mod tests {
         }
         let hard = look(Motion::Fade, false, &[[255, 0, 0], [0, 0, 255]]);
         assert!(hard.iter().all(|c| *c == [255, 0, 0] || *c == [0, 0, 255]), "sin mezcla");
+    }
+
+    #[test]
+    fn la_ram_se_llena_poco_a_poco() {
+        let p = RgbApplyParams { effect: RgbEffect::Fill, r: 255, g: 0, b: 0, brightness: 80, ..Default::default() };
+        let lap = 1.0 / (0.3 * 0.65 * 1.15);
+        let frames: Vec<_> = (0..200).map(|i| ram_frame(&p, &DARK, lap * i as f64 / 200.0)).collect();
+        for pair in frames.windows(2) {
+            let changed = pair[0].0[..MODULE_LEDS].iter().zip(&pair[1].0).filter(|(a, b)| a != b).count();
+            assert!(changed <= 2, "pocos datos por cuadro: {changed}");
+            assert!(pair[0].0.iter().zip(&pair[1].0).all(|(a, b)| a[0] <= b[0]), "nunca retrocede");
+        }
+        assert!(frames[130].0.iter().all(|c| *c == [255, 0, 0]) && frames[100].1 == 80, "llena y a su brillo");
+        assert!(frames[199].1 < 5, "se apaga con el brillo");
     }
 
     #[test]

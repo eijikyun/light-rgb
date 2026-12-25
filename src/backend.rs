@@ -523,8 +523,8 @@ impl Backend {
 
     fn rgb_states(&self) -> HashMap<String, RgbApplyParams> {
         let mut map = self.profile().rgb;
-        // Los efectos nuevos no se distinguen leyendo la RAM: manda lo guardado.
-        if map.get("fury:smbus").is_some_and(|p| p.effect.animated()) {
+        // Leyendo la RAM no se distinguen todos los efectos y puede llevar el de la mascota: manda lo guardado.
+        if map.contains_key("fury:smbus") {
             return map;
         }
         if let Some(live) = rgb::fury::read_current_state() {

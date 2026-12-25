@@ -126,7 +126,7 @@ fn default_leds() -> u8 {
     8
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RgbApplyParams {
     pub zone: Option<String>,
     pub effect: RgbEffect,
@@ -186,6 +186,11 @@ pub trait RgbBackend: Send + Sync {
 impl RgbApplyParams {
     pub fn color(&self) -> [u8; 3] {
         [self.r, self.g, self.b]
+    }
+
+    /// La RAM no lo sabe hacer bien sola y se le dibuja LED a LED. El resto lo hace ella, más fluido.
+    pub fn drawn_on_ram(&self) -> bool {
+        fury::LED_BY_LED && self.effect == RgbEffect::Fill
     }
 
     pub fn set_color(&mut self, c: [u8; 3]) {
