@@ -121,7 +121,7 @@ fn capturas_pantalla() {
 #[test]
 fn capturas_mascota() {
     let _gpu = gpu();
-    let (mut h, tx) = open([1180.0, 1040.0], true);
+    let (mut h, tx) = open([1180.0, 1240.0], true);
     h.state_mut().lcd.set_mode(Mode::Pet);
     for (text, user) in [("¿Qué tal?", true), ("¡Miau! Muy bien, con ganas de jugar un rato contigo.", false)] {
         tx.send(UiEvent::Chat { text: text.into(), user }).unwrap();
@@ -130,6 +130,19 @@ fn capturas_mascota() {
     click(&mut h, "Desactivar la IA");
     assert!(h.state().backend.profile().pet.no_ai, "se guarda");
     assert!(h.query_by_label("Enviar").is_none(), "se esconde el chat");
+    click(&mut h, "Activar Feliz");
+    let on = |h: &Harness<'_, App>| h.state().backend.profile().pet.active_pet().actions.iter().find(|a| a.id == "happy").unwrap().enabled;
+    assert!(!on(&h), "se apaga y se guarda");
+    let game = |id: &str, name: &str| crate::config::PetAction {
+        id: id.into(), name: name.into(), emotion: "gaming".into(), sprite_path: None, app_only: true, app_match: "arc raiders".into(), enabled: true,
+    };
+    h.state_mut().active_pet_mut().actions.extend([game("a", "Escaneo"), game("b", "Sigilo")]);
+    h.run_steps(3);
+    assert!(h.query_by_label("Sigilo").is_none(), "plegado");
+    click(&mut h, "Arc Raiders (2 de 2)");
+    h.run_steps(20);
+    click(&mut h, "Activar Sigilo");
+    assert!(h.query_by_label("Arc Raiders (1 de 2)").is_some());
     click(&mut h, "Luces de la mascota");
     h.run_steps(3);
     click(&mut h, "Memoria RAM");

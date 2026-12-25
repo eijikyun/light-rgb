@@ -139,6 +139,8 @@ struct PetInner {
     mood_candidates: Vec<Face>,
     /// Expresiones de juego que no son de ninguno en concreto.
     game_faces: Vec<Face>,
+    /// Expresiones que el usuario ha apagado del todo.
+    off: Vec<PetEmotion>,
     next_mood_at: Instant,
     detect_games: bool,
     builtin_kind: String,
@@ -239,8 +241,15 @@ fn first_person_mood_phrase(emo: PetEmotion) -> &'static str {
     }
 }
 
+/// Expresiones con todas sus acciones apagadas.
+fn build_off(active: &crate::config::PetProfile) -> Vec<PetEmotion> {
+    let emotion = |a: &crate::config::PetAction| PetEmotion::from_str_loose(&a.emotion);
+    let on: Vec<_> = active.actions.iter().filter(|a| a.is_on()).map(emotion).collect();
+    active.actions.iter().map(emotion).filter(|e| !on.contains(e)).collect()
+}
+
 fn build_game_faces(active: &crate::config::PetProfile) -> Vec<Face> {
-    let actions = active.actions.iter().filter(|a| !a.app_only);
+    let actions = active.actions.iter().filter(|a| !a.app_only && a.is_on());
     let faces = actions.map(|a| (PetEmotion::from_str_loose(&a.emotion), a.sprite_path.clone().filter(|s| !s.trim().is_empty())));
     faces.filter(|(emo, _)| matches!(emo, PetEmotion::Minecraft | PetEmotion::Gaming)).collect()
 }
@@ -250,7 +259,7 @@ fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<Face> {
     let mut out = Vec::new();
     for a in &active.actions {
         // Excluir estrictamente acciones ligadas a aplicaciones
-        if a.app_only {
+        if a.app_only || !a.is_on() {
             continue;
         }
         let emo = PetEmotion::from_str_loose(&a.emotion);
@@ -269,7 +278,10 @@ fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<Face> {
 fn build_maps_from_pet(active: &crate::config::PetProfile) -> (HashMap<String, String>, Vec<PetAppRule>) {
     let mut sprites = active.custom_sprites.clone();
     let mut rules = Vec::new();
-    for a in &active.actions {
+    for emotion in build_off(active) {
+        sprites.remove(emotion.key_name());
+    }
+    for a in active.actions.iter().filter(|a| a.is_on()) {
         if let Some(ref sp) = a.sprite_path {
             if !sp.trim().is_empty() && !a.app_only {
                 sprites.insert(a.emotion.to_lowercase(), sp.clone());
@@ -284,7 +296,7 @@ fn build_maps_from_pet(active: &crate::config::PetProfile) -> (HashMap<String, S
             });
         }
     }
-    if rules.is_empty() && !active.app_rules.is_empty() {
+    if !active.actions.iter().any(|a| a.app_only) {
         rules = active.app_rules.clone();
     }
     (sprites, rules)
@@ -304,6 +316,7 @@ impl PetController {
                 random_moods: cfg.random_moods,
                 mood_candidates,
                 game_faces: build_game_faces(&active),
+                off: build_off(&active),
                 next_mood_at: Instant::now() + if cfg.no_ai { quiet_gap() } else { next_random_mood_interval() },
                 detect_games: cfg.detect_games,
                 builtin_kind: active.builtin_kind.clone(),
@@ -366,6 +379,7 @@ impl PetController {
             }
             g.mood_candidates = mood_candidates;
             g.game_faces = build_game_faces(&active);
+            g.off = build_off(&active);
             g.builtin_kind = active.builtin_kind;
             g.custom_sprites = custom_sprites;
             g.app_rules = app_rules;
@@ -511,7 +525,9 @@ impl PetController {
 
     /// Activa un movimiento/expresión temporal que luego vuelve orgánicamente a la posición de descanso.
     pub fn trigger_emotion(&self, emotion: PetEmotion, duration: Duration) {
-        self.trigger_emotion_with_sprite(emotion, None, duration);
+        if !self.inner.lock().is_ok_and(|g| g.off.contains(&emotion)) {
+            self.trigger_emotion_with_sprite(emotion, None, duration);
+        }
     }
 
     pub fn trigger_emotion_with_sprite(
@@ -534,6 +550,8 @@ impl PetController {
     /// Programa que está abierto ahora, con sus expresiones; si no tiene propias, las generales de juego.
     pub fn update_detected(&self, detected: Option<(PetEmotion, String, Vec<Face>)>) {
         let Ok(mut g) = self.inner.lock() else { return };
+        // Sin ninguna expresión encendida para ese juego, como si no estuviera.
+        let detected = detected.filter(|(emotion, _, faces)| !faces.is_empty() || !g.off.contains(emotion));
         let Some((emotion, name, mut faces)) = detected else {
             if g.playing.take().is_some() {
                 // La expresión del juego puede durar mucho: al cerrarlo se acaba.
@@ -2463,6 +2481,30 @@ mod tests {
         cfg.random_moods = false;
         pet.apply_config(&cfg);
         assert!(pet.current_target().0 == PetEmotion::Gaming, "con IA sigue como siempre");
+    }
+
+    #[test]
+    fn una_expresion_apagada_no_sale_sola() {
+        let mut cfg = PetConfig::default();
+        cfg.ensure_valid();
+        cfg.no_ai = true;
+        for a in &mut cfg.pets[0].actions {
+            a.enabled = a.emotion == "love";
+        }
+        let pet = PetController::new(&cfg);
+        for _ in 0..20 {
+            pet.inner.lock().unwrap().next_mood_at = Instant::now();
+            pet.tick_random_mood();
+            assert!(pet.current_target().0 == PetEmotion::Love, "solo queda una");
+            pet.inner.lock().unwrap().reaction = None;
+        }
+        pet.trigger_emotion(PetEmotion::Happy, Duration::from_secs(5));
+        pet.update_detected(Some((PetEmotion::Minecraft, "Minecraft".into(), Vec::new())));
+        assert!(pet.current_target().0 == PetEmotion::Sleep, "ni a petición de la IA ni por un juego");
+        cfg.pets[0].actions.iter_mut().for_each(|a| a.enabled = true);
+        pet.apply_config(&cfg);
+        pet.update_detected(Some((PetEmotion::Minecraft, "Minecraft".into(), Vec::new())));
+        assert!(pet.current_target().0 != PetEmotion::Sleep, "encendida vuelve a salir");
     }
 
     #[test]

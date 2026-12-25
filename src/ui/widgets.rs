@@ -370,6 +370,26 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     resp
 }
 
+/// Interruptor pequeño en un sitio fijo, para dentro de otro control.
+pub fn mini_switch(ui: &mut Ui, id: egui::Id, on: &mut bool, label: &str, center: Pos2) -> bool {
+    let rect = Rect::from_center_size(center, vec2(28.0, 15.0));
+    let resp = ui.interact(rect.expand(3.0), id, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, label));
+    let t = ui.ctx().animate_bool(id, *on);
+    let p = ui.painter();
+    p.rect_filled(rect, 7.5, WELL);
+    gradient_rect(p, rect, 7.5, |x| alpha(brand(x), t * 0.85));
+    let hot = resp.hovered() || resp.has_focus();
+    p.rect_stroke(rect, 7.5, Stroke::new(1.0, if hot { CYAN } else { BORDER_STRONG }), StrokeKind::Inside);
+    p.circle_filled(pos2(egui::lerp(rect.left() + 7.5..=rect.right() - 7.5, t), center.y), 4.5, mix(MUTED, Color32::WHITE, t));
+    let clicked = resp.clicked();
+    resp.on_hover_text(if *on { "Encendida: sale sola" } else { "Apagada: no sale sola" });
+    clicked
+}
+
 /// Reparte el ancho disponible en dos columnas iguales.
 pub fn half_width(ui: &Ui) -> f32 {
     ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).floor()

@@ -96,6 +96,16 @@ pub struct PetAction {
     pub app_only: bool,
     #[serde(default)]
     pub app_match: String,
+    /// Apagada no sale sola, pero se conserva.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl PetAction {
+    /// El reposo no se puede apagar: es a donde vuelven todas.
+    pub fn is_on(&self) -> bool {
+        self.enabled || self.emotion == "sleep"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +155,7 @@ pub fn default_pet_actions(
             sprite_path: sprites.get(*emo).cloned(),
             app_only: false,
             app_match: String::new(),
+            enabled: true,
         })
         .collect();
 
@@ -156,6 +167,7 @@ pub fn default_pet_actions(
             sprite_path: r.sprite_path.clone(),
             app_only: true,
             app_match: r.match_text.clone(),
+            enabled: true,
         });
     }
     actions

@@ -239,7 +239,7 @@ impl App {
             self.backend.set_voice_hotkey(self.pet.voice_wake && !self.pet.no_ai);
         }
         if self.pet.no_ai {
-            note(ui, "Reacciona a los programas que abres y cambia de cara cada 20 a 60 segundos. Sin chat, voz, frases ni recordatorios.");
+            note(ui, "Reacciona a los programas que abres y cambia de cara cada 20 a 60 segundos; jugando, con expresiones más largas y seguidas. Sin chat, voz, frases ni recordatorios.");
         } else {
             self.chat(ui);
         }
@@ -517,6 +517,25 @@ impl App {
 
         let cat = is_cat(self.active_pet());
         let actions = self.active_pet().actions.clone();
+        let (apps, general): (Vec<_>, Vec<_>) = actions.into_iter().partition(|a| a.app_only);
+        self.action_grid(ui, &general, cat);
+        // Cada programa con su repertorio, plegado para que la lista no se haga eterna.
+        let mut names: Vec<String> = Vec::new();
+        for a in &apps {
+            let name = a.app_match.trim().to_lowercase();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        for name in names {
+            let group: Vec<_> = apps.iter().filter(|a| a.app_match.trim().to_lowercase() == name).cloned().collect();
+            let on = group.iter().filter(|a| a.is_on()).count();
+            let title = RichText::new(format!("{} ({on} de {})", title_case(&name), group.len())).font(semibold(12.5));
+            egui::CollapsingHeader::new(title).id_salt(&name).show_unindented(ui, |ui| self.action_grid(ui, &group, cat));
+        }
+    }
+
+    fn action_grid(&mut self, ui: &mut Ui, actions: &[PetAction], cat: bool) {
         let w = half_width(ui);
         for row in actions.chunks(2) {
             ui.horizontal(|ui| {
@@ -530,19 +549,32 @@ impl App {
     fn action_button(&mut self, ui: &mut Ui, act: &PetAction, w: f32, cat: bool) {
         let ready = cat || has_text(&act.sprite_path).is_some();
         let deleting = self.pet_ui.deleting;
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 50.0), Sense::click());
         tile_background(ui.painter(), rect, &resp, false);
         if deleting {
             ui.painter().rect_stroke(rect, RADIUS, Stroke::new(1.0, alpha(DANGER, 0.6)), StrokeKind::Inside);
         }
-        let thumb = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(24.0));
+        let thumb = Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), Vec2::splat(32.0));
         paint_thumb(ui.painter(), &mut self.images, thumb, action_key(cat, &act.sprite_path, &act.emotion));
-        let color = if ready { TEXT } else { MUTED };
-        let g = elided(ui.painter(), &act.name, FontId::proportional(12.0), color, w - 70.0);
-        ui.painter().galley(pos2(thumb.right() + 7.0, rect.center().y - g.size().y / 2.0), g, color);
+        let color = if ready && act.is_on() { TEXT } else { MUTED };
+        if !act.is_on() {
+            ui.painter().rect_filled(thumb, 5, alpha(WELL, 0.65));
+        }
+        let g = elided(ui.painter(), &act.name, FontId::proportional(12.0), color, rect.right() - thumb.right() - 14.0);
+        let rest = act.emotion == "sleep";
+        let y = if rest { rect.center().y - g.size().y / 2.0 } else { rect.top() + 7.0 };
+        ui.painter().galley(pos2(thumb.right() + 7.0, y), g, color);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &act.name));
 
-        let side = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(26.0));
+        let mut on = act.enabled;
+        let at = pos2(thumb.right() + 21.0, rect.bottom() - 14.0);
+        if !rest && mini_switch(ui, resp.id.with("activa"), &mut on, &format!("Activar {}", act.name), at) {
+            if let Some(a) = self.active_pet_mut().actions.iter_mut().find(|a| a.id == act.id) {
+                a.enabled = on;
+            }
+            self.pet_dirty = true;
+        }
+        let side = Rect::from_center_size(pos2(rect.right() - 16.0, rect.bottom() - 14.0), Vec2::splat(24.0));
         let extra = ui.interact(side, resp.id.with("lado"), Sense::click());
         let tip = if deleting { "Eliminar acción" } else { "Editar acción" };
         extra.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{tip} {}", act.name)));
@@ -666,6 +698,7 @@ impl App {
                 sprite_path: e.sprite,
                 app_only: e.app_only,
                 app_match,
+                enabled: true,
             }),
             Some(id) => {
                 if let Some(a) = pet.actions.iter_mut().find(|a| a.id == id) {
@@ -771,6 +804,12 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// «arc raiders» → «Arc Raiders»
+fn title_case(name: &str) -> String {
+    let word = |w: &str| w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect::<String>();
+    name.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
 }
 
 /// Nombre legible de la tecla guardada.
