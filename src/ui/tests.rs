@@ -168,6 +168,9 @@ fn capturas_rgb() {
     shot(&mut h, "rgb-giro");
     click(&mut h, "Fuego");
     shot(&mut h, "rgb-fuego");
+    click(&mut h, "Global");
+    assert_eq!(h.state().rgb.target, "all");
+    shot(&mut h, "rgb-global");
 }
 
 #[test]

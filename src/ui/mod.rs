@@ -476,11 +476,16 @@ impl App {
         let mut cards = Vec::new();
         if self.lcd.connected {
             let detail = format!("{}×{} · Conectada", self.lcd.width, self.lcd.height);
-            cards.push((None, "Pantalla LCD USB".to_string(), detail, self.view == View::Lcd));
+            cards.push((None, svg::SCREEN, "Pantalla LCD USB".to_string(), detail, self.view == View::Lcd));
         }
         for d in &self.rgb.devices {
             let active = self.view == View::Rgb && self.rgb.target == d.id;
-            cards.push((Some(d.id.clone()), d.name.clone(), format!("{} · {}", d.protocol, d.bus), active));
+            let icon = if d.id.starts_with("fury:") { svg::RAM } else { svg::BOARD };
+            cards.push((Some(d.id.clone()), icon, d.name.clone(), format!("{} · {}", d.protocol, d.bus), active));
+        }
+        if !self.rgb.devices.is_empty() {
+            let active = self.view == View::Rgb && self.rgb.target == rgb::ALL;
+            cards.push((Some(rgb::ALL.into()), svg::GLOBAL, "Global".into(), "Todo el RGB a la vez".into(), active));
         }
         if cards.is_empty() {
             note(ui, if self.refreshing { "Buscando dispositivos…" } else { "No se encontró ningún dispositivo." });
@@ -493,8 +498,8 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
             for row in cards.chunks(cols as usize) {
                 ui.horizontal(|ui| {
-                    for (id, name, detail, active) in row {
-                        if two_line_card(ui, vec2(w, 54.0), name, detail, *active).clicked() {
+                    for (id, icon, name, detail, active) in row {
+                        if two_line_card(ui, vec2(w, 54.0), icon, name, detail, *active).clicked() {
                             match id {
                                 None => self.open_view(View::Lcd),
                                 Some(id) => {

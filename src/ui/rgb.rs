@@ -15,7 +15,9 @@ use std::f32::consts::TAU;
 use std::time::Duration;
 
 const FURY: &str = "fury:smbus";
-const ALL: &str = "all";
+/// Todo el RGB a la vez; la pantalla LCD no cuenta.
+pub const ALL: &str = "all";
+
 macro_rules! icon {
     ($name:literal) => {
         include_str!(concat!("../../ui/assets/icons/rgb/", $name, ".svg"))
@@ -151,8 +153,14 @@ impl RgbState {
 
     /// Pone en los controles lo que tiene aplicado el dispositivo elegido.
     fn load_state(&mut self) {
-        let key = if self.target == ALL { FURY } else { &self.target };
-        let Some(st) = self.states.get(key).cloned() else {
+        // Global enseña lo del primer aparato encendido.
+        let found = if self.target == ALL {
+            let mut all = self.devices.iter().filter_map(|d| self.states.get(&d.id));
+            all.clone().find(|s| s.effect != RgbEffect::Off).or_else(|| all.next())
+        } else {
+            self.states.get(&self.target)
+        };
+        let Some(st) = found.cloned() else {
             return;
         };
         let color = self.edit.color();
@@ -162,6 +170,15 @@ impl RgbState {
         }
         self.hex = to_hex(self.edit.color());
         self.hex2 = to_hex(self.edit.color2);
+    }
+
+    /// Si lo elegido tiene RAM y si tiene ventiladores.
+    fn parts(&self) -> (bool, bool) {
+        if self.target != ALL {
+            return (self.target == FURY, self.target != FURY);
+        }
+        let ram = self.devices.iter().any(|d| d.id == FURY);
+        (ram, !ram || self.devices.len() > 1)
     }
 
     /// Módulo de RAM elegido, si se edita solo uno.
@@ -321,7 +338,7 @@ impl App {
     pub(super) fn rgb_stage(&mut self, ui: &mut Ui) {
         let title = match self.rgb.device() {
             Some(d) => d.name.clone(),
-            None => format!("Todos los dispositivos RGB ({})", self.rgb.devices.len()),
+            None => "Global".into(),
         };
         ui.horizontal(|ui| {
             ui.set_min_height(32.0);
@@ -355,33 +372,39 @@ impl App {
         let rgb = &self.rgb;
         let p = ui.painter().with_clip_rect(area.expand2(vec2(20.0, 54.0)));
         let view = Rect::from_min_max(area.min, area.max - vec2(0.0, 44.0));
-        let fans = rgb.target != FURY && rgb.target != ALL;
+        let all = rgb.target == ALL;
         let fury = rgb.devices.iter().find(|d| d.id == FURY);
+        let (with_ram, with_fans) = rgb.parts();
+        // En Global se reparten el sitio: la RAM arriba y los ventiladores abajo.
+        let split = if with_ram && with_fans { view.top() + view.height() * 0.5 } else { view.top() };
+        let ram_view = if with_fans { Rect::from_min_max(view.min, pos2(view.right(), split - 6.0)) } else { view };
+        let fan_view = Rect::from_min_max(pos2(view.left(), split), view.max);
         let count = fury.map_or(2, |d| d.zones.len().saturating_sub(1).max(1));
-        let caption = if fans {
-            let size = (view.width() * 0.42).min(view.height() * 0.78).min(220.0) * zoom;
+        if with_fans {
+            let size = (fan_view.width() * 0.42).min(fan_view.height() * if all { 0.94 } else { 0.78 }).min(220.0) * zoom;
             for i in 0..2 {
                 let x = (i as f32 - 0.5) * size * 1.12;
-                rgb.paint_fan(&p, fan_tex, view.center() + vec2(x, 0.0), size, i, t);
+                rgb.paint_fan(&p, fan_tex, fan_view.center() + vec2(x, 0.0), size, i, t);
             }
-            let zone = if rgb.zone.is_empty() { "Todas las zonas" } else { &rgb.zone };
-            format!("{title} · {zone}")
-        } else {
+        }
+        if with_ram {
             const ASPECT: f32 = 920.0 / 278.0;
-            let w = (view.width() * 0.78).min(420.0);
-            let h = (view.height() * 0.76 / count as f32).min(w / ASPECT).min(124.0) * zoom;
-            let gap = (h * 0.26).max(24.0);
+            let w = (ram_view.width() * 0.78).min(420.0);
+            let h = (ram_view.height() * 0.76 / count as f32).min(w / ASPECT).min(124.0) * zoom;
+            let gap = (h * 0.26).max(if all { 14.0 } else { 24.0 });
             let total = count as f32 * h + (count - 1) as f32 * gap;
             for i in 0..count {
-                let y = view.center().y - total / 2.0 + i as f32 * (h + gap);
-                let r = Rect::from_min_size(pos2(view.center().x - h * ASPECT / 2.0, y), vec2(h * ASPECT, h));
+                let y = ram_view.center().y - total / 2.0 + i as f32 * (h + gap);
+                let r = Rect::from_min_size(pos2(ram_view.center().x - h * ASPECT / 2.0, y), vec2(h * ASPECT, h));
                 let selected = rgb.ram_index().is_none_or(|s| s == i);
                 rgb.paint_ram(&p, ram_tex, r, i, selected, t);
             }
-            match rgb.ram_index() {
-                Some(i) => format!("Editando RAM {} de {count}", i + 1),
-                None => format!("{count}× Memoria RAM DDR5 RGB · Aplicando a todas"),
-            }
+        }
+        let caption = match rgb.ram_index() {
+            _ if all => format!("Todos los dispositivos RGB ({})", rgb.devices.len()),
+            Some(i) => format!("Editando RAM {} de {count}", i + 1),
+            None if with_ram => format!("{count}× Memoria RAM DDR5 RGB · Aplicando a todas"),
+            None => format!("{title} · {}", if rgb.zone.is_empty() { "Todas las zonas" } else { &rgb.zone }),
         };
         let base = area.center_bottom();
         let g = elided(&p, &caption, semibold(12.5), TEXT, area.width() - 20.0);
@@ -395,7 +418,7 @@ impl App {
 
     pub(super) fn rgb_inspector(&mut self, ui: &mut Ui) {
         field_label(ui, "Dispositivo");
-        let all = format!("Todos los dispositivos RGB ({})", self.rgb.devices.len());
+        let all = format!("Global: todo el RGB ({})", self.rgb.devices.len());
         let title = |d: &RgbDeviceInfo| format!("{} ({})", d.name, d.protocol);
         let current = self.rgb.device().map_or(all.clone(), title);
         let mut target = self.rgb.target.clone();

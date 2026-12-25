@@ -440,13 +440,16 @@ pub fn elided(p: &Painter, text: &str, font: FontId, color: Color32, width: f32)
 }
 
 /// Tarjeta con un nombre y un detalle debajo.
-pub fn two_line_card(ui: &mut Ui, size: Vec2, name: &str, detail: &str, active: bool) -> Response {
+/// Tarjeta con icono, nombre y detalle.
+pub fn two_line_card(ui: &mut Ui, size: Vec2, icon: &str, name: &str, detail: &str, active: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     tile_background(p, rect, &resp, active);
-    let w = rect.width() - 26.0;
-    p.galley(rect.min + vec2(13.0, 9.0), elided(p, name, semibold(13.0), TEXT, w), TEXT);
-    p.galley(rect.min + vec2(13.0, 28.0), elided(p, detail, FontId::proportional(11.5), MUTED, w), MUTED);
+    let at = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(22.0));
+    super::svg::paint(p, at, icon, if active { CYAN } else { MUTED });
+    let w = rect.width() - 56.0;
+    p.galley(rect.min + vec2(45.0, 9.0), elided(p, name, semibold(13.0), TEXT, w), TEXT);
+    p.galley(rect.min + vec2(45.0, 28.0), elided(p, detail, FontId::proportional(11.5), MUTED, w), MUTED);
     with_label(resp, ui, name, Some(active))
 }
 
