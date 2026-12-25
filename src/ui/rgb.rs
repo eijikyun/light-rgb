@@ -23,7 +23,7 @@ macro_rules! icon {
 }
 
 /// Efecto, nombre e icono.
-const EFFECTS: [(RgbEffect, &str, &str); 17] = [
+const EFFECTS: [(RgbEffect, &str, &str); 18] = [
     (RgbEffect::Static, "Estático", icon!("estatico")),
     (RgbEffect::Breathing, "Pulso", icon!("pulso")),
     (RgbEffect::Heartbeat, "Latido", icon!("latido")),
@@ -40,6 +40,7 @@ const EFFECTS: [(RgbEffect, &str, &str); 17] = [
     (RgbEffect::Fire, "Fuego", icon!("fuego")),
     (RgbEffect::Aurora, "Aurora", icon!("aurora")),
     (RgbEffect::Storm, "Tormenta", icon!("tormenta")),
+    (RgbEffect::Screen, "Pantalla", icon!("pantalla")),
     (RgbEffect::Off, "Apagar", icon!("apagar")),
 ];
 /// Movimientos para los efectos personalizados.
@@ -72,6 +73,7 @@ pub struct RgbState {
     hex: String,
     hex2: String,
     zoom: f32,
+    screen: effects::Sectors,
     textures: Option<(TextureHandle, TextureHandle)>,
 }
 
@@ -101,6 +103,7 @@ impl RgbState {
             hex2: to_hex(edit.color2),
             edit,
             zoom: 1.0,
+            screen: effects::sample_screen(0.0),
             textures: None,
         }
     }
@@ -175,7 +178,7 @@ impl RgbState {
         if self.edit.effect == RgbEffect::Off {
             return (Color32::from_rgb(40, 46, 58), 0.0);
         }
-        let c = effects::color(&self.edit, unit, ring, t);
+        let c = effects::color(&self.edit, &self.screen, unit, ring, t);
         let peak = c.iter().copied().fold(0.0, f32::max);
         let [r, g, b] = c.map(|v| (v / peak.max(0.001) * 255.0) as u8);
         (Color32::from_rgb(r, g, b), peak * (self.edit.brightness as f32 / 100.0).max(0.08))
@@ -345,8 +348,11 @@ impl App {
         self.rgb.zoom = (self.rgb.zoom + 0.1 * steps).clamp(0.65, 1.5);
         let zoom = ui.ctx().animate_value_with_time(egui::Id::unique("rgb-zoom"), self.rgb.zoom, 0.15);
 
-        let rgb = &self.rgb;
         let t = ui.input(|i| i.time);
+        if self.rgb.edit.effect == RgbEffect::Screen {
+            self.rgb.screen = self.backend.rgb_screen().unwrap_or_else(|| effects::sample_screen(t));
+        }
+        let rgb = &self.rgb;
         let p = ui.painter().with_clip_rect(area.expand2(vec2(20.0, 54.0)));
         let view = Rect::from_min_max(area.min, area.max - vec2(0.0, 44.0));
         let fans = rgb.target != FURY && rgb.target != ALL;
@@ -428,6 +434,10 @@ impl App {
         }
 
         ui.add_space(6.0);
+        if self.rgb.edit.effect == RgbEffect::Screen {
+            note(ui, "Las luces siguen los colores de tu pantalla principal, también en los juegos. La velocidad marca lo rápido que cambian.");
+            ui.add_space(6.0);
+        }
         self.custom_effects(ui);
         let effect = self.rgb.edit.effect;
         if effect.uses_color() {

@@ -535,6 +535,10 @@ impl Backend {
         });
     }
 
+    pub fn rgb_screen(&self) -> Option<rgb::effects::Sectors> {
+        self.rgb.screen()
+    }
+
     pub fn save_rgb_effects(&self, list: Vec<CustomEffect>, done: String) {
         self.edit_profile(|p| p.rgb_effects = list);
         self.events.feedback(Ok(done));

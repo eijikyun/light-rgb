@@ -1,8 +1,11 @@
 //! Hilo que maneja los aparatos RGB. Los efectos que ya trae cada aparato se mandan una vez; los que
 //! calcula el programa se envían cuadro a cuadro. Si no hay ninguno de estos, el hilo duerme.
 
-use super::{Direct, RgbApplyParams, effects, fury};
+use super::effects::{self, SECTORS, Sectors};
+use super::screen::Screen;
+use super::{Direct, RgbApplyParams, RgbEffect, fury};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -15,6 +18,13 @@ const SUSPENDED: Duration = Duration::from_secs(4);
 /// Tiempo sin tocar la RAM antes de cerrar PawnIO, que ocupa 6 MB.
 const KEEP_BUS: Duration = Duration::from_secs(10);
 
+/// La RAM es lenta: sigue a la pantalla con un solo color y como mucho a este ritmo.
+const RAM_STEP: Duration = Duration::from_millis(350);
+/// Cambio de color por debajo del cual no merece la pena escribir en la RAM.
+const RAM_MIN_CHANGE: u8 = 10;
+/// Tras perder la pantalla (bloqueo, cambio de resolución) se espera esto para reabrirla.
+const SCREEN_RETRY: Duration = Duration::from_secs(2);
+
 pub type Reply = Result<String, String>;
 
 enum Cmd {
@@ -24,16 +34,24 @@ enum Cmd {
 
 pub struct Engine {
     tx: Sender<Cmd>,
+    screen: Arc<Mutex<Option<Sectors>>>,
 }
 
 impl Engine {
     /// En las pruebas (`live` en falso) nadie atiende las órdenes.
     pub fn new(live: bool) -> Self {
         let (tx, rx) = channel();
+        let screen = Arc::default();
         if live {
-            std::thread::spawn(move || Worker::default().run(rx));
+            let shared = Arc::clone(&screen);
+            std::thread::spawn(move || Worker { shared, ..Default::default() }.run(rx));
         }
-        Self { tx }
+        Self { tx, screen }
+    }
+
+    /// Colores de la pantalla que se están enviando ahora, si alguna luz la sigue.
+    pub fn screen(&self) -> Option<Sectors> {
+        *self.screen.lock().unwrap()
     }
 
     pub fn apply(&self, id: &str, params: &RgbApplyParams) -> Reply {
@@ -54,14 +72,56 @@ impl Engine {
 struct Slot {
     params: RgbApplyParams,
     direct: Option<Box<dyn Direct>>,
+    /// La RAM no admite `Direct`: se le cambia el color de vez en cuando.
+    ram: bool,
     last: Vec<[u8; 3]>,
     retry_at: Instant,
+}
+
+/// Lectura de la pantalla con los cambios suavizados.
+#[derive(Default)]
+struct Follow {
+    source: Option<Screen>,
+    retry_at: Option<Instant>,
+    target: Sectors,
+    shown: Sectors,
+    odd: bool,
+}
+
+impl Follow {
+    /// Lee la pantalla uno de cada dos cuadros y se acerca al color leído.
+    fn step(&mut self, ease: f32) {
+        self.odd = !self.odd;
+        if self.odd {
+            match &mut self.source {
+                Some(s) => match s.read() {
+                    Ok(Some(new)) => self.target = new,
+                    Ok(None) => {}
+                    Err(_) => {
+                        self.source = None;
+                        self.retry_at = Some(Instant::now() + SCREEN_RETRY);
+                    }
+                },
+                None if self.retry_at.is_none_or(|t| Instant::now() >= t) => {
+                    self.source = Screen::open().ok();
+                    self.retry_at = Some(Instant::now() + SCREEN_RETRY);
+                }
+                None => {}
+            }
+        }
+        for (s, t) in self.shown.iter_mut().flatten().zip(self.target.iter().flatten()) {
+            *s += (t - *s) * ease;
+        }
+    }
 }
 
 #[derive(Default)]
 struct Worker {
     slots: BTreeMap<String, Slot>,
     frame: Vec<[u8; 3]>,
+    /// Solo existe mientras alguna luz sigue a la pantalla.
+    follow: Option<Box<Follow>>,
+    shared: Arc<Mutex<Option<Sectors>>>,
     bus_used: Option<Instant>,
 }
 
@@ -103,6 +163,16 @@ impl Worker {
     }
 
     fn apply(&mut self, id: String, params: RgbApplyParams) -> Reply {
+        let reply = self.set(id, params);
+        // Al dejar de seguir la pantalla se suelta la memoria de la tarjeta gráfica.
+        if self.slots.values().all(|s| s.params.effect != RgbEffect::Screen) {
+            self.follow = None;
+            *self.shared.lock().unwrap() = None;
+        }
+        reply
+    }
+
+    fn set(&mut self, id: String, params: RgbApplyParams) -> Reply {
         // Se reutiliza la conexión abierta: así cambiar de efecto no vuelve a recorrer los USB.
         let open = self.slots.remove(&id).and_then(|s| s.direct);
         if params.effect.animated() {
@@ -112,7 +182,7 @@ impl Worker {
             };
             if let Some(mut direct) = direct {
                 direct.enter(params.zone.as_deref()).map_err(|e| e.to_string())?;
-                let slot = Slot { params, direct: Some(direct), last: Vec::new(), retry_at: Instant::now() };
+                let slot = Slot { params, direct: Some(direct), ram: false, last: Vec::new(), retry_at: Instant::now() };
                 self.slots.insert(id, slot);
                 return Ok("Efecto animado en marcha".into());
             }
@@ -122,11 +192,42 @@ impl Worker {
         if id.starts_with("fury:") {
             self.bus_used = Some(Instant::now());
         }
-        super::apply_to_device(&id, &params).map_err(|e| e.to_string())
+        let reply = super::apply_to_device(&id, &params).map_err(|e| e.to_string());
+        if params.effect == RgbEffect::Screen && reply.is_ok() {
+            if !id.starts_with("fury:") {
+                return Err("Este aparato no puede seguir la pantalla".into());
+            }
+            self.slots.insert(id, Slot { params, direct: None, ram: true, last: Vec::new(), retry_at: Instant::now() });
+        }
+        reply
     }
 
     fn draw(&mut self, t: f64) {
+        let speed = self.slots.values().filter(|s| s.params.effect == RgbEffect::Screen).map(|s| s.params.speed).max();
+        if let Some(speed) = speed {
+            let follow = self.follow.get_or_insert_default();
+            follow.step([0.12, 0.25, 0.5][speed.min(2) as usize]);
+            *self.shared.lock().unwrap() = Some(follow.shown);
+        }
+        let screen = self.follow.as_ref().map_or([[0.0; 3]; SECTORS], |f| f.shown);
         for (id, slot) in &mut self.slots {
+            if slot.ram {
+                if Instant::now() < slot.retry_at {
+                    continue;
+                }
+                slot.retry_at = Instant::now() + RAM_STEP;
+                let mean = |k: usize| screen.iter().map(|c| c[k]).sum::<f32>() / SECTORS as f32;
+                let color = [0, 1, 2].map(|k| (mean(k) * 255.0) as u8);
+                let far = |a: &[u8; 3]| a.iter().zip(color).any(|(a, b)| a.abs_diff(b) >= RAM_MIN_CHANGE);
+                if slot.last.first().is_none_or(far) {
+                    if fury::recolor(slot.params.zone.as_deref(), color).is_err() {
+                        slot.retry_at = Instant::now() + RETRY;
+                    }
+                    slot.last = vec![color];
+                    self.bus_used = Some(Instant::now());
+                }
+                continue;
+            }
             if slot.direct.is_none() {
                 if Instant::now() < slot.retry_at {
                     continue;
@@ -139,7 +240,7 @@ impl Worker {
                 }
             }
             let Some(direct) = &mut slot.direct else { continue };
-            effects::frame(&slot.params, t, &mut self.frame);
+            effects::frame(&slot.params, &screen, t, &mut self.frame);
             if self.frame != slot.last {
                 if direct.send(&self.frame).is_err() {
                     slot.direct = None;
@@ -161,6 +262,7 @@ impl Worker {
                 let _ = super::apply_to_device(&id, &slot.params);
             }
         }
+        self.follow = None;
     }
 }
 
@@ -178,22 +280,27 @@ mod tests {
         Duration::from_nanos(ns(t[2]) + ns(t[3]))
     }
 
-    /// Hace girar la luz de los ventiladores de una placa MSI y la deja como estaba.
+    /// Prueba dos efectos en los ventiladores de una placa MSI y la deja como estaba.
     #[test]
     #[ignore = "cambia las luces de este PC"]
-    fn giro_en_la_placa() {
+    fn efectos_en_la_placa() {
         const BOARD: &str = "msi:0db0:0076";
         let before = MsiDirect::open(BOARD).unwrap().config().unwrap();
         let mut w = Worker::default();
-        let p = RgbApplyParams { effect: RgbEffect::Spin, brightness: 60, ..Default::default() };
-        w.apply(BOARD.into(), p).unwrap();
-        let (start, used) = (Instant::now(), cpu());
-        for i in 0..160 {
-            w.draw(start.elapsed().as_secs_f64());
-            assert!(w.slots[BOARD].direct.is_some(), "la placa rechazó el cuadro {i}");
-            std::thread::sleep((FRAME * (i + 1)).saturating_sub(start.elapsed()));
+        for effect in [RgbEffect::Spin, RgbEffect::Screen] {
+            let p = RgbApplyParams { effect, brightness: 60, ..Default::default() };
+            w.apply(BOARD.into(), p).unwrap();
+            w.draw(0.0);
+            let (start, used) = (Instant::now(), cpu());
+            for i in 0..160 {
+                w.draw(start.elapsed().as_secs_f64());
+                assert!(w.slots[BOARD].direct.is_some(), "la placa rechazó el cuadro {i}");
+                std::thread::sleep((FRAME * (i + 1)).saturating_sub(start.elapsed()));
+            }
+            let share = (cpu() - used).as_secs_f64() / start.elapsed().as_secs_f64() * 100.0;
+            eprintln!("{effect:?}: {share:.2} % de un núcleo");
         }
-        eprintln!("{:.2} % de un núcleo", (cpu() - used).as_secs_f64() / start.elapsed().as_secs_f64() * 100.0);
+        eprintln!("pantalla: {:.2?}", w.follow.as_ref().unwrap().shown);
         let during = MsiDirect::open(BOARD).unwrap().raw_config().unwrap();
         eprintln!("durante: {:02x?}", &during[31..53]);
         w.slots.get_mut(BOARD).unwrap().direct.as_mut().unwrap().leave().unwrap();

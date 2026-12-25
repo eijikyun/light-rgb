@@ -188,6 +188,15 @@ impl PawnIoSmbus {
         false
     }
 
+    /// Módulos de una zona: el que lleve su dirección en el nombre («RAM 1 (0x61)») o todos.
+    fn slots(&self, zone: Option<&str>) -> Vec<u8> {
+        let addr = zone
+            .and_then(|z| z.split("0x").nth(1))
+            .and_then(|hex| u8::from_str_radix(hex.get(..2)?, 16).ok())
+            .filter(|a| self.cached_slots.contains(a));
+        addr.map_or_else(|| self.cached_slots.clone(), |a| vec![a])
+    }
+
     fn rescan_slots(&mut self) {
         let mut found = Vec::new();
         let mut model_code: Option<u8> = None;
@@ -293,7 +302,7 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
     // Modo, retardo, largo, velocidad (al revés: menos es más rápido), colores y fondo.
     let (mode, delay, length, pace, colors, back): (u8, u8, u8, u8, Vec<[u8; 3]>, Option<[u8; 3]>) = match p.effect {
         Off => (0x00, 0, 0, 0, vec![black], None),
-        Static => (0x00, 0, 0, 0, vec![c1], None),
+        Static | Screen => (0x00, 0, 0, 0, vec![c1], None),
         Breathing | Heartbeat => (0x03, 0, 0, speed(0x50, 0x28, 0x10), vec![c1], None),
         Rainbow | RainbowSpin => (0x01, 0, 0, speed(0x50, 0x28, 0x10), vec![c1], None),
         Cycle => (0x01, 4, 0, speed(50, 25, 10), vec![c1], None),
@@ -349,6 +358,27 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
     steps
 }
 
+/// Cambia solo el color, con la RAM ya en un color fijo. Son cinco registros en vez de trece.
+pub fn recolor(zone: Option<&str>, c: [u8; 3]) -> Result<()> {
+    with_bus(false, |bus| {
+        let steps = [
+            (FURY_REG_APPLY, FURY_BEGIN_TRANSFER),
+            (FURY_REG_MODE_BASE_RED, c[0]),
+            (FURY_REG_MODE_BASE_GREEN, c[1]),
+            (FURY_REG_MODE_BASE_BLUE, c[2]),
+            (FURY_REG_APPLY, FURY_END_TRANSFER),
+        ];
+        let slots = bus.slots(zone);
+        for (reg, val) in steps {
+            if !slots.iter().all(|&addr| bus.fury_write_reg(addr, reg, val)) {
+                bail!("La RAM dejó de responder");
+            }
+            thread::sleep(FURY_STEP_DELAY);
+        }
+        Ok(())
+    })
+}
+
 pub struct FuryRamBackend;
 
 impl RgbBackend for FuryRamBackend {
@@ -389,26 +419,7 @@ impl RgbBackend for FuryRamBackend {
                 bail!("No se detectaron módulos Kingston FURY DDR5");
             }
 
-            // Extraer dirección 0x6X si el usuario eligió una RAM individual
-            let target_slots: Vec<u8> = if let Some(ref z) = params.zone {
-                if let Some(pos) = z.find("0x") {
-                    let hex = &z[pos + 2..].chars().take(2).collect::<String>();
-                    if let Ok(addr) = u8::from_str_radix(hex, 16) {
-                        if bus.cached_slots.contains(&addr) {
-                            vec![addr]
-                        } else {
-                            bus.cached_slots.clone()
-                        }
-                    } else {
-                        bus.cached_slots.clone()
-                    }
-                } else {
-                    bus.cached_slots.clone()
-                }
-            } else {
-                bus.cached_slots.clone()
-            };
-
+            let target_slots = bus.slots(params.zone.as_deref());
             let steps = ram_steps(params);
 
             let mut ok_counts = vec![0usize; target_slots.len()];

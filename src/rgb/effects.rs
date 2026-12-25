@@ -9,6 +9,15 @@ pub const LEDS: usize = 120;
 
 pub type Rgb = [f32; 3];
 
+/// Porciones de la pantalla, en el sentido de las agujas del reloj desde la derecha.
+pub const SECTORS: usize = 12;
+pub type Sectors = [Rgb; SECTORS];
+
+/// Lo que enseña la vista previa si no se está siguiendo la pantalla.
+pub fn sample_screen(t: f64) -> Sectors {
+    std::array::from_fn(|i| dim(hue(0.5 + 0.35 * swing(i as f32 / SECTORS as f32 + turn(t, 0.05))), 0.9))
+}
+
 fn rgb(c: [u8; 3]) -> Rgb {
     c.map(|v| v as f32 / 255.0)
 }
@@ -100,7 +109,7 @@ fn custom(c: &CustomEffect, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
 }
 
 /// Color de un punto, sin aplicar el brillo. `ring` va de 0 a 1 alrededor del ventilador número `unit`.
-pub fn color(p: &RgbApplyParams, unit: usize, ring: f32, t: f64) -> Rgb {
+pub fn color(p: &RgbApplyParams, screen: &Sectors, unit: usize, ring: f32, t: f64) -> Rgb {
     let ring = if p.reverse { 1.0 - ring } else { ring };
     let (c1, c2) = (rgb([p.r, p.g, p.b]), rgb(p.color2));
     let led = (unit * 64 + (ring * p.leds.max(1) as f32) as usize) as u32;
@@ -155,18 +164,23 @@ pub fn color(p: &RgbApplyParams, unit: usize, ring: f32, t: f64) -> Rgb {
             let bolt = if hash(slot, 3) < 0.27 { (1.0 - f).powi(5).max((1.0 - (f - 0.3).abs() / 0.12).max(0.0) * 0.7) } else { 0.0 };
             mix(dim(c1, 0.1 + 0.08 * noise(led, t, 1.0)), [1.0; 3], bolt)
         }
+        RgbEffect::Screen => {
+            let x = ring * SECTORS as f32;
+            let i = x as usize;
+            mix(screen[i % SECTORS], screen[(i + 1) % SECTORS], x.fract())
+        }
         RgbEffect::Custom => p.custom.as_ref().map_or(c1, |c| custom(c, unit, ring, led, t)),
     }
 }
 
 /// Un cuadro completo, con el brillo aplicado. Todos los ventiladores se suponen iguales.
-pub fn frame(p: &RgbApplyParams, t: f64, out: &mut Vec<[u8; 3]>) {
+pub fn frame(p: &RgbApplyParams, screen: &Sectors, t: f64, out: &mut Vec<[u8; 3]>) {
     let per_fan = p.leds.max(1) as usize;
     let level = p.brightness.min(100) as f32 / 100.0;
     out.clear();
     out.extend((0..LEDS).map(|i| {
         let ring = (i % per_fan) as f32 / per_fan as f32;
-        color(p, i / per_fan, ring, t).map(|v| (v * level * 255.0).round() as u8)
+        color(p, screen, i / per_fan, ring, t).map(|v| (v * level * 255.0).round() as u8)
     }));
 }
 
@@ -174,19 +188,21 @@ pub fn frame(p: &RgbApplyParams, t: f64, out: &mut Vec<[u8; 3]>) {
 mod tests {
     use super::*;
 
+    const DARK: Sectors = [[0.0; 3]; SECTORS];
+
     #[test]
     fn todos_los_efectos_se_mueven_sin_salirse() {
         for effect in RgbEffect::ALL {
             let p = RgbApplyParams { effect, ..Default::default() };
             let mut seen = std::collections::HashSet::new();
             for i in 0..400 {
-                let c = color(&p, i % 5, (i % 13) as f32 / 13.0, 1e6 + i as f64 * 0.05);
+                let c = color(&p, &DARK, i % 5, (i % 13) as f32 / 13.0, 1e6 + i as f64 * 0.05);
                 assert!(c.iter().all(|v| (-1e-4..=1.0001).contains(v)), "{effect:?}: {c:?}");
                 let mut leds = Vec::new();
-                frame(&p, 1e6 + i as f64 * 0.05, &mut leds);
+                frame(&p, &DARK, 1e6 + i as f64 * 0.05, &mut leds);
                 seen.insert(leds);
             }
-            assert_eq!(seen.len() > 1, !matches!(effect, RgbEffect::Static | RgbEffect::Off), "{effect:?}");
+            assert_eq!(seen.len() > 1, !matches!(effect, RgbEffect::Static | RgbEffect::Off | RgbEffect::Screen), "{effect:?}");
         }
     }
 
@@ -198,7 +214,7 @@ mod tests {
             let mut all = Vec::new();
             for i in 0..200 {
                 let mut leds = Vec::new();
-                frame(&p, i as f64 * 0.05, &mut leds);
+                frame(&p, &DARK, i as f64 * 0.05, &mut leds);
                 all.extend(leds);
             }
             all
@@ -218,7 +234,7 @@ mod tests {
         let mut p = RgbApplyParams { effect: RgbEffect::Spin, r: 255, brightness: 100, speed: 0, leds: 12, ..Default::default() };
         let brightest = |p: &RgbApplyParams, t: f64| {
             let mut leds = Vec::new();
-            frame(p, t, &mut leds);
+            frame(p, &DARK, t, &mut leds);
             assert_eq!(leds.len(), LEDS);
             assert_eq!(leds[..12], leds[12..24], "todos los ventiladores van a la vez");
             (0..12).max_by_key(|&i| leds[i][0]).unwrap()
@@ -230,7 +246,7 @@ mod tests {
         assert!(brightest(&p, lap * 0.3) > brightest(&p, lap * 0.5), "al revés");
         p.brightness = 0;
         let mut leds = Vec::new();
-        frame(&p, 1.0, &mut leds);
+        frame(&p, &DARK, 1.0, &mut leds);
         assert!(leds.iter().all(|c| *c == [0; 3]));
     }
 }

@@ -5,6 +5,7 @@ pub mod engine;
 pub mod fury;
 pub mod gigabyte;
 pub mod msi;
+mod screen;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -36,16 +37,18 @@ pub enum RgbEffect {
     Fire,
     Aurora,
     Storm,
+    /// Los colores de la pantalla, cada lado en su lado del ventilador.
+    Screen,
     /// Creado por el usuario; va en `RgbApplyParams::custom`.
     Custom,
 }
 
 impl RgbEffect {
     #[cfg(test)]
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Static, Self::Breathing, Self::Rainbow, Self::Off, Self::Spin, Self::DoubleSpin, Self::RainbowSpin,
         Self::Heartbeat, Self::Cycle, Self::Wave, Self::Bounce, Self::Fill, Self::Alternate, Self::Twinkle, Self::Fire,
-        Self::Aurora, Self::Storm,
+        Self::Aurora, Self::Storm, Self::Screen,
     ];
 
     /// Lo calcula el programa cuadro a cuadro; los demás los hace el propio aparato.
@@ -58,12 +61,13 @@ impl RgbEffect {
         match self {
             Self::Static | Self::Breathing | Self::Rainbow | Self::Off => self,
             Self::RainbowSpin | Self::Cycle | Self::Aurora => Self::Rainbow,
+            Self::Screen => Self::Static,
             _ => Self::Breathing,
         }
     }
 
     pub fn uses_color(self) -> bool {
-        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Cycle | Self::Fire | Self::Aurora | Self::Custom | Self::Off)
+        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Cycle | Self::Fire | Self::Aurora | Self::Custom | Self::Screen | Self::Off)
     }
 
     pub fn uses_second_color(self) -> bool {
