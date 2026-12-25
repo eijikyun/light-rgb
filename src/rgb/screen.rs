@@ -3,12 +3,14 @@
 
 use super::effects::{Rgb, SECTORS, Sectors};
 use anyhow::{Context, Result};
-use windows::Win32::Foundation::HMODULE;
+use libloading::Library;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::core::Interface;
+use windows::core::{GUID, HRESULT, Interface};
 
 /// Ancho máximo de la imagen que se lee.
 const WIDTH: u32 = 48;
@@ -26,9 +28,35 @@ pub struct Screen {
     pending: bool,
 }
 
+type CreateFactory = unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
+type CreateDevice = unsafe extern "system" fn(
+    *mut c_void,
+    D3D_DRIVER_TYPE,
+    *mut c_void,
+    D3D11_CREATE_DEVICE_FLAG,
+    *const D3D_FEATURE_LEVEL,
+    u32,
+    u32,
+    *mut Option<ID3D11Device>,
+    *mut D3D_FEATURE_LEVEL,
+    *mut Option<ID3D11DeviceContext>,
+) -> HRESULT;
+
+/// Función de una biblioteca gráfica. Se busca al usarla y no al arrancar el programa: solo con tener
+/// Direct3D cargado, el controlador gráfico ocupa unos 50 MB. No se descarga, porque puede tener hilos.
+unsafe fn system_fn<T: Copy>(dll: &str, name: &[u8]) -> Result<T> {
+    let dir = std::env::var_os("SystemRoot").context("sin carpeta de Windows")?;
+    let path = std::path::Path::new(&dir).join("System32").join(dll);
+    let lib = ManuallyDrop::new(unsafe { Library::new(path) }?);
+    Ok(*unsafe { lib.get::<T>(name) }?)
+}
+
 fn primary() -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let create: CreateFactory = system_fn("dxgi.dll", b"CreateDXGIFactory1\0")?;
+        let mut raw = std::ptr::null_mut();
+        create(&IDXGIFactory1::IID, &mut raw).ok()?;
+        let factory = IDXGIFactory1::from_raw(raw);
         for a in 0.. {
             let Ok(adapter) = factory.EnumAdapters1(a) else { break };
             for o in 0.. {
@@ -48,17 +76,20 @@ impl Screen {
         let (adapter, output) = primary()?;
         unsafe {
             let (mut device, mut ctx) = (None, None);
-            D3D11CreateDevice(
-                &adapter,
+            let create: CreateDevice = system_fn("d3d11.dll", b"D3D11CreateDevice\0")?;
+            create(
+                adapter.as_raw(),
                 D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
+                std::ptr::null_mut(),
                 D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
-                None,
+                std::ptr::null(),
+                0,
                 D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut ctx),
-            )?;
+                &mut device,
+                std::ptr::null_mut(),
+                &mut ctx,
+            )
+            .ok()?;
             let (device, ctx) = (device.context("sin dispositivo gráfico")?, ctx.context("sin contexto gráfico")?);
             let output = output.DuplicateOutput(&device).context("Windows no deja leer la pantalla ahora")?;
             let mode = output.GetDesc().ModeDesc;
