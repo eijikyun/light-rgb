@@ -4,6 +4,7 @@ mod images;
 mod lcd;
 mod pet;
 mod rgb;
+mod svg;
 mod settings;
 mod theme;
 mod tray;

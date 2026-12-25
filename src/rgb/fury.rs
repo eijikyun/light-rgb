@@ -23,6 +23,7 @@ const FURY_REG_DIRECTION: u8 = 0x0C;
 const FURY_REG_DELAY: u8 = 0x0D;
 const FURY_REG_SPEED: u8 = 0x0E;
 const FURY_REG_BRIGHTNESS: u8 = 0x20;
+const FURY_REG_BG_RED: u8 = 0x23;
 const FURY_REG_LENGTH: u8 = 0x26;
 const FURY_REG_NUM_SLOTS: u8 = 0x27;
 const FURY_REG_NUM_COLORS: u8 = 0x30;
@@ -283,6 +284,58 @@ pub fn read_current_state() -> Option<RgbApplyParams> {
     .ok()
 }
 
+/// Animación propia de la RAM más parecida a cada efecto, como lista de registros y valores.
+/// Escribir en la RAM es lento, así que nunca se anima cuadro a cuadro.
+fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
+    use RgbEffect::*;
+    let (c1, c2, black) = (p.color(), p.color2, [0; 3]);
+    let speed = |low, mid, high| [low, mid, high][p.speed.min(2) as usize];
+    // Modo, retardo, largo, velocidad (al revés: menos es más rápido), colores y fondo.
+    let (mode, delay, length, pace, colors, back): (u8, u8, u8, u8, Vec<[u8; 3]>, Option<[u8; 3]>) = match p.effect {
+        Off => (0x00, 0, 0, 0, vec![black], None),
+        Static => (0x00, 0, 0, 0, vec![c1], None),
+        Breathing | Heartbeat => (0x03, 0, 0, speed(0x50, 0x28, 0x10), vec![c1], None),
+        Rainbow | RainbowSpin => (0x01, 0, 0, speed(0x50, 0x28, 0x10), vec![c1], None),
+        Cycle => (0x01, 4, 0, speed(50, 25, 10), vec![c1], None),
+        Spin => (0x06, 0, 7, speed(45, 25, 10), vec![c1], None),
+        DoubleSpin => (0x06, 0, 7, speed(45, 25, 10), vec![c1, c2], None),
+        Wave => (0x05, 0, 12, speed(16, 8, 3), vec![c1], Some(c2)),
+        Bounce => (0x05, 12, 12, speed(60, 40, 20), vec![c1], Some(black)),
+        Fill => (0x08, 0, 0, speed(76, 48, 20), vec![c1], Some(black)),
+        Alternate => (0x04, 0, 0, 0, vec![c1, c2], None),
+        Twinkle => (0x06, 0, 3, speed(28, 20, 10), vec![c1], None),
+        Fire => (0x09, 0, 0, speed(64, 52, 40), vec![c1], None),
+        Aurora => (0x0A, 0, 0, speed(128, 64, 24), vec![c1], None),
+        Storm => (0x07, 0, 0, speed(18, 12, 6), vec![[255; 3]], Some(c1.map(|v| v / 8))),
+    };
+    let mut steps = vec![
+        (FURY_REG_APPLY, FURY_BEGIN_TRANSFER),
+        (FURY_REG_INDEX, 0),
+        (FURY_REG_NUM_SLOTS, 1),
+        (FURY_REG_MODE, mode),
+        (FURY_REG_DIRECTION, if p.reverse && p.effect.has_direction() { 0x02 } else { 0x01 }),
+        (FURY_REG_DELAY, delay),
+        (FURY_REG_SPEED, pace),
+        (FURY_REG_BRIGHTNESS, if p.effect == Off { 0 } else { p.brightness.min(100) }),
+        (FURY_REG_NUM_COLORS, colors.len() as u8),
+    ];
+    for (i, c) in colors.iter().enumerate() {
+        steps.extend((0..3).map(|k| (FURY_REG_MODE_BASE_RED + (i * 3 + k) as u8, c[k])));
+    }
+    if length > 0 {
+        steps.push((FURY_REG_LENGTH, length));
+    }
+    if let Some(b) = back {
+        steps.extend((0..3).map(|k| (FURY_REG_BG_RED + k as u8, b[k])));
+    }
+    if p.effect == Alternate {
+        // Tiempo quieto en cada color y tiempo de cambio.
+        steps.extend([(0x12, speed(3, 2, 1)), (0x13, 1), (0x14, speed(6, 3, 1)), (0x15, 1)]);
+    }
+    steps.push((FURY_REG_APPLY, FURY_END_TRANSFER));
+    steps
+}
+
 pub struct FuryRamBackend;
 
 impl RgbBackend for FuryRamBackend {
@@ -343,63 +396,10 @@ impl RgbBackend for FuryRamBackend {
                 bus.cached_slots.clone()
             };
 
-            let is_off = matches!(params.effect, RgbEffect::Off);
-            let mode_byte = match params.effect {
-                RgbEffect::Static | RgbEffect::Off => 0x00,
-                RgbEffect::Rainbow | RgbEffect::RainbowSpin => 0x01,
-                RgbEffect::Breathing => 0x03,
-                RgbEffect::Spin | RgbEffect::DoubleSpin => 0x06,
-            };
-            let direction = if params.reverse { 0x02 } else { 0x01 };
-            let eff_brightness = if is_off { 0 } else { params.brightness.min(100) };
-            let (er, eg, eb) = if is_off {
-                (0, 0, 0)
-            } else {
-                (params.r, params.g, params.b)
-            };
-            let speed_byte = match params.effect {
-                RgbEffect::Static | RgbEffect::Off => 0,
-                _ => match params.speed {
-                    0 => 0x50,
-                    1 => 0x28,
-                    _ => 0x10,
-                },
-            };
-
-            let steps: &[(u8, u8)] = if is_off {
-                &[
-                    (FURY_REG_APPLY, FURY_BEGIN_TRANSFER),
-                    (FURY_REG_INDEX, 0),
-                    (FURY_REG_NUM_SLOTS, 1),
-                    (FURY_REG_MODE, 0x00),
-                    (FURY_REG_BRIGHTNESS, 0),
-                    (FURY_REG_NUM_COLORS, 1),
-                    (FURY_REG_MODE_BASE_RED, 0),
-                    (FURY_REG_MODE_BASE_GREEN, 0),
-                    (FURY_REG_MODE_BASE_BLUE, 0),
-                    (FURY_REG_APPLY, FURY_END_TRANSFER),
-                ]
-            } else {
-                &[
-                    (FURY_REG_APPLY, FURY_BEGIN_TRANSFER),
-                    (FURY_REG_INDEX, 0),
-                    (FURY_REG_NUM_SLOTS, 1),
-                    (FURY_REG_MODE, mode_byte),
-                    (FURY_REG_DIRECTION, direction),
-                    (FURY_REG_DELAY, 0),
-                    (FURY_REG_LENGTH, 7),
-                    (FURY_REG_SPEED, speed_byte),
-                    (FURY_REG_BRIGHTNESS, eff_brightness),
-                    (FURY_REG_NUM_COLORS, 1),
-                    (FURY_REG_MODE_BASE_RED, er),
-                    (FURY_REG_MODE_BASE_GREEN, eg),
-                    (FURY_REG_MODE_BASE_BLUE, eb),
-                    (FURY_REG_APPLY, FURY_END_TRANSFER),
-                ]
-            };
+            let steps = ram_steps(params);
 
             let mut ok_counts = vec![0usize; target_slots.len()];
-            for &(reg, val) in steps {
+            for &(reg, val) in &steps {
                 for (i, &addr) in target_slots.iter().enumerate() {
                     if bus.fury_write_reg(addr, reg, val) {
                         ok_counts[i] += 1;

@@ -2,6 +2,7 @@
 //! usan estas mismas cuentas.
 
 use super::{RgbApplyParams, RgbEffect};
+use std::f32::consts::TAU;
 
 /// LEDs que se calculan por aparato: de sobra para una cadena de ventiladores.
 pub const LEDS: usize = 120;
@@ -12,7 +13,6 @@ fn rgb(c: [u8; 3]) -> Rgb {
     c.map(|v| v as f32 / 255.0)
 }
 
-#[allow(dead_code)]
 fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
@@ -36,10 +36,31 @@ fn tail(head: f32, at: f32, len: f32) -> f32 {
     (1.0 - (head - at).rem_euclid(1.0) / len).max(0.0).powi(2)
 }
 
+/// Número de 0 a 1 siempre igual para las mismas entradas.
+fn hash(a: u32, b: u32) -> f32 {
+    let mut x = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
+    x = (x ^ (x >> 15)).wrapping_mul(0x2C1B_3C6D);
+    ((x ^ (x >> 12)) & 0xFFFF) as f32 / 65535.0
+}
+
+/// Valor al azar que cambia con suavidad `hz` veces por segundo.
+fn noise(seed: u32, t: f64, hz: f64) -> f32 {
+    let x = t * hz;
+    let (i, f) = (x.floor() as i64 as u32, x.rem_euclid(1.0) as f32);
+    let (a, b) = (hash(seed, i), hash(seed, i.wrapping_add(1)));
+    a + (b - a) * f * f * (3.0 - 2.0 * f)
+}
+
+/// Subida y bajada suave, de 0 a 1.
+fn swing(x: f32) -> f32 {
+    0.5 - 0.5 * (x * TAU).cos()
+}
+
 /// Color de un punto, sin aplicar el brillo. `ring` va de 0 a 1 alrededor del ventilador número `unit`.
 pub fn color(p: &RgbApplyParams, unit: usize, ring: f32, t: f64) -> Rgb {
     let ring = if p.reverse { 1.0 - ring } else { ring };
     let (c1, c2) = (rgb([p.r, p.g, p.b]), rgb(p.color2));
+    let led = (unit * 64 + (ring * p.leds.max(1) as f32) as usize) as u32;
     let t = t * [0.6, 1.15, 2.0][p.speed.min(2) as usize];
     match p.effect {
         RgbEffect::Off => [0.0; 3],
@@ -53,6 +74,44 @@ pub fn color(p: &RgbApplyParams, unit: usize, ring: f32, t: f64) -> Rgb {
             std::array::from_fn(|i| (c1[i] * a + c2[i] * b).min(1.0))
         }
         RgbEffect::RainbowSpin => hue(ring - turn(t, 0.4)),
+        RgbEffect::Heartbeat => {
+            let x = turn(t, 0.75);
+            let beat = |at: f32| (-((x - at) / 0.06).powi(2)).exp();
+            dim(c1, 0.06 + 0.94 * (beat(0.12) + 0.65 * beat(0.34)).min(1.0))
+        }
+        RgbEffect::Cycle => hue(turn(t, 0.08)),
+        RgbEffect::Wave => mix(c1, c2, swing(ring + unit as f32 * 0.25 - turn(t, 0.3))),
+        RgbEffect::Bounce => {
+            let far = (ring - swing(turn(t, 0.3))).abs();
+            dim(c1, (1.0 - far / 0.3).max(0.0).powi(2))
+        }
+        RgbEffect::Fill => {
+            // Se llena, espera un poco y se apaga entero.
+            let x = turn(t, 0.3);
+            let edge = ((x / 0.65 * 1.1 - ring) / 0.1).clamp(0.0, 1.0);
+            dim(c1, edge * ((1.0 - x) / 0.2).min(1.0))
+        }
+        RgbEffect::Alternate => if (ring < 0.5) == (turn(t, 0.9) < 0.5) { c1 } else { c2 },
+        RgbEffect::Twinkle => {
+            let blink = swing(turn(t, 0.2 + 0.3 * hash(led, 1) as f64) + hash(led, 2));
+            mix(dim(c2, 0.15), c1, blink.powi(6))
+        }
+        RgbEffect::Fire => {
+            let heat = 0.65 * noise(led, t, 5.0) + 0.35 * noise(led + 9000, t, 11.0);
+            dim(mix([1.0, 0.06, 0.0], [1.0, 0.5, 0.04], heat), 0.3 + 0.7 * heat)
+        }
+        RgbEffect::Aurora => {
+            let band = swing(ring + unit as f32 * 0.3 - turn(t, 0.09));
+            let glow = swing(2.0 * ring + turn(t, 0.14));
+            dim(hue(0.36 + 0.4 * band), 0.35 + 0.65 * glow)
+        }
+        RgbEffect::Storm => {
+            let x = t * 1.6;
+            let (slot, f) = (x.floor() as i64 as u32, x.rem_euclid(1.0) as f32);
+            // Uno de cada cuatro huecos trae un rayo, con su segundo destello.
+            let bolt = if hash(slot, 3) < 0.27 { (1.0 - f).powi(5).max((1.0 - (f - 0.3).abs() / 0.12).max(0.0) * 0.7) } else { 0.0 };
+            mix(dim(c1, 0.1 + 0.08 * noise(led, t, 1.0)), [1.0; 3], bolt)
+        }
     }
 }
 
@@ -70,6 +129,22 @@ pub fn frame(p: &RgbApplyParams, t: f64, out: &mut Vec<[u8; 3]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todos_los_efectos_se_mueven_sin_salirse() {
+        for effect in RgbEffect::ALL {
+            let p = RgbApplyParams { effect, ..Default::default() };
+            let mut seen = std::collections::HashSet::new();
+            for i in 0..400 {
+                let c = color(&p, i % 5, (i % 13) as f32 / 13.0, 1e6 + i as f64 * 0.05);
+                assert!(c.iter().all(|v| (-1e-4..=1.0001).contains(v)), "{effect:?}: {c:?}");
+                let mut leds = Vec::new();
+                frame(&p, 1e6 + i as f64 * 0.05, &mut leds);
+                seen.insert(leds);
+            }
+            assert_eq!(seen.len() > 1, !matches!(effect, RgbEffect::Static | RgbEffect::Off), "{effect:?}");
+        }
+    }
 
     #[test]
     fn la_luz_da_la_vuelta_al_ventilador() {

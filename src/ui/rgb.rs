@@ -1,6 +1,6 @@
 //! Iluminación RGB: visor de RAM y ventiladores con los colores en vivo, y panel de opciones.
 
-use super::App;
+use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
@@ -15,14 +15,31 @@ use std::time::Duration;
 
 const FURY: &str = "fury:smbus";
 const ALL: &str = "all";
-const EFFECTS: [(RgbEffect, &str); 7] = [
-    (RgbEffect::Static, "Estático"),
-    (RgbEffect::Breathing, "Pulso"),
-    (RgbEffect::Rainbow, "Arcoíris"),
-    (RgbEffect::Off, "Apagar"),
-    (RgbEffect::Spin, "Giro"),
-    (RgbEffect::DoubleSpin, "Giro doble"),
-    (RgbEffect::RainbowSpin, "Giro arcoíris"),
+macro_rules! icon {
+    ($name:literal) => {
+        include_str!(concat!("../../ui/assets/icons/rgb/", $name, ".svg"))
+    };
+}
+
+/// Efecto, nombre e icono.
+const EFFECTS: [(RgbEffect, &str, &str); 17] = [
+    (RgbEffect::Static, "Estático", icon!("estatico")),
+    (RgbEffect::Breathing, "Pulso", icon!("pulso")),
+    (RgbEffect::Heartbeat, "Latido", icon!("latido")),
+    (RgbEffect::Rainbow, "Arcoíris", icon!("arcoiris")),
+    (RgbEffect::Cycle, "Ciclo", icon!("ciclo")),
+    (RgbEffect::Wave, "Ola", icon!("ola")),
+    (RgbEffect::Spin, "Giro", icon!("giro")),
+    (RgbEffect::DoubleSpin, "Giro doble", icon!("giro-doble")),
+    (RgbEffect::RainbowSpin, "Giro arcoíris", icon!("giro-arcoiris")),
+    (RgbEffect::Bounce, "Vaivén", icon!("vaiven")),
+    (RgbEffect::Fill, "Carga", icon!("carga")),
+    (RgbEffect::Alternate, "Alterno", icon!("alterno")),
+    (RgbEffect::Twinkle, "Destellos", icon!("destellos")),
+    (RgbEffect::Fire, "Fuego", icon!("fuego")),
+    (RgbEffect::Aurora, "Aurora", icon!("aurora")),
+    (RgbEffect::Storm, "Tormenta", icon!("tormenta")),
+    (RgbEffect::Off, "Apagar", icon!("apagar")),
 ];
 const SWATCHES: [(&str, [u8; 3]); 6] = [
     ("Cian RGB", [0x00, 0xE5, 0xFF]),
@@ -382,11 +399,10 @@ impl App {
 
         ui.add_space(6.0);
         field_label(ui, "Efecto de iluminación");
-        let w = half_width(ui);
-        for row in EFFECTS.chunks(2) {
+        for row in EFFECTS.chunks(3) {
             ui.horizontal(|ui| {
-                for (effect, label) in row {
-                    if tile_button(ui, vec2(w, 36.0), None, label, self.rgb.edit.effect == *effect).clicked() {
+                for (effect, label, icon) in row {
+                    if effect_tile(ui, icon, label, self.rgb.edit.effect == *effect).clicked() {
                         self.rgb.edit.effect = *effect;
                     }
                 }
@@ -425,6 +441,24 @@ impl App {
             }
         }
     }
+}
+
+/// Ancho para tres botones por fila.
+fn third_width(ui: &Ui) -> f32 {
+    ((ui.max_rect().width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).floor()
+}
+
+/// Botón con el icono encima del nombre.
+fn effect_tile(ui: &mut Ui, icon: &str, label: &str, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(third_width(ui), 56.0), Sense::click());
+    let p = ui.painter();
+    let color = tile_background(p, rect, &resp, active);
+    let at = Rect::from_center_size(rect.center_top() + vec2(0.0, 20.0), Vec2::splat(20.0));
+    svg::paint(p, at, icon, if active { CYAN } else { color });
+    let g = elided(p, label, FontId::proportional(11.5), color, rect.width() - 8.0);
+    p.galley(pos2(rect.center().x - g.size().x / 2.0, rect.bottom() - 8.0 - g.size().y), g, color);
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
+    resp
 }
 
 /// Muestras, código HEX y selector de un color.

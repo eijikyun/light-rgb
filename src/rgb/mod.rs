@@ -22,9 +22,30 @@ pub enum RgbEffect {
     /// Dos luces enfrentadas, cada una con su color.
     DoubleSpin,
     RainbowSpin,
+    Heartbeat,
+    /// Todas las luces recorren juntas el arcoíris.
+    Cycle,
+    Wave,
+    /// Una luz va y viene.
+    Bounce,
+    /// El ventilador se llena de luz y se apaga.
+    Fill,
+    /// Mitades de dos colores que se cambian el sitio.
+    Alternate,
+    Twinkle,
+    Fire,
+    Aurora,
+    Storm,
 }
 
 impl RgbEffect {
+    #[cfg(test)]
+    pub const ALL: [Self; 17] = [
+        Self::Static, Self::Breathing, Self::Rainbow, Self::Off, Self::Spin, Self::DoubleSpin, Self::RainbowSpin,
+        Self::Heartbeat, Self::Cycle, Self::Wave, Self::Bounce, Self::Fill, Self::Alternate, Self::Twinkle, Self::Fire,
+        Self::Aurora, Self::Storm,
+    ];
+
     /// Lo calcula el programa cuadro a cuadro; los demás los hace el propio aparato.
     pub fn animated(self) -> bool {
         self.basic() != self
@@ -34,21 +55,21 @@ impl RgbEffect {
     pub fn basic(self) -> Self {
         match self {
             Self::Static | Self::Breathing | Self::Rainbow | Self::Off => self,
-            Self::Spin | Self::DoubleSpin => Self::Breathing,
-            Self::RainbowSpin => Self::Rainbow,
+            Self::RainbowSpin | Self::Cycle | Self::Aurora => Self::Rainbow,
+            _ => Self::Breathing,
         }
     }
 
     pub fn uses_color(self) -> bool {
-        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Off)
+        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Cycle | Self::Fire | Self::Aurora | Self::Off)
     }
 
     pub fn uses_second_color(self) -> bool {
-        matches!(self, Self::DoubleSpin)
+        matches!(self, Self::DoubleSpin | Self::Wave | Self::Alternate | Self::Twinkle)
     }
 
     pub fn has_direction(self) -> bool {
-        matches!(self, Self::Spin | Self::DoubleSpin | Self::RainbowSpin)
+        matches!(self, Self::Spin | Self::DoubleSpin | Self::RainbowSpin | Self::Wave | Self::Fill | Self::Aurora)
     }
 }
 

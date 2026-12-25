@@ -148,6 +148,8 @@ fn capturas_rgb() {
     click(&mut h, "Giro doble");
     assert!(h.query_by_label("Girar al revés").is_some());
     shot(&mut h, "rgb-giro");
+    click(&mut h, "Fuego");
+    shot(&mut h, "rgb-fuego");
 }
 
 #[test]
