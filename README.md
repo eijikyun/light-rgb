@@ -136,4 +136,4 @@ Si prefieres compilar sin variables de entorno, puedes introducir tu **Client ID
 - `src/vdd.rs`: gestión de monitor secundario virtual.
 - `ui/assets/sprites/`: animaciones de ejemplo para la mascota.
 
-Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Lo aprendido al probar con aparatos reales está en [docs/HALLAZGOS.md](docs/HALLAZGOS.md).
