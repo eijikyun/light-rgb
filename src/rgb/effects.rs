@@ -2,7 +2,7 @@
 //! usan estas mismas cuentas.
 
 use super::fury::{MAX_MODULES, MODULE_LEDS};
-use super::{CustomEffect, Motion, RgbApplyParams, RgbEffect};
+use super::{CustomEffect, Motion, Paint, RgbApplyParams, RgbEffect};
 use std::f32::consts::TAU;
 
 /// LEDs que se calculan por aparato: de sobra para una cadena de ventiladores.
@@ -85,6 +85,42 @@ fn palette(c: &CustomEffect, x: f32) -> Rgb {
     mix(rgb(c.colors[i]), rgb(c.colors[(i + 1) % n]), f)
 }
 
+/// Color del dibujo en ese punto. `ring` puede salirse de 0 a 1: el dibujo da la vuelta.
+fn painted(c: &CustomEffect, paint: &Paint, part: Part, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
+    let rows = if part == Part::Ram { &paint.ram } else { &paint.fans };
+    let at = |unit: i64, ring: f32| {
+        let Some(row) = rows.get(unit.rem_euclid(rows.len().max(1) as i64) as usize).filter(|r| !r.is_empty()) else {
+            return [0.0; 3];
+        };
+        let n = row.len();
+        // En el ventilador el LED 0 está en el punto 0; en la RAM, cada LED ocupa el centro de su tramo.
+        let x = ring.rem_euclid(1.0) * n as f32 - if part == Part::Ram { 0.5 } else { 0.0 };
+        if !c.smooth {
+            return rgb(row[(x + 0.5 + 1e-3).floor().max(0.0) as usize % n]);
+        }
+        let i = x.floor();
+        let get = |i: i64| rgb(row[i.rem_euclid(n as i64) as usize]);
+        mix(get(i as i64), get(i as i64 + 1), x - i)
+    };
+    let still = || at(unit as i64, ring);
+    match c.motion {
+        Motion::Still | Motion::Fade => still(),
+        Motion::Spin => at(unit as i64, ring - turn(t, 0.3)),
+        Motion::Wave => {
+            // Todo el dibujo pasa de un ventilador o módulo al siguiente.
+            let n = rows.len().max(1) as f64;
+            let x = unit as f32 + ring - turn(t, 0.4 / n) * n as f32;
+            at(x.floor() as i64, x)
+        }
+        Motion::Bounce => at(unit as i64, ring + 0.25 - 0.5 * swing(turn(t, 0.25))),
+        Motion::Pulse => dim(still(), 0.12 + 0.88 * swing(turn(t, 0.4))),
+        Motion::Twinkle => {
+            let blink = swing(turn(t, 0.2 + 0.3 * hash(led, 1) as f64) + hash(led, 2));
+            dim(still(), 0.1 + 0.9 * blink.powi(2))
+        }
+    }
+}
+
 fn custom(c: &CustomEffect, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
     let width = (c.width as f32 / 100.0).clamp(0.05, 1.0);
     match c.motion {
@@ -135,10 +171,10 @@ fn pulse(p: &RgbApplyParams, t: f64) -> f32 {
 /// o a lo largo de ese módulo de RAM.
 pub fn color(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f32, t: f64) -> Rgb {
     let t = pace(p, part, t);
-    dim(shape(p, screen, unit, ring, t), pulse(p, t))
+    dim(shape(p, screen, part, unit, ring, t), pulse(p, t))
 }
 
-fn shape(p: &RgbApplyParams, screen: &Sectors, unit: usize, ring: f32, t: f64) -> Rgb {
+fn shape(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f32, t: f64) -> Rgb {
     let ring = if p.reverse { 1.0 - ring } else { ring };
     let (c1, c2) = (rgb([p.r, p.g, p.b]), rgb(p.color2));
     let led = (unit * 64 + (ring * p.leds.max(1) as f32) as usize) as u32;
@@ -196,7 +232,10 @@ fn shape(p: &RgbApplyParams, screen: &Sectors, unit: usize, ring: f32, t: f64) -
             let i = x as usize;
             mix(screen[i % SECTORS], screen[(i + 1) % SECTORS], x.fract())
         }
-        RgbEffect::Custom => p.custom.as_ref().map_or(c1, |c| custom(c, unit, ring, led, t)),
+        RgbEffect::Custom => p.custom.as_ref().map_or(c1, |c| match &c.paint {
+            Some(paint) => painted(c, paint, part, unit, ring, led, t),
+            None => custom(c, unit, ring, led, t),
+        }),
     }
 }
 
@@ -216,7 +255,7 @@ pub fn ram_frame(p: &RgbApplyParams, screen: &Sectors, t: f64) -> (Vec<[u8; 3]>,
     let t = pace(p, Part::Ram, t);
     let leds = (0..MAX_MODULES * MODULE_LEDS).map(|i| {
         let ring = ((i % MODULE_LEDS) as f32 + 0.5) / MODULE_LEDS as f32;
-        shape(p, screen, i / MODULE_LEDS, ring, t).map(|v| (v * 255.0).round() as u8)
+        shape(p, screen, Part::Ram, i / MODULE_LEDS, ring, t).map(|v| (v * 255.0).round() as u8)
     });
     (leds.collect(), (p.brightness.min(100) as f32 * pulse(p, t)).round() as u8)
 }
@@ -246,7 +285,7 @@ mod tests {
     #[test]
     fn los_personalizados_usan_sus_colores() {
         let look = |motion, smooth, colors: &[[u8; 3]]| {
-            let c = CustomEffect { id: "x".into(), name: "x".into(), colors: colors.into(), motion, smooth, width: 40 };
+            let c = CustomEffect { id: "x".into(), name: "x".into(), colors: colors.into(), motion, smooth, width: 40, paint: None };
             let p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(c), brightness: 100, ..Default::default() };
             let mut all = Vec::new();
             for i in 0..200 {
@@ -264,6 +303,35 @@ mod tests {
         }
         let hard = look(Motion::Fade, false, &[[255, 0, 0], [0, 0, 255]]);
         assert!(hard.iter().all(|c| *c == [255, 0, 0] || *c == [0, 0, 255]), "sin mezcla");
+    }
+
+    #[test]
+    fn el_dibujo_llega_a_cada_led() {
+        let row = |s: u8| (0..12).map(|i| [s, i * 20, 255 - i * 9]).collect::<Vec<_>>();
+        let paint = Paint { ram: vec![row(1), row(2)], fans: vec![row(3)[..8].to_vec(), row(4)[..8].to_vec()] };
+        for smooth in [true, false] {
+            let mut c = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![], motion: Motion::Still, smooth, width: 40, paint: Some(paint.clone()) };
+            let mut p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(c.clone()), brightness: 100, leds: 8, ..Default::default() };
+            let mut leds = Vec::new();
+            frame(&p, &DARK, 3.3, &mut leds);
+            assert_eq!(leds[..16], paint.fans.concat(), "cada LED con su color");
+            assert_eq!(leds[16..32], leds[..16], "y se repite en los siguientes");
+            let (ram, level) = ram_frame(&p, &DARK, 3.3);
+            assert_eq!((&ram[..24], level), (&paint.ram.concat()[..], 100));
+            for motion in [Motion::Spin, Motion::Wave, Motion::Bounce, Motion::Pulse, Motion::Twinkle] {
+                c.motion = motion;
+                p.custom = Some(c.clone());
+                let mut seen = std::collections::HashSet::new();
+                for i in 0..100 {
+                    frame(&p, &DARK, i as f64 * 0.05, &mut leds);
+                    seen.insert(leds.clone());
+                }
+                assert!(seen.len() > 4, "{motion:?} se mueve");
+            }
+        }
+        let empty = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![], motion: Motion::Wave, smooth: true, width: 40, paint: Some(Paint::default()) };
+        let p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(empty), ..Default::default() };
+        assert_eq!(color(&p, &DARK, Part::Fan, 1, 0.3, 1.0), [0.0; 3], "sin dibujo, apagado");
     }
 
     #[test]

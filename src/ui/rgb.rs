@@ -1,11 +1,12 @@
 //! Iluminación RGB: visor de RAM y ventiladores con los colores en vivo, y panel de opciones.
 
+use super::canvas::{self, Tool};
 use super::pet::card;
 use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::{CustomEffect, MAX_COLORS, Motion, RgbApplyParams, RgbDeviceInfo, RgbEffect, effects::{self, Part}};
+use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -46,7 +47,7 @@ const EFFECTS: [(RgbEffect, &str, &str); 18] = [
     (RgbEffect::Off, "Apagar", icon!("apagar")),
 ];
 /// Movimientos para los efectos personalizados.
-const MOTIONS: [(Motion, &str, &str); 7] = [
+pub(super) const MOTIONS: [(Motion, &str, &str); 7] = [
     (Motion::Spin, "Girar", icon!("giro")),
     (Motion::Wave, "Recorrer", icon!("ola")),
     (Motion::Bounce, "Ir y venir", icon!("vaiven")),
@@ -70,10 +71,13 @@ pub struct RgbState {
     pub target: String,
     pub customs: Vec<CustomEffect>,
     /// Lo que marcan los controles; la zona vacía es «todo».
-    zone: String,
-    edit: RgbApplyParams,
-    hex: String,
-    hex2: String,
+    pub(super) zone: String,
+    pub(super) edit: RgbApplyParams,
+    pub(super) hex: String,
+    pub(super) hex2: String,
+    pub(super) tool: Tool,
+    /// Dibujo guardado mientras se prueba el modo de paleta.
+    stash: Option<Paint>,
     zoom: f32,
     screen: effects::Sectors,
     textures: Option<(TextureHandle, TextureHandle)>,
@@ -104,6 +108,8 @@ impl RgbState {
             hex: to_hex(edit.color()),
             hex2: to_hex(edit.color2),
             edit,
+            tool: Tool::default(),
+            stash: None,
             zoom: 1.0,
             screen: effects::sample_screen(0.0),
             textures: None,
@@ -173,12 +179,16 @@ impl RgbState {
     }
 
     /// Si lo elegido tiene RAM y si tiene ventiladores.
-    fn parts(&self) -> (bool, bool) {
+    pub(super) fn parts(&self) -> (bool, bool) {
         if self.target != ALL {
             return (self.target == FURY, self.target != FURY);
         }
         let ram = self.devices.iter().any(|d| d.id == FURY);
         (ram, !ram || self.devices.len() > 1)
+    }
+
+    pub(super) fn ram_count(&self) -> usize {
+        self.devices.iter().find(|d| d.id == FURY).map_or(2, |d| d.zones.len().saturating_sub(1).max(1))
     }
 
     /// Módulo de RAM elegido, si se edita solo uno.
@@ -191,7 +201,7 @@ impl RgbState {
     }
 
     /// Color puro e intensidad de un punto en el instante `t`.
-    fn led(&self, t: f64, part: Part, unit: usize, ring: f32) -> (Color32, f32) {
+    pub(super) fn led(&self, t: f64, part: Part, unit: usize, ring: f32) -> (Color32, f32) {
         if self.edit.effect == RgbEffect::Off {
             return (Color32::from_rgb(40, 46, 58), 0.0);
         }
@@ -369,17 +379,25 @@ impl App {
         if self.rgb.edit.effect == RgbEffect::Screen {
             self.rgb.screen = self.backend.rgb_screen().unwrap_or_else(|| effects::sample_screen(t));
         }
-        let rgb = &self.rgb;
         let p = ui.painter().with_clip_rect(area.expand2(vec2(20.0, 54.0)));
         let view = Rect::from_min_max(area.min, area.max - vec2(0.0, 44.0));
+        if self.rgb.painting() {
+            let moving = self.canvas(ui, view, &p, zoom, t);
+            let hint = "Haz clic o arrastra para pintar · Rueda para acercar o alejar";
+            p.text(area.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, hint, FontId::proportional(11.5), MUTED);
+            if moving {
+                ui.ctx().request_repaint_after(Duration::from_millis(33));
+            }
+            return;
+        }
+        let rgb = &self.rgb;
         let all = rgb.target == ALL;
-        let fury = rgb.devices.iter().find(|d| d.id == FURY);
         let (with_ram, with_fans) = rgb.parts();
         // En Global se reparten el sitio: la RAM arriba y los ventiladores abajo.
         let split = if with_ram && with_fans { view.top() + view.height() * 0.5 } else { view.top() };
         let ram_view = if with_fans { Rect::from_min_max(view.min, pos2(view.right(), split - 6.0)) } else { view };
         let fan_view = Rect::from_min_max(pos2(view.left(), split), view.max);
-        let count = fury.map_or(2, |d| d.zones.len().saturating_sub(1).max(1));
+        let count = rgb.ram_count();
         if with_fans {
             let size = (fan_view.width() * 0.42).min(fan_view.height() * if all { 0.94 } else { 0.78 }).min(220.0) * zoom;
             for i in 0..2 {
@@ -449,7 +467,7 @@ impl App {
         for row in EFFECTS.chunks(3) {
             ui.horizontal(|ui| {
                 for (effect, label, icon) in row {
-                    if effect_tile(ui, icon, label, self.rgb.edit.effect == *effect).clicked() {
+                    if effect_tile(ui, icon, label, self.rgb.edit.effect == *effect, 3).clicked() {
                         self.rgb.edit.effect = *effect;
                     }
                 }
@@ -495,14 +513,14 @@ impl App {
     }
 }
 
-/// Ancho para tres botones por fila.
-fn third_width(ui: &Ui) -> f32 {
-    ((ui.max_rect().width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).floor()
+/// Ancho para `n` botones por fila.
+fn part_width(ui: &Ui, n: usize) -> f32 {
+    ((ui.max_rect().width() - (n - 1) as f32 * ui.spacing().item_spacing.x) / n as f32).floor()
 }
 
-/// Botón con el icono encima del nombre.
-fn effect_tile(ui: &mut Ui, icon: &str, label: &str, active: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(third_width(ui), 56.0), Sense::click());
+/// Botón con el icono encima del nombre, de los que caben `per_row` en una fila.
+pub(super) fn effect_tile(ui: &mut Ui, icon: &str, label: &str, active: bool, per_row: usize) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(part_width(ui, per_row), 56.0), Sense::click());
     let p = ui.painter();
     let color = tile_background(p, rect, &resp, active);
     let at = Rect::from_center_size(rect.center_top() + vec2(0.0, 20.0), Vec2::splat(20.0));
@@ -524,20 +542,22 @@ impl App {
             ui.horizontal(|ui| {
                 for i in row * 3..row * 3 + 3 {
                     if let Some(c) = rgb.customs.get(i) {
-                        let icon = MOTIONS.iter().find(|m| m.0 == c.motion).map_or("", |m| m.2);
-                        if effect_tile(ui, icon, &c.name, editing.as_ref() == Some(&c.id)).clicked() {
+                        let motion = MOTIONS.iter().find(|m| m.0 == c.motion).map_or("", |m| m.2);
+                        let icon = if c.paint.is_some() { icon!("leds") } else { motion };
+                        if effect_tile(ui, icon, &c.name, editing.as_ref() == Some(&c.id), 3).clicked() {
                             chosen = Some(c.clone());
                         }
                     } else if i == rgb.customs.len() {
                         let new = editing.as_ref().is_some_and(|id| rgb.customs.iter().all(|c| c.id != *id));
-                        if effect_tile(ui, icon!("crear"), "Crear efecto", new).clicked() {
+                        if effect_tile(ui, icon!("crear"), "Crear efecto", new, 3).clicked() {
                             chosen = Some(CustomEffect {
                                 id: super::pet::new_id("efecto"),
                                 name: String::new(),
                                 colors: vec![SWATCHES[0].1, SWATCHES[2].1],
-                                motion: Motion::Spin,
+                                motion: Motion::Still,
                                 smooth: true,
                                 width: 100,
+                                paint: Some(canvas::blank()),
                             });
                         }
                     }
@@ -547,6 +567,7 @@ impl App {
         if let Some(c) = chosen {
             rgb.edit.effect = RgbEffect::Custom;
             rgb.edit.custom = Some(c);
+            rgb.stash = None;
         }
         ui.add_space(6.0);
         if rgb.edit.effect == RgbEffect::Custom && rgb.edit.custom.is_some() {
@@ -559,6 +580,25 @@ impl App {
         let Some(c) = &mut self.rgb.edit.custom else { return };
         let w = ui.available_width();
         text_field(ui, &mut c.name, "Nombre del efecto", w);
+        let painted = c.paint.is_some();
+        ui.horizontal(|ui| {
+            if effect_tile(ui, icon!("leds"), "LED a LED", painted, 2).clicked() && !painted {
+                c.paint = Some(self.rgb.stash.take().unwrap_or_else(canvas::blank));
+            }
+            if effect_tile(ui, icon!("ciclo"), "Con paleta", !painted, 2).clicked() && painted {
+                self.rgb.stash = c.paint.take();
+            }
+        });
+        if c.paint.is_some() {
+            self.canvas_tools(ui);
+        } else {
+            self.palette_tools(ui);
+        }
+        self.save_custom(ui);
+    }
+
+    fn palette_tools(&mut self, ui: &mut Ui) {
+        let Some(c) = &mut self.rgb.edit.custom else { return };
         field_label(ui, "Colores");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size = Vec2::splat(28.0);
@@ -579,7 +619,7 @@ impl App {
         for row in MOTIONS.chunks(3) {
             ui.horizontal(|ui| {
                 for (motion, label, icon) in row {
-                    if effect_tile(ui, icon, label, c.motion == *motion).clicked() {
+                    if effect_tile(ui, icon, label, c.motion == *motion, 3).clicked() {
                         c.motion = *motion;
                     }
                 }
@@ -589,7 +629,10 @@ impl App {
         if c.motion.has_width() {
             slider(ui, "Tamaño de la luz", &mut c.width, 10..=100, 5.0, |v| format!("{v}%"));
         }
-        let c = c.clone();
+    }
+
+    fn save_custom(&mut self, ui: &mut Ui) {
+        let Some(c) = self.rgb.edit.custom.clone() else { return };
         let saved = self.rgb.customs.iter().position(|x| x.id == c.id);
         let (mut save, mut delete) = (false, false);
         ui.horizontal(|ui| {
@@ -622,7 +665,7 @@ impl App {
 }
 
 /// Muestras, código HEX y selector de un color.
-fn color_field(ui: &mut Ui, title: &str, color: &mut [u8; 3], hex: &mut String) {
+pub(super) fn color_field(ui: &mut Ui, title: &str, color: &mut [u8; 3], hex: &mut String) {
     field_label(ui, title);
     let before = *color;
     ui.horizontal(|ui| {

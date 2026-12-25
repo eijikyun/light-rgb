@@ -176,13 +176,14 @@ fn capturas_rgb() {
 #[test]
 fn capturas_efecto_personalizado() {
     let _gpu = gpu();
-    let (mut h, _tx) = open([1180.0, 1300.0], true);
+    let (mut h, _tx) = open([1180.0, 1750.0], true);
     h.state_mut().open_view(View::Rgb);
     h.state_mut().rgb.select("msi:0db0:0076");
     h.run_steps(3);
     click(&mut h, "Crear efecto");
     click(&mut h, "Guardar efecto");
     assert_eq!(h.state().feedback.0, "Escribe un nombre para el efecto.");
+    click(&mut h, "Con paleta");
     click(&mut h, "Añadir color");
     h.state_mut().rgb.name_custom("Neón");
     click(&mut h, "Guardar efecto");
@@ -191,6 +192,67 @@ fn capturas_efecto_personalizado() {
     shot(&mut h, "rgb-personalizado");
     click(&mut h, "Eliminar efecto");
     assert!(h.state().backend.profile().rgb_effects.is_empty());
+}
+
+/// Arrastra el ratón entre dos puntos.
+fn drag(h: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(2);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(2);
+}
+
+#[test]
+fn capturas_lienzo() {
+    let _gpu = gpu();
+    let (mut h, _tx) = open([1180.0, 1750.0], true);
+    h.state_mut().open_view(View::Rgb);
+    click(&mut h, "Global");
+    click(&mut h, "Crear efecto");
+    h.run_steps(3);
+    let painted = |h: &Harness<'_, App>| h.state().rgb.edit.custom.clone().unwrap().paint.unwrap();
+    let lit = |rows: &[Vec<[u8; 3]>]| rows.iter().flatten().filter(|c| **c != [0; 3]).count();
+    assert_eq!(lit(&painted(&h).ram), 0);
+    let area = h.get_by_label("Lienzo de LEDs").rect();
+    // Un trazo rápido de lado a lado pinta el módulo entero, sin huecos.
+    let ram = |y: f32| (egui::pos2(area.left() + 5.0, y), egui::pos2(area.right() - 5.0, y));
+    let first = (0..400).map(|i| area.top() + i as f32).find(|y| {
+        let (a, b) = ram(*y);
+        drag(&mut h, a, b);
+        lit(&painted(&h).ram) > 0
+    });
+    assert_eq!(lit(&painted(&h).ram[..1]), 12, "sin huecos");
+    let row = h.state().rgb.edit.color();
+    assert!(painted(&h).ram[0].iter().all(|c| *c == row));
+    assert_eq!(lit(&painted(&h).fans), 0, "lo demás no se toca");
+    click(&mut h, "Borrar");
+    let (a, b) = ram(first.unwrap());
+    drag(&mut h, a, b);
+    assert_eq!(lit(&painted(&h).ram), 0, "el borrador limpia");
+    click(&mut h, "Pintar todo");
+    assert_eq!(lit(&painted(&h).ram), 24);
+    click(&mut h, "Limpiar todo");
+    click(&mut h, "Degradado");
+    // De arriba abajo por el centro y luego de lado a lado: alcanza todos los ventiladores.
+    for y in [0.3, 0.5, 0.7, 0.9].map(|k| area.top() + area.height() * k) {
+        let (a, b) = ram(y);
+        drag(&mut h, a, b);
+    }
+    let leds = h.state().rgb.edit.leds as usize;
+    assert!(painted(&h).fans.iter().any(|f| f.len() == leds && f[0] != f[leds / 2]), "degradado");
+    let (a, b) = ram(first.unwrap() + 8.0);
+    drag(&mut h, a, b);
+    click(&mut h, "Girar");
+    h.state_mut().rgb.name_custom("Mi dibujo");
+    click(&mut h, "Guardar efecto");
+    assert_eq!(h.state().backend.profile().rgb_effects[0].paint, Some(painted(&h)), "se guarda el dibujo");
+    shot(&mut h, "rgb-lienzo");
+    h.set_size(egui::vec2(1180.0, 740.0));
+    shot(&mut h, "rgb-lienzo-normal");
 }
 
 #[test]

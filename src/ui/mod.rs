@@ -1,5 +1,6 @@
 //! Ventana de Light RGB, dibujada con egui.
 
+mod canvas;
 mod images;
 mod lcd;
 mod pet;

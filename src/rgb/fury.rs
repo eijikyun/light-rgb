@@ -453,7 +453,7 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
         Aurora => (0x0A, 0, 0, speed(128, 64, 24), vec![c1], None),
         Custom => {
             let c = p.custom.as_ref();
-            let colors = c.map_or(vec![c1], |c| c.colors.clone());
+            let colors = c.map_or(vec![c1], |c| c.main_colors());
             match c.map_or(Motion::Still, |c| c.motion) {
                 Motion::Still => (0x00, 0, 0, 0, colors[..1].to_vec(), None),
                 Motion::Spin => (0x06, 0, 7, speed(45, 25, 10), colors, None),

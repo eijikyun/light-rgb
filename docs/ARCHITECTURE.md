@@ -85,6 +85,7 @@ La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en o
 | `src/hid.rs` | Encuentra la pantalla en Windows y le escribe los paquetes, en tandas de 32 trozos. |
 | `src/media.rs` | Imágenes, GIF, video y captura de monitor. |
 | `src/pet.rs` | Animaciones de la mascota, detección de programas abiertos y chat con IA. |
+| `src/ui/canvas.rs` | Lienzo para pintar efectos LED a LED. |
 | `src/rgb/` | Un controlador por fabricante. `mod.rs` los reúne y `fury.rs` maneja la RAM. |
 | `src/rgb/engine.rs` | Hilo que habla con los aparatos RGB. Envía los efectos animados cuadro a cuadro y duerme si no hay ninguno. |
 | `src/rgb/effects.rs` | Color de cada LED en cada instante. Lo usan tanto las luces como la vista previa. |
@@ -124,6 +125,8 @@ Al abrir la aplicación se vuelve a aplicar lo guardado. Cerrar la ventana la de
 El controlador gráfico no devuelve toda su memoria al cerrar la ventana. Por eso, 10 segundos después y si no hay nada a medias, el programa arranca una copia de sí mismo con `--minimized --relay`, le pasa el registro, el chat y lo elegido en la ventana (`Session`) y se cierra. La pantalla LCD se reconecta en ese momento. OpenGL se enlaza con carga diferida (`build.rs`), así que la copia nueva no lo carga hasta que se abre la ventana.
 
 `PawnIOLib.dll` carga una copia del núcleo de Windows que ocupa 6 MB. Por eso, tras aplicar los colores guardados al arrancar, `fury::release` la cierra; se vuelve a abrir sola cuando hace falta.
+
+A la RAM le habla un hilo propio que solo guarda el último encargo, con 16 ms de pausa entre registros. **No se debe escribir más rápido ni en un módulo que no se identifique**: el controlador puede quedar en mal estado. Por eso el dibujo LED a LED de la RAM (`fury::LED_BY_LED`) sigue apagado hasta que pase la prueba `la_ram_guarda_lo_que_se_le_dibuja`.
 
 ## Ejecutar, compilar y distribuir
 
