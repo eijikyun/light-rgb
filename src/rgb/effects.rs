@@ -1,7 +1,7 @@
 //! Efectos que calcula el programa, LED a LED. La vista previa de la ventana y los LEDs de verdad
 //! usan estas mismas cuentas.
 
-use super::{RgbApplyParams, RgbEffect};
+use super::{CustomEffect, Motion, RgbApplyParams, RgbEffect};
 use std::f32::consts::TAU;
 
 /// LEDs que se calculan por aparato: de sobra para una cadena de ventiladores.
@@ -54,6 +54,49 @@ fn noise(seed: u32, t: f64, hz: f64) -> f32 {
 /// Subida y bajada suave, de 0 a 1.
 fn swing(x: f32) -> f32 {
     0.5 - 0.5 * (x * TAU).cos()
+}
+
+/// Color de la paleta en `x`, que da la vuelta de 1 a 0.
+fn palette(c: &CustomEffect, x: f32) -> Rgb {
+    let n = c.colors.len();
+    if n == 0 {
+        return [0.0; 3];
+    }
+    let x = x.rem_euclid(1.0) * n as f32;
+    let i = (x as usize).min(n - 1);
+    let f = if c.smooth { x - i as f32 } else { 0.0 };
+    mix(rgb(c.colors[i]), rgb(c.colors[(i + 1) % n]), f)
+}
+
+fn custom(c: &CustomEffect, unit: usize, ring: f32, led: u32, t: f64) -> Rgb {
+    let width = (c.width as f32 / 100.0).clamp(0.05, 1.0);
+    match c.motion {
+        Motion::Still => palette(c, ring),
+        Motion::Spin if width == 1.0 => palette(c, ring - turn(t, 0.4)),
+        Motion::Spin => {
+            // Los colores se reparten desde la cabeza hasta el final de la cola.
+            let x = (turn(t, 0.4) - ring).rem_euclid(1.0) / width;
+            let n = c.colors.len().max(1) as f32;
+            let last = if c.smooth { (n - 1.0) / n } else { 0.999 };
+            dim(palette(c, x.min(1.0) * last), ((1.0 - x) / 0.2).clamp(0.0, 1.0))
+        }
+        Motion::Wave => palette(c, (ring + unit as f32) / 3.0 - turn(t, 0.2)),
+        Motion::Bounce => {
+            let far = (ring - swing(turn(t, 0.3))).abs();
+            dim(palette(c, ring), (1.0 - far / width).max(0.0).powi(2))
+        }
+        Motion::Fade => palette(c, turn(t, 0.25 / c.colors.len().max(1) as f64)),
+        Motion::Pulse => {
+            let n = c.colors.len().max(1);
+            let beat = turn(t, 0.4 / n as f64) * n as f32;
+            let color = c.colors.get(beat as usize % n).copied().unwrap_or_default();
+            dim(rgb(color), swing(beat.fract()))
+        }
+        Motion::Twinkle => {
+            let blink = swing(turn(t, 0.2 + 0.3 * hash(led, 1) as f64) + hash(led, 2));
+            dim(palette(c, hash(led, 5)), blink.powi(4))
+        }
+    }
 }
 
 /// Color de un punto, sin aplicar el brillo. `ring` va de 0 a 1 alrededor del ventilador número `unit`.
@@ -112,6 +155,7 @@ pub fn color(p: &RgbApplyParams, unit: usize, ring: f32, t: f64) -> Rgb {
             let bolt = if hash(slot, 3) < 0.27 { (1.0 - f).powi(5).max((1.0 - (f - 0.3).abs() / 0.12).max(0.0) * 0.7) } else { 0.0 };
             mix(dim(c1, 0.1 + 0.08 * noise(led, t, 1.0)), [1.0; 3], bolt)
         }
+        RgbEffect::Custom => p.custom.as_ref().map_or(c1, |c| custom(c, unit, ring, led, t)),
     }
 }
 
@@ -144,6 +188,29 @@ mod tests {
             }
             assert_eq!(seen.len() > 1, !matches!(effect, RgbEffect::Static | RgbEffect::Off), "{effect:?}");
         }
+    }
+
+    #[test]
+    fn los_personalizados_usan_sus_colores() {
+        let look = |motion, smooth, colors: &[[u8; 3]]| {
+            let c = CustomEffect { id: "x".into(), name: "x".into(), colors: colors.into(), motion, smooth, width: 40 };
+            let p = RgbApplyParams { effect: RgbEffect::Custom, custom: Some(c), brightness: 100, ..Default::default() };
+            let mut all = Vec::new();
+            for i in 0..200 {
+                let mut leds = Vec::new();
+                frame(&p, i as f64 * 0.05, &mut leds);
+                all.extend(leds);
+            }
+            all
+        };
+        for motion in [Motion::Spin, Motion::Wave, Motion::Bounce, Motion::Fade, Motion::Pulse, Motion::Twinkle, Motion::Still] {
+            let leds = look(motion, true, &[[255, 0, 0], [0, 0, 255]]);
+            assert!(leds.iter().all(|c| c[1] == 0), "{motion:?} saca un color que no se eligió");
+            assert!(leds.iter().any(|c| c[0] > 180) && leds.iter().any(|c| c[2] > 180), "{motion:?} no usa los dos");
+            look(motion, false, &[]);
+        }
+        let hard = look(Motion::Fade, false, &[[255, 0, 0], [0, 0, 255]]);
+        assert!(hard.iter().all(|c| *c == [255, 0, 0] || *c == [0, 0, 255]), "sin mezcla");
     }
 
     #[test]

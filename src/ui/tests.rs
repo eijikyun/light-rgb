@@ -153,6 +153,26 @@ fn capturas_rgb() {
 }
 
 #[test]
+fn capturas_efecto_personalizado() {
+    let _gpu = gpu();
+    let (mut h, _tx) = open([1180.0, 1300.0], true);
+    h.state_mut().open_view(View::Rgb);
+    h.state_mut().rgb.select("msi:0db0:0076");
+    h.run_steps(3);
+    click(&mut h, "Crear efecto");
+    click(&mut h, "Guardar efecto");
+    assert_eq!(h.state().feedback.0, "Escribe un nombre para el efecto.");
+    click(&mut h, "Añadir color");
+    h.state_mut().rgb.name_custom("Neón");
+    click(&mut h, "Guardar efecto");
+    let saved = h.state().backend.profile().rgb_effects;
+    assert_eq!((saved.len(), saved[0].name.as_str(), saved[0].colors.len()), (1, "Neón", 3));
+    shot(&mut h, "rgb-personalizado");
+    click(&mut h, "Eliminar efecto");
+    assert!(h.state().backend.profile().rgb_effects.is_empty());
+}
+
+#[test]
 fn capturas_ajustes() {
     let _gpu = gpu();
     let (mut h, _tx) = open([1180.0, 1500.0], true);

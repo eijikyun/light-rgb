@@ -9,7 +9,7 @@ use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
 use crate::hid::UsbError;
 use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel};
-use crate::rgb::{self, engine::Engine, RgbApplyParams, RgbDeviceInfo, RgbEffect};
+use crate::rgb::{self, CustomEffect, engine::Engine, RgbApplyParams, RgbDeviceInfo, RgbEffect};
 use crate::system;
 use crate::tts::{self, Tts};
 use crate::vdd::{self, VddStatus};
@@ -533,6 +533,11 @@ impl Backend {
             };
             b.events.feedback(Ok(format!("{}{warn} ({note}).", msgs.join(" · "))));
         });
+    }
+
+    pub fn save_rgb_effects(&self, list: Vec<CustomEffect>, done: String) {
+        self.edit_profile(|p| p.rgb_effects = list);
+        self.events.feedback(Ok(done));
     }
 
     /// Instala el monitor virtual si falta; si ya está, lo activa o desactiva.

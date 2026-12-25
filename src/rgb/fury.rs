@@ -1,4 +1,4 @@
-use super::{RgbApplyParams, RgbBackend, RgbDeviceInfo, RgbEffect};
+use super::{Motion, RgbApplyParams, RgbBackend, RgbDeviceInfo, RgbEffect};
 use anyhow::{Context, Result, bail};
 use libloading::{Library, Symbol};
 use std::ffi::{CString, c_char, c_void};
@@ -306,6 +306,19 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
         Twinkle => (0x06, 0, 3, speed(28, 20, 10), vec![c1], None),
         Fire => (0x09, 0, 0, speed(64, 52, 40), vec![c1], None),
         Aurora => (0x0A, 0, 0, speed(128, 64, 24), vec![c1], None),
+        Custom => {
+            let c = p.custom.as_ref();
+            let colors = c.map_or(vec![c1], |c| c.colors.clone());
+            match c.map_or(Motion::Still, |c| c.motion) {
+                Motion::Still => (0x00, 0, 0, 0, colors[..1].to_vec(), None),
+                Motion::Spin => (0x06, 0, 7, speed(45, 25, 10), colors, None),
+                Motion::Wave => (0x05, 0, 12, speed(16, 8, 3), colors, Some(black)),
+                Motion::Bounce => (0x05, 12, 12, speed(60, 40, 20), colors, Some(black)),
+                Motion::Fade => (0x04, 0, 0, 0, colors, None),
+                Motion::Pulse => (0x03, 0, 0, speed(0x50, 0x28, 0x10), colors, None),
+                Motion::Twinkle => (0x06, 0, 3, speed(28, 20, 10), colors, None),
+            }
+        }
         Storm => (0x07, 0, 0, speed(18, 12, 6), vec![[255; 3]], Some(c1.map(|v| v / 8))),
     };
     let mut steps = vec![
@@ -328,7 +341,7 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
     if let Some(b) = back {
         steps.extend((0..3).map(|k| (FURY_REG_BG_RED + k as u8, b[k])));
     }
-    if p.effect == Alternate {
+    if mode == 0x04 {
         // Tiempo quieto en cada color y tiempo de cambio.
         steps.extend([(0x12, speed(3, 2, 1)), (0x13, 1), (0x14, speed(6, 3, 1)), (0x15, 1)]);
     }

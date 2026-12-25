@@ -36,6 +36,8 @@ pub enum RgbEffect {
     Fire,
     Aurora,
     Storm,
+    /// Creado por el usuario; va en `RgbApplyParams::custom`.
+    Custom,
 }
 
 impl RgbEffect {
@@ -61,7 +63,7 @@ impl RgbEffect {
     }
 
     pub fn uses_color(self) -> bool {
-        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Cycle | Self::Fire | Self::Aurora | Self::Off)
+        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Cycle | Self::Fire | Self::Aurora | Self::Custom | Self::Off)
     }
 
     pub fn uses_second_color(self) -> bool {
@@ -69,8 +71,47 @@ impl RgbEffect {
     }
 
     pub fn has_direction(self) -> bool {
-        matches!(self, Self::Spin | Self::DoubleSpin | Self::RainbowSpin | Self::Wave | Self::Fill | Self::Aurora)
+        matches!(self, Self::Spin | Self::DoubleSpin | Self::RainbowSpin | Self::Wave | Self::Fill | Self::Aurora | Self::Custom)
     }
+}
+
+/// Cómo se mueven los colores de un efecto personalizado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    #[default]
+    Spin,
+    /// Los colores pasan de un ventilador al siguiente.
+    Wave,
+    Bounce,
+    /// Todas las luces cambian juntas de un color a otro.
+    Fade,
+    /// Un color en cada pulso.
+    Pulse,
+    Twinkle,
+    Still,
+}
+
+impl Motion {
+    /// La luz ocupa solo una parte del ventilador.
+    pub fn has_width(self) -> bool {
+        matches!(self, Self::Spin | Self::Bounce)
+    }
+}
+
+pub const MAX_COLORS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomEffect {
+    pub id: String,
+    pub name: String,
+    /// Entre 1 y `MAX_COLORS`.
+    pub colors: Vec<[u8; 3]>,
+    pub motion: Motion,
+    /// Mezcla un color con el siguiente en vez de cortar.
+    pub smooth: bool,
+    /// Parte del ventilador que ocupa la luz, en %.
+    pub width: u8,
 }
 
 fn default_color2() -> [u8; 3] {
@@ -97,6 +138,8 @@ pub struct RgbApplyParams {
     pub leds: u8,
     #[serde(default)]
     pub reverse: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomEffect>,
 }
 
 impl Default for RgbApplyParams {
@@ -112,6 +155,7 @@ impl Default for RgbApplyParams {
             color2: default_color2(),
             leds: default_leds(),
             reverse: false,
+            custom: None,
         }
     }
 }

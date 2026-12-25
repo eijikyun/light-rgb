@@ -1,10 +1,11 @@
 //! Iluminación RGB: visor de RAM y ventiladores con los colores en vivo, y panel de opciones.
 
+use super::pet::card;
 use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::{RgbApplyParams, RgbDeviceInfo, RgbEffect, effects};
+use crate::rgb::{CustomEffect, MAX_COLORS, Motion, RgbApplyParams, RgbDeviceInfo, RgbEffect, effects};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -41,6 +42,16 @@ const EFFECTS: [(RgbEffect, &str, &str); 17] = [
     (RgbEffect::Storm, "Tormenta", icon!("tormenta")),
     (RgbEffect::Off, "Apagar", icon!("apagar")),
 ];
+/// Movimientos para los efectos personalizados.
+const MOTIONS: [(Motion, &str, &str); 7] = [
+    (Motion::Spin, "Girar", icon!("giro")),
+    (Motion::Wave, "Recorrer", icon!("ola")),
+    (Motion::Bounce, "Ir y venir", icon!("vaiven")),
+    (Motion::Fade, "Cambiar", icon!("ciclo")),
+    (Motion::Pulse, "Pulsar", icon!("pulso")),
+    (Motion::Twinkle, "Destellar", icon!("destellos")),
+    (Motion::Still, "Quieto", icon!("estatico")),
+];
 const SWATCHES: [(&str, [u8; 3]); 6] = [
     ("Cian RGB", [0x00, 0xE5, 0xFF]),
     ("Violeta", [0x8B, 0x5C, 0xF6]),
@@ -54,6 +65,7 @@ pub struct RgbState {
     pub devices: Vec<RgbDeviceInfo>,
     pub states: HashMap<String, RgbApplyParams>,
     pub target: String,
+    pub customs: Vec<CustomEffect>,
     /// Lo que marcan los controles; la zona vacía es «todo».
     zone: String,
     edit: RgbApplyParams,
@@ -83,6 +95,7 @@ impl RgbState {
             devices: Vec::new(),
             states: HashMap::new(),
             target: ALL.into(),
+            customs: Vec::new(),
             zone: String::new(),
             hex: to_hex(edit.color()),
             hex2: to_hex(edit.color2),
@@ -110,6 +123,11 @@ impl RgbState {
         if !zones.contains(&self.zone) {
             self.zone = zones.first().cloned().unwrap_or_default();
         }
+    }
+
+    #[cfg(test)]
+    pub fn name_custom(&mut self, name: &str) {
+        self.edit.custom.as_mut().expect("editor abierto").name = name.into();
     }
 
     pub fn free_textures(&mut self) {
@@ -410,6 +428,7 @@ impl App {
         }
 
         ui.add_space(6.0);
+        self.custom_effects(ui);
         let effect = self.rgb.edit.effect;
         if effect.uses_color() {
             let mut color = self.rgb.edit.color();
@@ -459,6 +478,114 @@ fn effect_tile(ui: &mut Ui, icon: &str, label: &str, active: bool) -> egui::Resp
     p.galley(pos2(rect.center().x - g.size().x / 2.0, rect.bottom() - 8.0 - g.size().y), g, color);
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
     resp
+}
+
+impl App {
+    /// Efectos creados por el usuario y, con uno elegido, su editor. La vista previa enseña los cambios al momento.
+    fn custom_effects(&mut self, ui: &mut Ui) {
+        field_label(ui, "Mis efectos");
+        let rgb = &mut self.rgb;
+        let editing = rgb.edit.custom.as_ref().filter(|_| rgb.edit.effect == RgbEffect::Custom).map(|c| c.id.clone());
+        let mut chosen = None;
+        for row in 0..=rgb.customs.len() / 3 {
+            ui.horizontal(|ui| {
+                for i in row * 3..row * 3 + 3 {
+                    if let Some(c) = rgb.customs.get(i) {
+                        let icon = MOTIONS.iter().find(|m| m.0 == c.motion).map_or("", |m| m.2);
+                        if effect_tile(ui, icon, &c.name, editing.as_ref() == Some(&c.id)).clicked() {
+                            chosen = Some(c.clone());
+                        }
+                    } else if i == rgb.customs.len() {
+                        let new = editing.as_ref().is_some_and(|id| rgb.customs.iter().all(|c| c.id != *id));
+                        if effect_tile(ui, icon!("crear"), "Crear efecto", new).clicked() {
+                            chosen = Some(CustomEffect {
+                                id: super::pet::new_id("efecto"),
+                                name: String::new(),
+                                colors: vec![SWATCHES[0].1, SWATCHES[2].1],
+                                motion: Motion::Spin,
+                                smooth: true,
+                                width: 100,
+                            });
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(c) = chosen {
+            rgb.edit.effect = RgbEffect::Custom;
+            rgb.edit.custom = Some(c);
+        }
+        ui.add_space(6.0);
+        if rgb.edit.effect == RgbEffect::Custom && rgb.edit.custom.is_some() {
+            card(ui, |ui| self.custom_editor(ui));
+            ui.add_space(6.0);
+        }
+    }
+
+    fn custom_editor(&mut self, ui: &mut Ui) {
+        let Some(c) = &mut self.rgb.edit.custom else { return };
+        let w = ui.available_width();
+        text_field(ui, &mut c.name, "Nombre del efecto", w);
+        field_label(ui, "Colores");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size = Vec2::splat(28.0);
+            let count = c.colors.len();
+            for (i, color) in c.colors.iter_mut().enumerate() {
+                let resp = ui.color_edit_button_srgb(color);
+                name_field(ui, &resp, &format!("Color {}", i + 1));
+            }
+            if count > 1 && icon_button(ui, Icon::Minus, "Quitar el último color").clicked() {
+                c.colors.pop();
+            }
+            if count < MAX_COLORS && icon_button(ui, Icon::Plus, "Añadir color").clicked() {
+                let fresh = SWATCHES.iter().find(|s| !c.colors.contains(&s.1)).unwrap_or(&SWATCHES[0]);
+                c.colors.push(fresh.1);
+            }
+        });
+        field_label(ui, "Movimiento");
+        for row in MOTIONS.chunks(3) {
+            ui.horizontal(|ui| {
+                for (motion, label, icon) in row {
+                    if effect_tile(ui, icon, label, c.motion == *motion).clicked() {
+                        c.motion = *motion;
+                    }
+                }
+            });
+        }
+        ui.checkbox(&mut c.smooth, "Mezclar los colores");
+        if c.motion.has_width() {
+            slider(ui, "Tamaño de la luz", &mut c.width, 10..=100, 5.0, |v| format!("{v}%"));
+        }
+        let c = c.clone();
+        let saved = self.rgb.customs.iter().position(|x| x.id == c.id);
+        let (mut save, mut delete) = (false, false);
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - if saved.is_some() { 40.0 } else { 0.0 };
+            ui.add_enabled_ui(saved.is_none_or(|i| self.rgb.customs[i] != c), |ui| {
+                save = tile_button(ui, vec2(w, 32.0), None, "Guardar efecto", false).clicked();
+            });
+            delete = saved.is_some() && icon_button(ui, Icon::Close, "Eliminar efecto").clicked();
+        });
+        if save && c.name.trim().is_empty() {
+            return self.say("Escribe un nombre para el efecto.");
+        }
+        let done = match saved {
+            Some(i) if delete => {
+                self.rgb.customs.remove(i);
+                format!("Efecto \"{}\" eliminado.", c.name)
+            }
+            Some(i) if save => {
+                self.rgb.customs[i] = c.clone();
+                format!("Efecto \"{}\" guardado.", c.name)
+            }
+            None if save => {
+                self.rgb.customs.push(c.clone());
+                format!("Efecto \"{}\" guardado. Pulsa Aplicar RGB para usarlo.", c.name)
+            }
+            _ => return,
+        };
+        self.backend.save_rgb_effects(self.rgb.customs.clone(), done);
+    }
 }
 
 /// Muestras, código HEX y selector de un color.

@@ -124,6 +124,7 @@ impl App {
             events,
         };
         app.rgb.states = profile.rgb;
+        app.rgb.customs = profile.rgb_effects;
         if let Some(lcd) = &profile.lcd {
             app.lcd.load_saved(lcd);
         }

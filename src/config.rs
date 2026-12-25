@@ -1,6 +1,6 @@
 use crate::media::CropRect;
 use crate::protocol::ImageTransform;
-use crate::rgb::RgbApplyParams;
+use crate::rgb::{CustomEffect, RgbApplyParams};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -419,6 +419,9 @@ pub struct SavedProfile {
     /// Estado RGB guardado por ID de dispositivo (ej. "fury:smbus", "msi:0db0:0076", "asus:...")
     #[serde(default)]
     pub rgb: HashMap<String, RgbApplyParams>,
+    /// Efectos RGB creados por el usuario.
+    #[serde(default)]
+    pub rgb_effects: Vec<CustomEffect>,
     #[serde(default)]
     pub ui: UiPrefs,
     #[serde(default)]

@@ -105,7 +105,7 @@ fn base_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-fn new_id(prefix: &str) -> String {
+pub(super) fn new_id(prefix: &str) -> String {
     let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     format!("{prefix}_{millis}")
 }
@@ -149,7 +149,7 @@ fn paint_avatar(p: &Painter, images: &mut Images, rect: Rect, pet: &PetProfile) 
     }
 }
 
-fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(SURFACE)
         .stroke(Stroke::new(1.0, mix(BORDER, CYAN, 0.3)))
