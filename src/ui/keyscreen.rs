@@ -24,6 +24,11 @@ impl Default for KeyboardPicture {
     }
 }
 
+/// Del tamaño de la pantalla, para no cargar más de lo que enseña.
+fn small(file: &str) -> Key {
+    Key::Small(file.into(), keyboard::model().screen.as_ref().map_or(0, |s| s.size.0.max(s.size.1)))
+}
+
 impl App {
     /// Controles de la pantalla del teclado. Lo elegido se ve en el dibujo.
     pub(super) fn keyboard_screen(&mut self, ui: &mut Ui) {
@@ -49,7 +54,7 @@ impl App {
             }
             fit_tiles(ui, fit);
             ui.add_space(4.0);
-            let ready = matches!(self.images.get(ui.ctx(), &Key::Media(file.clone()), 1.0), Picture::Ready(..));
+            let ready = matches!(self.images.get(ui.ctx(), &small(file), 1.0), Picture::Ready(..));
             let label = sent.map_or("Enviar a la pantalla".into(), |part| format!("Enviando… {:.0} %", part * 100.0));
             let (file, fit, idle) = (file.clone(), *fit, sent.is_none());
             ui.add_enabled_ui(idle && ready, |ui| {
@@ -77,7 +82,7 @@ impl App {
         if file.is_empty() {
             text("Pantalla");
         } else {
-            match self.images.get(ui.ctx(), &Key::Media(file.clone()), 1.0) {
+            match self.images.get(ui.ctx(), &small(file), 1.0) {
                 Picture::Ready(tex, img) => image_clipped(p, tex, placed_image(rect, img, *fit, 1.0, Vec2::ZERO), rect, 3.0 * k),
                 Picture::Failed => { text("No se pudo abrir"); }
                 Picture::Loading => { text("Cargando…"); }

@@ -22,6 +22,8 @@ pub enum Key {
     Cat(&'static str),
     /// Archivo elegido para la pantalla, con todos sus cuadros
     Media(String),
+    /// Lo mismo para la pantalla del teclado, con los puntos que ella enseña por su lado más largo
+    Small(String, u16),
 }
 
 type Frames = Vec<(ColorImage, Duration)>;
@@ -63,9 +65,13 @@ fn load(key: &Key) -> Option<Frames> {
             Some(still(img.resize_to_fill(THUMB, THUMB, image::imageops::FilterType::Triangle).to_rgba8()))
         }
         Key::Cat(name) => Some(still(pet::cat_thumbnail(PetEmotion::from_str_loose(name), THUMB))),
-        Key::Media(path) => {
+        Key::Media(path) | Key::Small(path, _) => {
             let gif = Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
-            let max = if gif { GIF_MAX } else { MEDIA_MAX };
+            let max = match key {
+                Key::Small(_, max) => *max as u32,
+                _ if gif => GIF_MAX,
+                _ => MEDIA_MAX,
+            };
             let sprite = pet::load_sprite_asset(Path::new(path), |img| {
                 let (w, h) = img.dimensions();
                 let k = (max as f32 / w.max(h) as f32).min(1.0);
@@ -115,8 +121,10 @@ impl Images {
     /// Imagen lista para dibujar; la pide si hace falta. `speed` solo afecta a los GIF.
     pub fn get(&mut self, ctx: &Context, key: &Key, speed: f32) -> Picture {
         if !self.map.contains_key(key) {
-            if matches!(key, Key::Media(_)) {
-                self.map.retain(|k, _| !matches!(k, Key::Media(_)));
+            // Un GIF entero ocupa mucho: solo se tiene el que se ve.
+            let big = |k: &Key| matches!(k, Key::Media(_) | Key::Small(..));
+            if big(key) {
+                self.map.retain(|k, _| !big(k));
             }
             self.map.insert(key.clone(), None);
             let _ = self.tx.send(key.clone());
