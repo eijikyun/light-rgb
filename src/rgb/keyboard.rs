@@ -10,8 +10,9 @@ use crate::protocol::{FitMode, ImageTransform, prepare_image_for_panel};
 use anyhow::{Context, Result, bail};
 use hidapi::{HidApi, HidDevice};
 use image::{DynamicImage, imageops::FilterType};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::Duration;
 
@@ -122,7 +123,7 @@ pub fn saved(params: &RgbApplyParams, white: White) -> Option<Saved> {
 
 /// Lo guarda en la memoria del teclado, en lugar del efecto que tuviera.
 pub fn save(effect: &Saved) -> Result<()> {
-    let Ok(_line) = LINE.try_lock() else { bail!("El teclado está recibiendo una imagen: prueba cuando acabe") };
+    let _line = line()?;
     let keyboard = Keyboard::open()?;
     let mut mode = [0u8; 64];
     mode[..12].copy_from_slice(&effect.mode);
@@ -139,6 +140,37 @@ pub fn save(effect: &Saved) -> Result<()> {
 
 /// Mientras se envía una imagen no se le puede mandar otra cosa.
 static LINE: Mutex<()> = Mutex::new(());
+
+/// Espera a que acabe un cuadro en vivo, pero no una imagen.
+fn line() -> Result<MutexGuard<'static, ()>> {
+    for _ in 0..50 {
+        match LINE.try_lock() {
+            Ok(line) => return Ok(line),
+            Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    bail!("El teclado está recibiendo una imagen: prueba cuando acabe")
+}
+
+/// Lo que hacen las dos tiras de los costados. No admiten otros colores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Strips {
+    Rainbow = 0x20,
+    Cycle = 0x21,
+    Blue = 0x22,
+    Breathing = 0x23,
+    Off = 0x24,
+}
+
+/// Lo guarda en el teclado, sin tocar el efecto de las teclas.
+pub fn save_strips(strips: Strips) -> Result<()> {
+    let _line = line()?;
+    let mut mode = [0u8; 64];
+    mode[0] = strips as u8;
+    Keyboard::open()?.store(LIGHT, &mut mode)
+}
 
 /// Pantalla del teclado, en vertical.
 pub const SCREEN: (u16, u16) = (135, 240);
@@ -595,5 +627,17 @@ mod tests {
         send_picture(std::env::var("IMAGEN").unwrap().as_ref(), FitMode::Contain, |_| {}).unwrap();
         eprintln!("enviada en {:.1?}", start.elapsed());
         assert!(Keyboard::open().unwrap().shown().is_some(), "el teclado sigue atendiendo");
+    }
+
+    /// Las recorre y las deja apagadas. Lo que se ve en las tiras hay que mirarlo.
+    #[test]
+    #[ignore = "cambia las tiras del teclado de este PC"]
+    fn las_tiras_no_tocan_las_teclas() {
+        let before = Keyboard::open().unwrap().shown().unwrap();
+        for strips in [Strips::Rainbow, Strips::Cycle, Strips::Blue, Strips::Breathing, Strips::Off] {
+            save_strips(strips).unwrap();
+            thread::sleep(Duration::from_secs(2));
+            assert_eq!(Keyboard::open().unwrap().shown().unwrap(), before, "{strips:?}");
+        }
     }
 }

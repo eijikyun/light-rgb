@@ -129,6 +129,7 @@ impl App {
         app.rgb.customs = profile.rgb_effects;
         app.rgb.fans = profile.ui.fans;
         app.rgb.white = profile.rgb_white;
+        app.rgb.strips = profile.keyboard_strips;
         if let Some(lcd) = &profile.lcd {
             app.lcd.load_saved(lcd);
         }

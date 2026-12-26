@@ -189,6 +189,8 @@ fn captura_pantalla_del_teclado() {
     h.run_steps(3);
     std::thread::sleep(std::time::Duration::from_millis(500));
     h.run_steps(3);
+    click(&mut h, "Siete colores");
+    assert_eq!(h.state().rgb.strips, Some(crate::rgb::keyboard::Strips::Rainbow));
     click(&mut h, "Encajar");
     shot(&mut h, "rgb-teclado-pantalla");
     click(&mut h, "Enviar a la pantalla");

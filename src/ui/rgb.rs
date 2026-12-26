@@ -6,7 +6,7 @@ use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS};
+use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS, Strips};
 use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, DEFAULT_WHITE, White, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
@@ -72,6 +72,14 @@ const EFFECTS: [(RgbEffect, &str, &str); 18] = [
     (RgbEffect::Screen, "Pantalla", icon!("pantalla")),
     (RgbEffect::Off, "Apagar", icon!("apagar")),
 ];
+/// Lo que saben hacer las tiras de los costados del teclado.
+const STRIPS: [(Strips, &str, &str); 5] = [
+    (Strips::Rainbow, "Siete colores", icon!("arcoiris")),
+    (Strips::Cycle, "Cambio de color", icon!("ciclo")),
+    (Strips::Blue, "Azul fijo", icon!("estatico")),
+    (Strips::Breathing, "Respiración", icon!("pulso")),
+    (Strips::Off, "Tiras apagadas", icon!("apagar")),
+];
 /// Movimientos para los efectos personalizados.
 pub(super) const MOTIONS: [(Motion, &str, &str); 7] = [
     (Motion::Spin, "Girar", icon!("giro")),
@@ -99,6 +107,8 @@ pub struct RgbState {
     /// Ventiladores arriba y al lado.
     pub fans: [u8; 2],
     pub white: HashMap<String, White>,
+    /// Lo elegido para las tiras del teclado; `None` si no se han tocado desde aquí.
+    pub strips: Option<Strips>,
     /// Aparato que enseña el blanco mientras se ajusta.
     tuning: Option<String>,
     /// Aparatos que están en el dibujo además del elegido.
@@ -151,6 +161,7 @@ impl RgbState {
             edit,
             tool: Tool::default(),
             stash: None,
+            strips: None,
             picture: Default::default(),
             zoom: 1.0,
             screen: effects::sample_screen(0.0),
@@ -375,6 +386,7 @@ impl RgbState {
         let k = area.width() / keyboard::SIZE.0 as f32;
         p.rect_filled(area.expand(9.0 * k), 10.0 * k, Color32::from_rgb(16, 19, 27));
         p.rect_stroke(area.expand(9.0 * k), 10.0 * k, Stroke::new(1.0, BORDER_STRONG), egui::StrokeKind::Inside);
+        self.paint_strips(p, area.expand(9.0 * k), k, t);
         for (i, r) in key_rects(area).into_iter().enumerate() {
             let (c, level) = self.led(t, Part::Key, i, 0.0);
             if level > 0.0 {
@@ -383,6 +395,30 @@ impl RgbState {
             p.rect_filled(r, 5.0 * k, mix(Color32::from_rgb(30, 34, 45), c, 0.22 * level));
             let legend = Rect::from_center_size(r.center(), vec2(11.0, 4.0) * k);
             p.rect_filled(legend, 2.0 * k, mix(Color32::from_rgb(58, 64, 80), c, level.min(1.0)));
+        }
+    }
+
+    /// Las tiras de los costados. Lo que hace cada modo es aproximado.
+    fn paint_strips(&self, p: &Painter, body: Rect, k: f32, t: f64) {
+        const PARTS: usize = 12;
+        let blue = [0.0, 0.0, 1.0];
+        let color = |at: f32| match self.strips {
+            Some(Strips::Rainbow) => effects::hue(at + t as f32 * 0.2),
+            Some(Strips::Cycle) => effects::hue(t as f32 * 0.1),
+            Some(Strips::Blue) => blue,
+            Some(Strips::Breathing) => effects::hue((t as f32 * 0.3).floor() / 7.0).map(|v| v * (t as f32 * 0.3 * TAU / 2.0).sin().abs()),
+            Some(Strips::Off) | None => [0.0; 3],
+        };
+        if matches!(self.strips, Some(Strips::Off) | None) {
+            return;
+        }
+        let height = body.height() * 0.8 / PARTS as f32;
+        for i in 0..PARTS {
+            let [r, g, b] = color(i as f32 / PARTS as f32).map(|v| (v * 255.0) as u8);
+            for x in [body.left() - 4.0 * k, body.right() + 4.0 * k] {
+                let at = pos2(x, body.top() + body.height() * 0.1 + (i as f32 + 0.5) * height);
+                p.rect_filled(Rect::from_center_size(at, vec2(4.0 * k, height + 0.5)), 0.0, Color32::from_rgb(r, g, b));
+            }
         }
     }
 
@@ -486,6 +522,22 @@ impl App {
             self.rgb.white.insert(id.clone(), white);
             self.backend.rgb_white(&id, white, true);
         }
+    }
+
+    fn strip_controls(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        field_label(ui, "Tiras de los costados");
+        for row in STRIPS.chunks(3) {
+            ui.horizontal(|ui| {
+                for (strips, label, icon) in row {
+                    if effect_tile(ui, icon, label, self.rgb.strips == Some(*strips), 3).clicked() {
+                        self.rgb.strips = Some(*strips);
+                        self.backend.set_keyboard_strips(*strips);
+                    }
+                }
+            });
+        }
+        note(ui, "Cambian al pulsar y se guardan en el teclado. Solo admiten estos modos. La tira de encima de la pantalla no se puede manejar desde el PC: prueba con Fn+Z.");
     }
 
     pub(super) fn apply_rgb(&mut self) {
@@ -695,6 +747,7 @@ impl App {
         }
         self.white_controls(ui);
         if keyboard::is(&self.rgb.target) {
+            self.strip_controls(ui);
             self.keyboard_screen(ui);
         }
     }

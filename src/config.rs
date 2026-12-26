@@ -1,6 +1,6 @@
 use crate::media::CropRect;
 use crate::protocol::ImageTransform;
-use crate::rgb::{CustomEffect, RgbApplyParams};
+use crate::rgb::{CustomEffect, RgbApplyParams, keyboard::Strips};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -450,6 +450,9 @@ pub struct SavedProfile {
     /// Blanco ajustado a ojo en cada aparato.
     #[serde(default)]
     pub rgb_white: HashMap<String, [u8; 3]>,
+    /// Última orden dada a las tiras del teclado.
+    #[serde(default)]
+    pub keyboard_strips: Option<Strips>,
     /// Efectos RGB creados por el usuario.
     #[serde(default)]
     pub rgb_effects: Vec<CustomEffect>,
