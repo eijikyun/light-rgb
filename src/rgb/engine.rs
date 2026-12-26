@@ -29,8 +29,6 @@ const RAM_FADE: f32 = 0.3;
 const DIM: f32 = 16.0;
 /// Lo mínimo, de 255, con lo que un LED conserva el tono.
 const FAINT: f32 = 3.0;
-/// LEDs de cada módulo que se cambian de una vez al seguir la pantalla: cada color de cada uno tarda 16 ms.
-const RAM_BATCH: usize = 3;
 /// Tras perder la pantalla (bloqueo, cambio de resolución) se espera esto para reabrirla.
 const SCREEN_RETRY: Duration = Duration::from_secs(2);
 
@@ -129,39 +127,37 @@ impl Default for Follow {
 }
 
 impl Follow {
-    /// Lee la pantalla uno de cada dos cuadros y se acerca al color leído.
+    /// Pide la pantalla uno de cada dos cuadros, la recoge en el siguiente y se acerca al color leído.
     fn step(&mut self, ease: f32) {
         self.odd = !self.odd;
         let t = self.start.elapsed().as_secs_f32();
-        if self.odd {
-            match &mut self.source {
-                Some(s) => match s.read() {
-                    Ok(Some((new, seen))) => {
-                        self.target = new;
-                        if self.scenes.see(&seen, t) {
-                            // Un rayo: destello inmediato que se va con el suavizado. La RAM no llega a tiempo.
-                            self.shown[..SECTORS].fill([0.9; 3]);
-                        }
+        match &mut self.source {
+            Some(s) => match s.read(self.odd) {
+                Ok(Some((new, seen))) => {
+                    self.target = new;
+                    if self.scenes.see(&seen, t) {
+                        // Un rayo: destello inmediato que se va con el suavizado. La RAM no llega a tiempo.
+                        self.shown[..SECTORS].fill([0.9; 3]);
                     }
-                    Ok(None) => {}
-                    Err(_) => {
-                        self.source = None;
-                        self.retry_at = Some(Instant::now() + SCREEN_RETRY);
-                    }
-                },
-                None if self.retry_at.is_none_or(|t| Instant::now() >= t) => {
-                    self.source = Screen::open().ok();
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.source = None;
                     self.retry_at = Some(Instant::now() + SCREEN_RETRY);
                 }
-                None => {}
+            },
+            None if self.retry_at.is_none_or(|t| Instant::now() >= t) => {
+                self.source = Screen::open().ok();
+                self.retry_at = Some(Instant::now() + SCREEN_RETRY);
             }
+            None => {}
         }
         let siren = self.scenes.siren(t).then(|| screen::siren(t));
         let ease = if siren.is_some() { 0.7 } else { ease };
         let target = siren.as_ref().unwrap_or(&self.target);
         for (i, (s, t)) in self.shown.iter_mut().zip(target).enumerate() {
-            // La RAM ya tarda lo suyo en cambiar.
-            let ease = if i < SECTORS { ease } else { ease.max(0.6) };
+            // La RAM ya tarda lo suyo en cambiar: un color de paso solo le haría perder tiempo.
+            let ease = if i < SECTORS { ease } else { 1.0 };
             s.iter_mut().zip(t).for_each(|(s, t)| *s += (t - *s) * ease);
         }
     }
@@ -169,30 +165,6 @@ impl Follow {
 
 fn peak(c: &[f32]) -> f32 {
     c[0].max(c[1]).max(c[2])
-}
-
-/// Deja en `leds` solo los cambios más grandes respecto a `last`; el resto irá en los siguientes envíos. Los módulos
-/// se escriben a la vez, así que se elige por el puesto del LED y no por el módulo.
-fn nearest_first(last: &[[u8; 3]], leds: &mut [[u8; 3]]) {
-    if last.len() != leds.len() {
-        return;
-    }
-    let gap = |a: [u8; 3], b: [u8; 3]| {
-        // Entre dos encendidos, un escalón o una décima parte no se nota y no merece hacer esperar a los demás.
-        let slight = |k: usize| a[k].abs_diff(b[k]) <= (a[k].max(b[k]) / 10).max(1);
-        if a != [0; 3] && b != [0; 3] && (0..3).all(slight) { 0 } else { (0..3).map(|k| a[k].abs_diff(b[k]) as u32).sum::<u32>() }
-    };
-    let all = leds.len() - 1;
-    let mut order: Vec<(u32, usize)> = (0..fury::MODULE_LEDS)
-        .map(|i| ((i..all).step_by(fury::MODULE_LEDS).map(|k| gap(leds[k], last[k])).sum(), i))
-        .collect();
-    order.sort_unstable_by(|a, b| b.cmp(a));
-    for (n, (gap, i)) in order.iter().enumerate() {
-        if n < RAM_BATCH && *gap > 0 {
-            continue;
-        }
-        (*i..all).step_by(fury::MODULE_LEDS).for_each(|k| leds[k] = last[k]);
-    }
 }
 
 /// El color con el brillo ya aplicado, sin que cambie de tono. Con el brillo al 4 % solo quedan unos diez
@@ -599,10 +571,6 @@ impl Worker {
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
             let follows = slot.params.effect == RgbEffect::Screen;
-            if follows && self.ram.waiting() {
-                self.slots.insert(RAM.into(), slot);
-                return;
-            }
             let full = RgbApplyParams { effect: RgbEffect::Screen, brightness: 100, ..Default::default() };
             let (mut leds, level) = effects::ram_frame(if follows { &full } else { &slot.params }, screen, t);
             let white = self.white.get(RAM).copied().unwrap_or(default_white(RAM));
@@ -613,14 +581,15 @@ impl Worker {
                 leds.iter_mut().for_each(|c| *c = dimmed(*c, slot.params.brightness).map(coarse));
             }
             leds.push([level; 3]);
-            if follows {
-                nearest_first(&slot.last, &mut leds);
-            }
             // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
             if leds != slot.last {
                 slot.last.clone_from(&leds);
                 leds.pop();
-                self.ram.leds(zone, leds, level);
+                if follows {
+                    self.ram.follow(zone, leds, level);
+                } else {
+                    self.ram.leds(zone, leds, level);
+                }
             }
         } else if !self.ram.busy() {
             let to = self.ram_target(&slot.params);
@@ -716,27 +685,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn la_ram_cambia_antes_lo_que_mas_se_nota() {
-        let want: Vec<[u8; 3]> = (0..25).map(|i| [i as u8 * 2 + 3; 3]).collect();
-        let mut sent = vec![[0; 3]; 25];
-        let mut rounds = 0;
-        while sent != want {
-            let mut next = want.clone();
-            nearest_first(&sent, &mut next);
-            assert!((0..12).filter(|i| next[*i] != sent[*i]).count() <= RAM_BATCH);
-            assert!(rounds > 0 || (next[23] == want[23] && next[0] == sent[0]));
-            (sent, rounds) = (next, rounds + 1);
-            assert!(rounds < 5);
-        }
-        assert_eq!(rounds, 12 / RAM_BATCH);
-        // Un escalón de diferencia no se manda; apagarse, sí.
-        let mut next: Vec<[u8; 3]> = want.iter().map(|c| c.map(|v| v + 1)).collect();
-        next[5] = [0; 3];
-        nearest_first(&want, &mut next);
-        assert!((0..24).all(|i| (next[i] != want[i]) == (i == 5 || i == 17)));
     }
 
     #[test]

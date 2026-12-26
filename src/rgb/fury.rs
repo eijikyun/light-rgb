@@ -44,6 +44,8 @@ const FURY_MODE_DIRECT: u8 = 0x10;
 const FURY_STEP_DELAY: Duration = Duration::from_millis(16);
 /// Diferencia de color que no se nota y no merece una escritura.
 const SAME: u8 = 3;
+/// LEDs de cada módulo que se cambian de una vez al seguir la pantalla.
+const BATCH: usize = 3;
 /// Tiempo sin tocar la RAM antes de cerrar PawnIO, que ocupa 6 MB.
 const KEEP_BUS: Duration = Duration::from_secs(20);
 /// LEDs de cada módulo.
@@ -331,6 +333,38 @@ impl PawnIoSmbus {
         Ok(())
     }
 
+    /// Como `draw`, pero en tandas cortas: primero los LED que más han cambiado. Devuelve si queda algo.
+    fn follow(&mut self, zone: Option<&str>, leds: &[[u8; 3]], brightness: u8) -> Result<bool> {
+        let slots = self.slots(zone);
+        // Al entrar en este modo se dibuja todo, para no enseñar restos de otro dibujo.
+        if slots.iter().any(|&a| self.known.get(&(a, FURY_REG_MODE)) != Some(&FURY_MODE_DIRECT)) {
+            self.draw(zone, leds, brightness)?;
+            return Ok(false);
+        }
+        let mut more = false;
+        let mut queues = Vec::new();
+        for &addr in &slots {
+            let Some(module) = self.cached_slots.iter().position(|s| *s == addr) else { continue };
+            let want = leds.get(module * MODULE_LEDS..).unwrap_or_default();
+            let (writes, rest) = biggest_changes(want, |i| self.known.get(&(addr, FURY_REG_LED + i)).copied());
+            more |= rest;
+            queues.push((addr, writes));
+        }
+        let longest = queues.iter().map(|q| q.1.len()).max().unwrap_or(0);
+        if longest == 0 && slots.iter().all(|&a| self.known.get(&(a, FURY_REG_BRIGHTNESS)) == Some(&brightness)) {
+            return Ok(false);
+        }
+        let every = |reg: u8, val: u8| slots.iter().map(move |&a| (a, reg, val));
+        self.write_all(every(FURY_REG_APPLY, FURY_BEGIN_TRANSFER))?;
+        // Cada módulo lleva su propia cola: la pausa es de cada uno, así que no tienen que tocar el mismo LED.
+        for k in 0..longest {
+            self.write_all(queues.iter().filter_map(|(a, q)| q.get(k).map(|&(reg, val)| (*a, reg, val))))?;
+        }
+        self.write_all(every(FURY_REG_BRIGHTNESS, brightness))?;
+        self.write_all(every(FURY_REG_APPLY, FURY_END_TRANSFER))?;
+        Ok(more)
+    }
+
     /// Pasa la RAM a uno de sus efectos.
     fn effect(&mut self, params: &RgbApplyParams) -> Result<String> {
         if self.cached_slots.is_empty() {
@@ -545,12 +579,34 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
 }
 
 /// Trabajo para el hilo de la RAM.
+/// Registros que hay que escribir en un módulo para acercarlo a `want`, con los `BATCH` LED que más cambian, y si
+/// quedan otros. `known` da lo que tiene cada registro de color.
+fn biggest_changes(want: &[[u8; 3]], known: impl Fn(u8) -> Option<u8>) -> (Vec<(u8, u8)>, bool) {
+    let gap = |i: usize, new: [u8; 3]| {
+        let old: [Option<u8>; 3] = std::array::from_fn(|k| known((i * 3 + k) as u8));
+        let [Some(r), Some(g), Some(b)] = old else { return u32::MAX };
+        let old = [r, g, b];
+        // Entre dos encendidos, un escalón o una décima parte no se nota y no merece hacer esperar a los demás.
+        let slight = (0..3).all(|k| old[k].abs_diff(new[k]) <= (old[k].max(new[k]) / 10).max(1));
+        if slight && old != [0; 3] && new != [0; 3] { 0 } else { (0..3).map(|k| old[k].abs_diff(new[k]) as u32).sum() }
+    };
+    let mut order: Vec<_> = want.iter().take(MODULE_LEDS).enumerate().map(|(i, c)| (gap(i, *c), i)).collect();
+    order.retain(|o| o.0 > 0);
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    let more = order.len() > BATCH;
+    let writes = order.iter().take(BATCH).flat_map(|&(_, i)| (0..3).map(move |k| ((i * 3 + k) as u8, want[i][k])));
+    let writes = writes.filter(|&(reg, val)| known(reg) != Some(val)).map(|(reg, val)| (FURY_REG_LED + reg, val));
+    (writes.collect(), more)
+}
+
 enum Job {
     Effect(RgbApplyParams),
     /// Solo cambia el color y el brillo, con la RAM ya en un color fijo: seis registros en vez de trece.
     Color(Option<String>, [u8; 3], u8),
     /// Un color por LED, con los módulos seguidos, y el brillo.
     Leds(Option<String>, Vec<[u8; 3]>, u8),
+    /// Lo mismo, empezando por lo que más cambia.
+    Follow(Option<String>, Vec<[u8; 3]>, u8),
 }
 
 #[derive(Default)]
@@ -559,6 +615,8 @@ struct Desk {
     busy: bool,
     failed: bool,
     running: bool,
+    /// Llegó un encargo, o se olvidó el que había, mientras se escribía.
+    changed: bool,
 }
 
 /// La RAM tarda, así que se le habla desde su propio hilo: los ventiladores no esperan por ella. Solo se
@@ -581,14 +639,13 @@ impl Ram {
         self.post(Some(Job::Leds(zone, leds, brightness)));
     }
 
+    pub fn follow(&self, zone: Option<String>, leds: Vec<[u8; 3]>, brightness: u8) {
+        self.post(Some(Job::Follow(zone, leds, brightness)));
+    }
+
     /// Olvida lo pendiente y, si nadie más usa la RAM, cierra PawnIO al cabo de un rato.
     pub fn clear(&self) {
         self.post(None);
-    }
-
-    /// Ya hay un cuadro esperando a que acabe el que se está escribiendo.
-    pub fn waiting(&self) -> bool {
-        self.desk.0.lock().unwrap().job.is_some()
     }
 
     pub fn busy(&self) -> bool {
@@ -604,6 +661,7 @@ impl Ram {
     fn post(&self, job: Option<Job>) {
         let mut desk = self.desk.0.lock().unwrap();
         desk.job = job;
+        desk.changed = true;
         if !std::mem::replace(&mut desk.running, true) {
             let shared = Arc::clone(&self.desk);
             thread::spawn(move || serve(&shared));
@@ -624,7 +682,21 @@ fn serve((desk, bell): &(Mutex<Desk>, Condvar)) {
         d.busy = true;
         drop(d);
         // El encargo se recoge ya con la RAM reservada: así uno viejo nunca pisa a otro posterior.
-        let result = with_bus(false, |bus| match desk.lock().unwrap().job.take() {
+        let take = || {
+            let mut d = desk.lock().unwrap();
+            d.changed = false;
+            d.job.take()
+        };
+        let result = with_bus(false, |bus| match take() {
+            Some(Job::Follow(zone, leds, brightness)) => {
+                if bus.follow(zone.as_deref(), &leds, brightness)? {
+                    let mut d = desk.lock().unwrap();
+                    if !d.changed {
+                        d.job = Some(Job::Follow(zone, leds, brightness));
+                    }
+                }
+                Ok(())
+            }
             Some(Job::Effect(p)) => bus.effect(&p).map(drop),
             Some(Job::Leds(zone, leds, brightness)) => bus.draw(zone.as_deref(), &leds, brightness),
             Some(Job::Color(zone, c, brightness)) => {
@@ -787,5 +859,32 @@ mod tests {
         out += &format!("{ok:?}\n");
         std::fs::write(std::env::var("SALIDA").unwrap(), &out).unwrap();
         assert!(ok.is_ok_and(|same| same), "{out}");
+    }
+
+    #[test]
+    fn se_cambia_antes_lo_que_mas_se_nota() {
+        let want: Vec<[u8; 3]> = (0..12).map(|i| [i * 2 + 3; 3]).collect();
+        let mut regs = [Some(0); 36];
+        let mut rounds = 0;
+        loop {
+            let (writes, more) = biggest_changes(&want, |i| regs[i as usize]);
+            assert!(writes.len() <= BATCH * 3);
+            for (reg, val) in writes {
+                regs[(reg - FURY_REG_LED) as usize] = Some(val);
+            }
+            assert!(rounds > 0 || (regs[33] == Some(25) && regs[0] == Some(0)));
+            rounds += 1;
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(rounds, 12 / BATCH);
+        assert!((0..36).all(|i| regs[i] == Some(want[i / 3][i % 3])));
+        // Un escalón de diferencia no se manda; apagarse, sí.
+        let mut next: Vec<_> = want.iter().map(|c| c.map(|v| v + 1)).collect();
+        next[5] = [0; 3];
+        assert_eq!(biggest_changes(&next, |i| regs[i as usize]), ((15..18).map(|r| (FURY_REG_LED + r, 0)).collect(), false));
+        // De lo que no se sabe cómo está se escribe todo.
+        assert_eq!(biggest_changes(&[[0; 3]], |_| None).0.len(), 3);
     }
 }

@@ -131,9 +131,9 @@ impl Screen {
         }
     }
 
-    /// Recoge la imagen pedida la vez anterior y pide otra; así nunca se espera a la tarjeta gráfica.
+    /// Recoge la imagen pedida la vez anterior y, si `ask`, pide otra; así nunca se espera a la tarjeta gráfica.
     /// `None` si no hay nada nuevo. Un error obliga a volver a abrir (cambio de resolución, bloqueo…).
-    pub fn read(&mut self) -> Result<Option<(Sectors, Seen)>> {
+    pub fn read(&mut self, ask: bool) -> Result<Option<(Sectors, Seen)>> {
         let mut out = None;
         unsafe {
             if self.pending {
@@ -151,6 +151,9 @@ impl Screen {
                     Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(None),
                     Err(e) => return Err(e.into()),
                 }
+            }
+            if !ask {
+                return Ok(out);
             }
             let (mut info, mut frame) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
             match self.output.AcquireNextFrame(0, &mut info, &mut frame) {
@@ -429,7 +432,7 @@ mod tests {
         let mut spent = std::time::Duration::ZERO;
         for _ in 0..60 {
             let t = std::time::Instant::now();
-            if let Some(c) = s.read().unwrap() {
+            if let Some(c) = s.read(true).unwrap() {
                 got += 1;
                 if got == 1 {
                     eprintln!("{:?} puntos: {c:.2?}", s.size);

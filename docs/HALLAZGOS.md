@@ -112,7 +112,11 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70. A la RAM, cada color de cada LED que cambia le lleva 16 ms: por eso se saltan los cambios que casi no se notan.
 - **Con el brillo muy bajo cambia el tono:** al 4 % quedan unos diez escalones por color, y redondear cada uno por separado volvía verdoso un gris. Ahora el programa aplica el brillo él mismo y busca el escalón cercano que conserva la proporción.
 - **Con valores de 1 o 2 sobre 255 la RAM se ve roja:** su LED rojo ya luce y el verde y el azul casi no. Midiendo la pantalla, el color pedido era gris puro. Lo que no llega a 3 se apaga.
-- **RAM más ágil:** en cada envío se cambian solo los 3 puestos de LED que más difieren, en vez de esperar a los 12. El siguiente envío se prepara mientras se escribe el anterior, y las diferencias de un escalón no se mandan. La pausa de 16 ms no se toca.
+- **RAM más ágil** (`follow`, en `src/rgb/fury.rs`), sin tocar la pausa de 16 ms:
+  - En cada tanda, cada módulo cambia los 3 LED que más difieren. Cada uno lleva su propia cola, porque la pausa es de cada módulo: no hace falta que cambien el mismo LED a la vez.
+  - La tanda se elige justo antes de escribirla, con la última imagen. Las diferencias de un escalón no se mandan.
+  - Sin suavizado: los colores de paso solo le hacían perder tiempo.
+  - Medido: una tanda tarda 0,2 s y cambiar los 24 LED, 0,8 s. Cada registro cuesta unos 17 ms, casi todo pausa.
 - **Sirenas:** si un rojo y un azul vivos se turnan al menos cuatro veces en 3 s, las luces hacen de sirena. El naranja no cuenta, para no confundirla con el fuego. Se descuenta el color fijo de fondo: con un 30 % de la pantalla en azul, el rojo del parpadeo nunca ganaba y la sirena se cortaba. Se apaga 4 s después del último destello.
 - **Rayos:** un salto grande de luz en una escena oscura da un destello blanco en los ventiladores y el teclado. La RAM es demasiado lenta para eso.
 - **Lluvia:** no se reconoce. Aquí solo se leen unos cientos de puntos, y a ese tamaño las gotas desaparecen.
