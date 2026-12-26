@@ -231,6 +231,16 @@ pub fn saved(params: &RgbApplyParams, white: White) -> Option<Saved> {
     }
 }
 
+/// Lo que se le deja guardado mientras sigue un efecto en vivo: es lo que se ve si el programa se reinicia o se
+/// cierra. Sin esto volvería a salir el último que guardó, que puede no tener nada que ver.
+pub fn backdrop(params: &RgbApplyParams, white: White) -> Option<Saved> {
+    let mut p = RgbApplyParams { effect: params.effect.basic(), custom: None, ..params.clone() };
+    if params.effect == RgbEffect::Screen {
+        (p.r, p.g, p.b) = (255, 255, 255);
+    }
+    saved(&p, white)
+}
+
 /// Lo guarda en la memoria del teclado, en lugar del efecto que tuviera.
 pub fn save(effect: &Saved) -> Result<()> {
     let _line = line()?;
@@ -598,8 +608,12 @@ impl KeyboardDirect {
     }
 }
 
+/// Errores seguidos con los que se da por perdido. A veces contesta algo sin sentido y al momento sigue bien.
+const MAX_ERRORS: u32 = 5;
+
 fn serve(keyboard: &Keyboard, (desk, bell): &(Mutex<Desk>, Condvar)) -> Result<()> {
     let mut last: Option<Vec<[u8; 3]>> = None;
+    let mut errors = 0;
     loop {
         let (mut d, _) = bell.wait_timeout_while(desk.lock().unwrap(), HOLD, |d| d.frame.is_none() && !d.closed).unwrap();
         // Al cerrar, antes se manda lo que quede.
@@ -609,7 +623,21 @@ fn serve(keyboard: &Keyboard, (desk, bell): &(Mutex<Desk>, Condvar)) -> Result<(
         let frame = d.frame.take().or(last.take());
         drop(d);
         if let Some(frame) = frame {
-            if !keyboard.show(&frame)? {
+            let shown = match keyboard.show(&frame) {
+                Ok(shown) => {
+                    errors = 0;
+                    shown
+                }
+                Err(e) => {
+                    errors += 1;
+                    if errors >= MAX_ERRORS {
+                        return Err(e);
+                    }
+                    thread::sleep(PAUSE * 20);
+                    false
+                }
+            };
+            if !shown {
                 let mut d = desk.lock().unwrap();
                 if d.closed {
                     return Ok(());
@@ -758,6 +786,9 @@ mod tests {
         }
         assert_eq!(saved(&painted(Motion::Still), [100; 3]).unwrap().keys[1], [3, 90, 198]);
         assert_eq!(saved(&painted(Motion::Spin), [100; 3]), None);
+        // Debajo de un efecto en vivo nunca queda un arcoíris que no se ha pedido.
+        assert_eq!(backdrop(&with(RgbEffect::Screen, 100), [100; 3]).unwrap().mode[..4], [MODE_STATIC, 255, 255, 255]);
+        assert_eq!(backdrop(&painted(Motion::Spin), [100; 3]).unwrap().mode[0], MODE_BREATHING);
     }
 
     /// Guarda un dibujo y un color fijo justo después de un cuadro en vivo, y mira que sigan ahí.

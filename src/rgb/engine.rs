@@ -16,6 +16,8 @@ const FRAME: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_secs(2);
 /// Abrir un aparato recorre todos los USB, así que tras un fallo no se insiste.
 const RETRY: Duration = Duration::from_secs(30);
+/// Si iba bien y se corta, se prueba enseguida una vez.
+const REOPEN: Duration = Duration::from_secs(1);
 /// Un parón así solo ocurre al suspender el equipo, y entonces la placa olvida el modo.
 const SUSPENDED: Duration = Duration::from_secs(4);
 /// Identificador de la RAM, que va por su cuenta.
@@ -222,6 +224,8 @@ struct Worker {
     /// La RAM está en un color fijo y se puede pasar a otro poco a poco.
     fade: Option<Fade>,
     white: BTreeMap<String, White>,
+    /// Lo que tiene guardado el teclado debajo de un efecto en vivo.
+    backdrop: Option<keyboard::Saved>,
     /// Luz de la mascota que está puesta.
     light: Option<RgbApplyParams>,
 }
@@ -271,7 +275,12 @@ impl Worker {
 
     fn apply(&mut self, id: String, params: RgbApplyParams, save: bool) -> Reply {
         self.mood.remove(&id);
-        let reply = self.keep(&id, &params, save).unwrap_or_else(|| self.set(id.clone(), params.clone(), true));
+        let reply = self.keep(&id, &params, save).unwrap_or_else(|| {
+            if save && keyboard::is(&id) {
+                self.save_backdrop(&id, &params);
+            }
+            self.set(id.clone(), params.clone(), true)
+        });
         if reply.is_ok() {
             self.base.insert(id, params);
         }
@@ -294,6 +303,7 @@ impl Worker {
         let saved = keyboard::is(id).then(|| keyboard::saved(params, white))??;
         let open = self.slots.remove(id).and_then(|s| s.direct).or_else(|| self.parked.remove(id));
         if save {
+            self.backdrop = None;
             drop(open);
             return Some(keyboard::save(&saved).map(|()| "Guardado en el teclado".into()).map_err(|e| e.to_string()));
         }
@@ -304,6 +314,18 @@ impl Worker {
             let _ = direct.send(&self.frame);
         }
         Some(Ok(String::new()))
+    }
+
+    /// Solo se escribe si cambia: tarda cerca de un segundo.
+    fn save_backdrop(&mut self, id: &str, params: &RgbApplyParams) {
+        let white = self.white.get(id).copied().unwrap_or(default_white(id));
+        let backdrop = keyboard::backdrop(params, white);
+        if backdrop == self.backdrop {
+            return;
+        }
+        drop(self.slots.remove(id));
+        drop(self.parked.remove(id));
+        self.backdrop = backdrop.filter(|b| keyboard::save(b).is_ok());
     }
 
     fn set_white(&mut self, id: String, white: White, show: bool) {
@@ -469,7 +491,7 @@ impl Worker {
             let white = self.white.get(id).copied().unwrap_or(default_white(id));
             if slot.direct.as_ref().is_some_and(|d| !d.alive()) {
                 slot.direct = None;
-                slot.retry_at = Instant::now() + RETRY;
+                slot.retry_at = Instant::now() + REOPEN;
             }
             if slot.direct.is_none() {
                 if Instant::now() < slot.retry_at {
