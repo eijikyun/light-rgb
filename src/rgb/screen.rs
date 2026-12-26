@@ -226,7 +226,7 @@ fn main_color(bgra: &[u8], pitch: usize, (w, h): (usize, usize), last: &mut usiz
     let total = near(best).iter().map(|&n| groups[n].1).sum::<f32>().max(0.001);
     let share = (2.0 * near(best).iter().map(|&n| count[n]).sum::<f32>()).min(1.0);
     let color = |k: usize| near(best).iter().map(|&n| groups[n].0[k]).sum::<f32>() / total;
-    lit(std::array::from_fn(|k| color(k) * share + mean[k] * (1.0 - share)), light)
+    glow(std::array::from_fn(|k| color(k) * share + mean[k] * (1.0 - share)), light)
 }
 
 /// Media de cada porción de la pantalla vista desde el centro. Los colores vivos pesan más: si no,
@@ -258,6 +258,14 @@ fn lit(c: Rgb, light: f32) -> Rgb {
     let c = vivid(c);
     let scale = (light.sqrt() / c[0].max(c[1]).max(c[2]).max(0.001)).min(1.0);
     c.map(|v| v * scale)
+}
+
+/// Para una luz de un solo color. Cuánto alumbra lo decide el brillo que elige el usuario: la escena solo lo mueve
+/// un poco. Si no, con el brillo bajo se quedaría apagada casi siempre.
+fn glow(c: Rgb, light: f32) -> Rgb {
+    let c = vivid(c);
+    let scale = 0.75 * light.sqrt().sqrt() / c[0].max(c[1]).max(c[2]).max(0.001);
+    c.map(|v| (v * scale).min(1.0))
 }
 
 /// Quita parte del blanco y levanta un poco las escenas oscuras. Un gris se queda gris: si no, el menor
@@ -293,7 +301,7 @@ mod tests {
             main_color(&image, w * 4, (w, h), &mut HUES.clone())
         };
         let [r, _, b] = main(&|i| if i % w < 22 { [255, 0, 0] } else { [0, 0, 255] });
-        assert!(r > 0.9 && b < 0.1, "rojo y azul no dan rosa");
+        assert!(r > 0.7 && b < 0.1, "rojo y azul no dan rosa");
         let [r, g, b] = main(&|_| [44, 40, 45]);
         assert!(r == g && g == b && r > 0.0, "un gris algo rosado se queda gris: {:?}", [r, g, b]);
         let [r, g, _] = main(&|i| if i % w < 6 { [255, 130, 0] } else { [30, 30, 32] });
@@ -308,7 +316,9 @@ mod tests {
             main_color(&image, w * 4, (w, h), last)
         };
         let mut hue = HUES;
-        assert!(split(22, &mut hue)[0] > 0.9 && split(19, &mut hue)[0] > 0.9 && split(10, &mut hue)[2] > 0.9);
+        assert!(split(22, &mut hue)[0] > 0.7 && split(19, &mut hue)[0] > 0.7 && split(10, &mut hue)[2] > 0.7);
+        // Con el brillo bajo se tiene que seguir viendo: una escena normal y una de noche.
+        assert!(main(&|_| [120, 125, 130])[0] > 0.45 && main(&|_| [40, 40, 44])[0] > 0.25);
         let white = main(&|i| if i % w < 2 { [0, 80, 255] } else { [250, 250, 250] });
         assert!(white[0] == white[2], "y una pantalla blanca es blanca: {white:?}");
         assert_eq!(main(&|_| [0; 3]), [0.0; 3]);

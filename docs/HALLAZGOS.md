@@ -104,5 +104,5 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **Hyperion** (código abierto): por defecto, cada luz enseña la media de su zona de la pantalla y tarda 150 ms en cambiar. El color dominante es una opción aparte.
 - **ASUS Aura, «Adaptive Color»:** toma muestras de una zona de la pantalla que elige el usuario.
 - **SignalRGB, «Screen Ambience»:** en su foro, la queja repetida es que cambia de forma brusca y piden suavizarlo.
-- **Lo que fallaba aquí:** un detalle muy vivo pesaba demasiado. Con un paisaje gris y una lámpara naranja, la RAM, que solo enseña un color, se ponía naranja. Ahora el color que destaca se mezcla con la escena si ocupa menos de la mitad, solo cambia de tono si otro gana con claridad, y ninguna luz alumbra más que la luz media de su zona.
+- **Lo que fallaba aquí:** un detalle muy vivo pesaba demasiado. Con un paisaje gris y una lámpara naranja, la RAM, que solo enseña un color, se ponía naranja. Ahora el color que destaca se mezcla con la escena si ocupa menos de la mitad, solo cambia de tono si otro gana con claridad, y ningún LED de los ventiladores o el teclado alumbra más que la luz media de su zona. En la RAM, la escena solo mueve un poco la fuerza: limitarla igual, con el brillo al 4 %, la dejaba apagada.
 - **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70.
