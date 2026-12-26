@@ -40,7 +40,7 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 | **De fábrica, RAM y teclado** | **100 %** | **90 %** | **50 %** |
 | **De fábrica, ventiladores** | **100 %** | **76 %** | **50 %** |
 
-- En los ventiladores Thermalright de este PC, 100/72/70 se veía azulado y 100/90/50, verdoso; 100/76/50 queda entre los dos. No hay datos publicados de calibración de Thermalright.
+- En los ventiladores Thermalright de este PC, 100/72/70 se veía azulado y 100/90/50, verdoso; con 100/76/50 se ve blanco, comprobado a ojo. No hay datos publicados de calibración de Thermalright.
 
 - El cálculo parte de tonos y potencias típicos de LEDs WS2812B, 5050 y SK6812. No es una medida con colorímetro de estos aparatos: depende del LED y del difusor, y por eso cada aparato tiene **Ajustar el blanco**.
 - `balance` (`src/rgb/mod.rs`) conserva la fuerza del color más alto, para que un azul puro no pierda la mitad de la luz.
