@@ -328,13 +328,50 @@ const SCREEN_OP: u8 = 0x72;
 const SCREEN_SLOT: u8 = 1;
 const SCREEN_HEAD: usize = 256;
 const SCREEN_CHUNK: usize = 4096;
-const MAX_FRAMES: usize = 141;
+/// Caben 141, pero al enviar se añade un bloque.
+const MAX_FRAMES: usize = 140;
 /// Lo que puede durar un cuadro, en ms.
 const FRAME_MS: (f32, f32) = (30.0, 500.0);
 
+/// Cuántos cuadros de un GIF se mandan: menos cuadros, menos espera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Smoothness {
+    #[default]
+    Fast,
+    Medium,
+    Full,
+}
+
+impl Smoothness {
+    /// Cuadros como mucho y lo que dura cada uno como poco, en ms.
+    fn limits(self) -> (usize, f32) {
+        match self {
+            Self::Fast => (48, 100.0),
+            Self::Medium => (80, 66.0),
+            Self::Full => (MAX_FRAMES, FRAME_MS.0),
+        }
+    }
+}
+
+/// Junta los cuadros seguidos que se ven iguales.
+fn merge_repeated(frames: &mut Vec<(Vec<u8>, Duration)>) {
+    let same = |a: &[u8], b: &[u8]| {
+        let (a, b) = (a.as_chunks::<2>().0, b.as_chunks::<2>().0);
+        a.iter().zip(b).filter(|(a, b)| a != b).count() * 500 <= a.len()
+    };
+    frames.dedup_by(|next, kept| {
+        let repeated = same(&next.0, &kept.0);
+        if repeated {
+            kept.1 = next.1;
+        }
+        repeated
+    });
+}
+
 /// Qué cuadros se mandan y cuántos ms dura cada uno. `ends` es cuándo acaba cada cuadro del original. Los
 /// largos se repiten; si no caben todos, se eligen repartidos y se conserva el ritmo.
-fn plan(ends: &[Duration]) -> Vec<(usize, f32)> {
+fn plan(ends: &[Duration], smooth: Smoothness) -> Vec<(usize, f32)> {
+    let (most, least) = smooth.limits();
     if ends.len() == 1 {
         return vec![(0, FRAME_MS.1)];
     }
@@ -346,19 +383,20 @@ fn plan(ends: &[Duration]) -> Vec<(usize, f32)> {
         all.extend((0..parts as usize).map(|_| (i, (end - from) / parts)));
         from = *end;
     }
-    if all.len() <= MAX_FRAMES && all.iter().all(|f| f.1 >= FRAME_MS.0 - 0.5) {
+    if all.len() <= most && all.iter().all(|f| f.1 >= least - 0.5) {
         return all;
     }
-    let n = ((from / FRAME_MS.0) as usize).clamp(1, MAX_FRAMES);
+    // Uno muy largo necesita más cuadros para no ir acelerado.
+    let n = ((from / least) as usize).clamp(1, most).max((from / FRAME_MS.1).ceil() as usize).min(MAX_FRAMES);
     let step = from / n as f32;
     let at = |k: usize| ms.partition_point(|end| *end <= (k as f32 + 0.5) * step).min(ms.len() - 1);
     (0..n).map(|k| (at(k), step.clamp(FRAME_MS.0, FRAME_MS.1))).collect()
 }
 
 /// Cabecera con el número de cuadros y lo que dura cada uno, y detrás los cuadros.
-fn screen_data(sprite: &CachedSprite<Vec<u8>>) -> Vec<u8> {
+fn screen_data(sprite: &CachedSprite<Vec<u8>>, smooth: Smoothness) -> Vec<u8> {
     let ends: Vec<Duration> = sprite.frames.iter().map(|f| f.1).collect();
-    let plan = plan(&ends);
+    let plan = plan(&ends, smooth);
     let mut data = vec![0xFF; SCREEN_HEAD];
     data[0] = plan.len() as u8;
     for (slot, (_, ms)) in data[1..].iter_mut().zip(&plan) {
@@ -370,10 +408,10 @@ fn screen_data(sprite: &CachedSprite<Vec<u8>>) -> Vec<u8> {
 }
 
 /// Guarda una imagen o un GIF en la pantalla del teclado. `progress` va de 0 a 1.
-pub fn send_picture(path: &Path, fit: FitMode, progress: impl Fn(f32)) -> Result<()> {
+pub fn send_picture(path: &Path, fit: FitMode, smooth: Smoothness, progress: impl Fn(f32)) -> Result<()> {
     let (w, h) = model().screen.as_ref().filter(|s| s.sends).context("A esta pantalla aún no se le pueden enviar imágenes")?.size;
     let transform = ImageTransform { fit, ..Default::default() };
-    let sprite = load_sprite_asset(path, |img| {
+    let mut sprite = load_sprite_asset(path, |img| {
         let img = prepare_image_for_panel(&DynamicImage::ImageRgba8(img), w, h, &transform, FilterType::Triangle);
         let mut out = Vec::with_capacity(w as usize * h as usize * 2);
         for px in img.to_rgba8().pixels() {
@@ -384,31 +422,39 @@ pub fn send_picture(path: &Path, fit: FitMode, progress: impl Fn(f32)) -> Result
         out
     })
     .context("No se pudo abrir la imagen")?;
-    let data = screen_data(&sprite);
+    merge_repeated(&mut sprite.frames);
+    let data = screen_data(&sprite, smooth);
     let _line = LINE.lock().unwrap_or_else(|e| e.into_inner());
     let keyboard = Keyboard::open()?;
     let screen = Keyboard::find(SCREEN_USAGE_PAGE)?;
     keyboard.insist(BEGIN, 0)?;
-    keyboard.insist(SCREEN_OP, data.len() / SCREEN_CHUNK)?;
+    keyboard.insist(SCREEN_OP, data.len() / SCREEN_CHUNK + 1)?;
     let sent = send_chunks(&screen, &data, progress);
     keyboard.insist(END, 0)?;
     sent
 }
 
+/// Un bloque tarda 64 ms en viajar y unos 80 en guardarse. Para no sumar los dos, cada uno sale mientras se guarda
+/// el anterior. El teclado los recibe en el mismo sitio, así que guarda el que acaba de llegar en lugar del que
+/// tenía: todo queda corrido un bloque, y por eso el segundo va repetido. El primero borra la memoria y se espera.
 fn send_chunks(screen: &HidDevice, data: &[u8], progress: impl Fn(f32)) -> Result<()> {
     const LOST: &str = "Se cortó el envío a la pantalla del teclado";
     let mut answer = [0u8; 64];
+    let mut confirmed = |wait: i32| Ok::<_, anyhow::Error>(screen.read_timeout(&mut answer, wait).context(LOST)? > 0);
+    while confirmed(0)? {}
     let mut report = [0u8; SCREEN_CHUNK + 1];
     let chunks = data.as_chunks::<SCREEN_CHUNK>().0;
-    for (i, chunk) in chunks.iter().enumerate() {
-        progress(i as f32 / chunks.len() as f32);
-        while screen.read_timeout(&mut answer, 0).context(LOST)? > 0 {}
-        report[1..].copy_from_slice(chunk);
+    let order: Vec<usize> = std::iter::once(0).chain([1.min(chunks.len() - 1)]).chain(1..chunks.len()).collect();
+    for (sent, chunk) in order.iter().enumerate() {
+        progress(sent as f32 / order.len() as f32);
+        report[1..].copy_from_slice(&chunks[*chunk]);
         screen.write(&report).context(LOST)?;
-        // Contesta cuando lo ha guardado, a los 75 ms o, el primero, a los 230.
-        if screen.read_timeout(&mut answer, 2000).context(LOST)? == 0 {
+        if sent != 1 && !confirmed(2000)? {
             bail!(LOST);
         }
+    }
+    if !confirmed(2000)? {
+        bail!(LOST);
     }
     Ok(())
 }
@@ -771,20 +817,31 @@ mod tests {
         let ends = |ms: &[u64]| -> Vec<Duration> {
             ms.iter().scan(0, |t, v| { *t += v; Some(Duration::from_millis(*t)) }).collect()
         };
-        assert_eq!(plan(&ends(&[100, 60])).iter().map(|f| (f.0, f.1.round())).collect::<Vec<_>>(), [(0, 100.0), (1, 60.0)]);
-        assert_eq!(plan(&ends(&[1000])), [(0, 500.0)]);
+        assert_eq!(plan(&ends(&[100, 60]), Smoothness::Full).iter().map(|f| (f.0, f.1.round())).collect::<Vec<_>>(), [(0, 100.0), (1, 60.0)]);
+        assert_eq!(plan(&ends(&[1000]), Smoothness::Full), [(0, 500.0)]);
         // Un cuadro largo se reparte en varios iguales.
-        assert_eq!(plan(&ends(&[1200, 100])).iter().map(|f| f.0).collect::<Vec<_>>(), [0, 0, 0, 1]);
-        for (count, ms) in [(400, 40), (300, 20), (3, 60_000), (141, 30)] {
-            let frames = plan(&ends(&vec![ms; count]));
+        assert_eq!(plan(&ends(&[1200, 100]), Smoothness::Full).iter().map(|f| f.0).collect::<Vec<_>>(), [0, 0, 0, 1]);
+        for (count, ms) in [(400, 40), (300, 20), (3, 60_000), (140, 30)] {
+            let frames = plan(&ends(&vec![ms; count]), Smoothness::Full);
             assert!(frames.len() <= MAX_FRAMES && frames.iter().all(|f| f.1 >= 29.0 && f.1 <= 500.0));
             let total: f32 = frames.iter().map(|f| f.1).sum();
             let want = (count as u64 * ms) as f32;
             assert!((total - want.min(MAX_FRAMES as f32 * 500.0)).abs() < want * 0.01, "{count}: {total}");
             assert!(frames.is_sorted_by_key(|f| f.0) && frames.last().unwrap().0 + 3 >= count);
         }
+        // El rápido manda menos y dura lo mismo.
+        for (count, ms, most) in [(161, 33, 48), (20, 50, 10), (100, 300, 60), (10, 200, 10)] {
+            let frames = plan(&ends(&vec![ms; count]), Smoothness::Fast);
+            let total: f32 = frames.iter().map(|f| f.1).sum();
+            assert!(frames.len() <= most, "{count}: {}", frames.len());
+            assert!((total - (count as u64 * ms) as f32).abs() < 2.0, "{count}: {total}");
+        }
+        let shade = |v: u8, ms| (vec![v; 2000], Duration::from_millis(ms));
+        let mut frames = vec![shade(1, 50), shade(1, 90), shade(2, 120), shade(2, 200), shade(1, 210)];
+        merge_repeated(&mut frames);
+        assert_eq!(frames, [shade(1, 90), shade(2, 200), shade(1, 210)]);
         let frame = vec![7u8; 135 * 240 * 2];
-        let data = screen_data(&CachedSprite { frames: vec![(frame.clone(), Duration::from_millis(100)), (frame, Duration::from_millis(300))], total_nanos: 1 });
+        let data = screen_data(&CachedSprite { frames: vec![(frame.clone(), Duration::from_millis(100)), (frame, Duration::from_millis(300))], total_nanos: 1 }, Smoothness::Full);
         assert_eq!((data[0], data[1], data[2], data[3]), (2, 50, 100, 0xFF));
         assert_eq!((data.len() % SCREEN_CHUNK, data[SCREEN_HEAD], data[SCREEN_HEAD - 1]), (0, 7, 0xFF));
     }
@@ -794,7 +851,7 @@ mod tests {
     #[ignore = "cambia la imagen de la pantalla del teclado de este PC"]
     fn envia_una_imagen_a_la_pantalla() {
         let start = Instant::now();
-        send_picture(std::env::var("IMAGEN").unwrap().as_ref(), FitMode::Contain, |_| {}).unwrap();
+        send_picture(std::env::var("IMAGEN").unwrap().as_ref(), FitMode::Cover, Smoothness::Fast, |_| {}).unwrap();
         eprintln!("enviada en {:.1?}", start.elapsed());
         assert!(Keyboard::open().unwrap().shown().is_some(), "el teclado sigue atendiendo");
     }

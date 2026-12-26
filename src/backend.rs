@@ -9,7 +9,7 @@ use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
 use crate::hid::{UsbDevice, UsbError};
 use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel, FitMode};
-use crate::rgb::{self, CustomEffect, engine::Engine, keyboard::Strips, RgbApplyParams, RgbDeviceInfo, RgbEffect};
+use crate::rgb::{self, CustomEffect, engine::Engine, keyboard::{Smoothness, Strips}, RgbApplyParams, RgbDeviceInfo, RgbEffect};
 use crate::system;
 use crate::tts::{self, Tts};
 use crate::vdd::{self, VddStatus};
@@ -625,7 +625,7 @@ impl Backend {
     }
 
     /// Guarda una imagen o un GIF en la pantalla del teclado.
-    pub fn send_keyboard_picture(self: &Arc<Self>, path: String, fit: FitMode) {
+    pub fn send_keyboard_picture(self: &Arc<Self>, path: String, fit: FitMode, smooth: Smoothness) {
         self.detached(move |b| {
             let last = Cell::new(-1.0);
             let progress = |part: f32| {
@@ -634,7 +634,7 @@ impl Backend {
                     b.events.send(UiEvent::KeyboardScreen(Some(part)));
                 }
             };
-            let sent = rgb::keyboard::send_picture(path.as_ref(), fit, progress);
+            let sent = rgb::keyboard::send_picture(path.as_ref(), fit, smooth, progress);
             b.events.send(UiEvent::KeyboardScreen(None));
             if sent.is_ok() {
                 b.edit_profile(|p| p.keyboard_picture = Some((path, fit)));

@@ -218,7 +218,13 @@ fn captura_pantalla_del_teclado() {
     click(&mut h, "Pantalla en el teclado");
     settle(&mut h);
     assert!(h.state().rgb.closeup && h.query_by_label("Color principal").is_none());
+    assert!(h.query_by_label("Movimiento del GIF").is_none(), "solo sale con un GIF");
+    h.state_mut().rgb.picture.file = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/assets/sprites/gato/ojo/reposo.gif").into();
+    h.run_steps(3);
+    std::thread::sleep(std::time::Duration::from_millis(500));
     click(&mut h, "Encajar");
+    click(&mut h, "Medio");
+    assert!(h.query_by_label_contains("unos 2 minutos").is_some());
     shot(&mut h, "rgb-teclado-pantalla");
     click(&mut h, "Enviar a la pantalla");
     assert_eq!(h.state().rgb.picture.sent, Some(0.0));

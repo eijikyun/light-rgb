@@ -68,7 +68,9 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 - **Tira de junto a la pantalla:** no responde a esas órdenes ni a las luces en vivo. Según open-aula la lleva el propio teclado, con Fn+Z.
 - En vivo hay dos LEDs más, el 110 y el 111, que no son teclas ni tiras. No se sabe dónde están. **No mandar números de LED por encima de 127:** el teclado no los comprueba y ensucia el color de otras teclas hasta el siguiente cuadro.
 - **Pantalla:** 135 × 240, en RGB565. Los datos van por otra conexión (interfaz 2, página de uso `0xFF68`) en bloques de 4096 bytes: 256 de cabecera, con el número de cuadros y lo que dura cada uno en pasos de 2 ms, y los cuadros detrás. Antes se avisa con `0x18` y `0x72` y al final se cierra con `0x02`. Caben 141 cuadros de entre 30 y 500 ms.
-- **La pantalla no sirve para nada en directo:** cada bloque tarda 65 ms en llegar y 75 en guardarse, unos 2 segundos por cuadro. Confirma cada bloque con `01 5A 02`. Mientras recibe una imagen no se le mandan luces.
+- **La pantalla no sirve para nada en directo:** cada bloque tarda 64 ms en llegar y unos 80 en guardarse. Confirma cada uno con `01 5A 02`. Mientras recibe una imagen no se le mandan luces.
+- **Envío adelantado:** si cada bloque sale mientras se guarda el anterior, bajan de 148 a 85 ms cada uno. El teclado los recibe todos en el mismo sitio, así que el que llega pisa al que se iba a guardar: la imagen queda corrida un bloque entero aunque confirme los 95. Se arregla mandando el segundo bloque dos veces y anunciando uno más. Comprobado a ojo con seis números.
+- **Menos cuadros:** se juntan los seguidos que se ven iguales y se manda un máximo de 48, 80 o 140 según el ajuste **Movimiento del GIF**. La duración del GIF no cambia. Uno de 161 cuadros pasó de unos 5 minutos a 66 segundos con el ajuste rápido.
 - No se conoce ninguna orden para leer la imagen que tiene, así que la anterior no se puede recuperar.
 - Solo por cable. Por su receptor inalámbrico no se ha probado.
 - No se le mandan órdenes que no estén documentadas y comprobadas en este modelo.

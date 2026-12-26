@@ -8,19 +8,20 @@ use super::theme::*;
 use super::widgets::*;
 use crate::backend::PickTarget;
 use crate::protocol::FitMode;
-use crate::rgb::keyboard;
+use crate::rgb::keyboard::{self, Smoothness};
 use eframe::egui::{Align2, Color32, CursorIcon, FontId, Painter, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 pub struct KeyboardPicture {
     pub file: String,
     pub fit: FitMode,
+    pub smooth: Smoothness,
     /// Parte enviada, de 0 a 1, mientras se envía.
     pub sent: Option<f32>,
 }
 
 impl Default for KeyboardPicture {
     fn default() -> Self {
-        Self { file: String::new(), fit: FitMode::Cover, sent: None }
+        Self { file: String::new(), fit: FitMode::Cover, smooth: Smoothness::default(), sent: None }
     }
 }
 
@@ -47,23 +48,40 @@ impl App {
             if file_picker(ui, &self.rgb.picture.file) {
                 self.backend.pick_file(PickTarget::KeyboardScreen, "Imagen o GIF", IMAGE_EXT);
             }
-            let KeyboardPicture { file, fit, sent } = &mut self.rgb.picture;
+            let KeyboardPicture { file, fit, smooth, sent } = &mut self.rgb.picture;
             if file.is_empty() {
                 note(ui, "Elige una imagen o un GIF. Se guarda en el teclado y sigue ahí con el programa cerrado.");
                 return;
             }
             fit_tiles(ui, fit);
+            if file.to_lowercase().ends_with(".gif") {
+                ui.add_space(4.0);
+                field_label(ui, "Movimiento del GIF");
+                ui.horizontal(|ui| {
+                    let w = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).floor();
+                    for (value, label) in [(Smoothness::Fast, "Rápido"), (Smoothness::Medium, "Medio"), (Smoothness::Full, "Fluido")] {
+                        if tile_button(ui, vec2(w, 32.0), None, label, *smooth == value).clicked() {
+                            *smooth = value;
+                        }
+                    }
+                });
+                note(ui, match smooth {
+                    Smoothness::Fast => "Hasta 10 imágenes por segundo. Tarda alrededor de 1 minuto.",
+                    Smoothness::Medium => "Hasta 15 imágenes por segundo. Tarda unos 2 minutos.",
+                    Smoothness::Full => "Todas las que caben. Tarda unos 3 minutos.",
+                });
+            }
             ui.add_space(4.0);
             let ready = matches!(self.images.get(ui.ctx(), &small(file), 1.0), Picture::Ready(..));
             let label = sent.map_or("Enviar a la pantalla".into(), |part| format!("Enviando… {:.0} %", part * 100.0));
-            let (file, fit, idle) = (file.clone(), *fit, sent.is_none());
+            let (file, fit, smooth, idle) = (file.clone(), *fit, *smooth, sent.is_none());
             ui.add_enabled_ui(idle && ready, |ui| {
                 if tile_button(ui, vec2(ui.available_width(), 34.0), None, &label, false).clicked() {
                     self.rgb.picture.sent = Some(0.0);
-                    self.backend.send_keyboard_picture(file, fit);
+                    self.backend.send_keyboard_picture(file, fit, smooth);
                 }
             });
-            note(ui, "Sustituye la imagen que tenga el teclado. Un GIF tarda unos 2 segundos por cuadro; no lo desconectes mientras tanto.");
+            note(ui, "Sustituye la imagen que tenga el teclado. No lo desconectes mientras se envía.");
         });
     }
 
