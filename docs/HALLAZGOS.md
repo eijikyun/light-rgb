@@ -105,4 +105,5 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **ASUS Aura, «Adaptive Color»:** toma muestras de una zona de la pantalla que elige el usuario.
 - **SignalRGB, «Screen Ambience»:** en su foro, la queja repetida es que cambia de forma brusca y piden suavizarlo.
 - **Lo que fallaba aquí:** un detalle muy vivo pesaba demasiado. Con un paisaje gris y una lámpara naranja, la RAM, que solo enseña un color, se ponía naranja. Ahora el color que destaca se mezcla con la escena si ocupa menos de la mitad, solo cambia de tono si otro gana con claridad, y ningún LED de los ventiladores o el teclado alumbra más que la luz media de su zona. En la RAM, la escena solo mueve un poco la fuerza: limitarla igual, con el brillo al 4 %, la dejaba apagada.
-- **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70.
+- **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70. La RAM va más lenta, entre 1,6 y 0,6 s: cada color tarda cerca de una décima en llegarle y con menos solo se veían tres pasos.
+- **Con el brillo muy bajo cambia el tono:** al 4 % quedan unos diez escalones por color, y redondear cada uno por separado volvía verdoso un gris. Ahora el programa aplica el brillo él mismo y busca el escalón cercano que conserva la proporción.

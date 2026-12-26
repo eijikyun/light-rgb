@@ -150,16 +150,37 @@ fn peak(c: &[f32]) -> f32 {
     c[0].max(c[1]).max(c[2])
 }
 
+/// El color con el brillo ya aplicado, sin que cambie de tono. Con el brillo al 4 % solo quedan unos diez
+/// escalones por color y redondear cada uno por su lado convierte un gris en verde: se busca el escalón cercano que
+/// mejor conserva la proporción.
+fn dimmed(c: [u8; 3], brightness: u8) -> [u8; 3] {
+    let top = c.into_iter().max().unwrap_or(0) as f32;
+    let want = top * brightness.min(100) as f32 / 100.0;
+    if want < 0.6 {
+        return [0; 3];
+    }
+    let part = c.map(|v| v as f32 / top);
+    let first = want.round().max(1.0);
+    let miss = |n: f32| part.iter().map(|p| (p * n - (p * n).round()).abs() / n).fold(0.0, f32::max) + 0.15 * (n - first) / first;
+    let n = (first as u32..=(want * 1.4).ceil().min(255.0) as u32)
+        .map(|n| n as f32)
+        .min_by(|a, b| miss(*a).total_cmp(&miss(*b)))
+        .unwrap_or(first);
+    part.map(|p| (p * n).round() as u8)
+}
+
 /// Color fijo que tiene la RAM y hacia el que va, con el brillo como cuarto dato.
 struct Fade {
     zone: Option<String>,
     shown: [f32; 4],
     at: Instant,
+    /// Lo último que se le mandó mientras sigue la pantalla.
+    sent: Option<[u8; 3]>,
 }
 
 impl Fade {
     fn new(zone: Option<String>, shown: [u8; 4]) -> Self {
-        Self { zone, shown: shown.map(f32::from), at: Instant::now() }
+        Self { zone, shown: shown.map(f32::from), at: Instant::now(), sent: None }
     }
 
     fn bytes(&self) -> [u8; 4] {
@@ -194,7 +215,7 @@ impl Fade {
                 (0..3).for_each(|k| self.shown[k] = to[k] * low);
             } else {
                 goal[..3].fill(0.0);
-                fade = fade.min(0.2);
+                fade = (fade * 0.5).max(0.2);
             }
         }
         let ease = 1.0 - (-dt / fade).exp();
@@ -506,12 +527,19 @@ impl Worker {
                 }
             }
             let Some(direct) = &mut slot.direct else { continue };
+            // Siguiendo la pantalla, el brillo se aplica al final para no perder el tono.
+            let follows = slot.params.effect == RgbEffect::Screen;
+            let full = RgbApplyParams { effect: RgbEffect::Screen, leds: slot.params.leds, brightness: 100, ..Default::default() };
+            let params = if follows { &full } else { &slot.params };
             if keyboard::is(id) {
-                effects::keyboard_frame(&slot.params, &screen, t, &mut self.frame);
+                effects::keyboard_frame(params, &screen, t, &mut self.frame);
             } else {
-                effects::frame(&slot.params, &screen, t, &mut self.frame);
+                effects::frame(params, &screen, t, &mut self.frame);
             }
             self.frame.iter_mut().for_each(|c| *c = balance(*c, white));
+            if follows {
+                self.frame.iter_mut().for_each(|c| *c = dimmed(*c, slot.params.brightness));
+            }
             if self.frame != slot.last {
                 if direct.send(&self.frame).is_err() {
                     slot.direct = None;
@@ -554,11 +582,20 @@ impl Worker {
         } else if !self.ram.busy() {
             let to = self.ram_target(&slot.params);
             let follows = slot.params.effect == RgbEffect::Screen;
-            let fade = if follows { [0.9, 0.5, 0.25][slot.params.speed.min(2) as usize] } else { RAM_FADE };
+            // Cada color tarda cerca de una décima en llegar: con menos tiempo solo se ven dos o tres pasos.
+            let fade = if follows { [1.6, 1.0, 0.6][slot.params.speed.min(2) as usize] } else { RAM_FADE };
             if let Some(f) = &mut self.fade {
-                if let Some([r, g, b, brightness]) = f.step(to, fade) {
+                let step = f.step(to, fade);
+                if follows {
+                    if let Some([r, g, b, brightness]) = step {
+                        let c = dimmed([r, g, b], brightness);
+                        if f.sent.replace(c) != Some(c) {
+                            self.ram.color(zone, c, 100);
+                        }
+                    }
+                } else if let Some([r, g, b, brightness]) = step {
                     self.ram.color(zone, [r, g, b], brightness);
-                } else if !follows && f.bytes() == to {
+                } else if f.bytes() == to {
                     // Ya está en su color: no hace falta seguir.
                     return;
                 }
@@ -623,6 +660,25 @@ mod tests {
             assert!(f.step([250, 225, 125, 80], RAM_FADE).is_none_or(|c| c[0].max(c[2]) > 90));
         }
         assert_eq!(f.bytes(), [250, 225, 125, 80]);
+    }
+
+    #[test]
+    fn con_poco_brillo_no_cambia_el_tono() {
+        assert_eq!(dimmed([200, 100, 50], 100), [200, 100, 50]);
+        assert_eq!(dimmed([10, 9, 5], 4), [0; 3]);
+        // Un blanco corregido y un naranja, a cualquier altura de la subida.
+        for color in [[255, 230, 128], [255, 90, 0], [30, 90, 255]] {
+            for level in 20..=100u32 {
+                let c = color.map(|v: u32| (v * level / 100) as u8);
+                let out = dimmed(c, 4);
+                let (top, was) = (*out.iter().max().unwrap(), *c.iter().max().unwrap() as f32);
+                assert!(top as f32 <= was * 0.04 * 1.4 + 1.0, "{c:?} -> {out:?}");
+                for k in 0..3 {
+                    let (a, b) = (out[k] as f32 / top as f32, c[k] as f32 / was);
+                    assert!((a - b).abs() < 0.2, "{c:?} -> {out:?}");
+                }
+            }
+        }
     }
 
     #[test]
