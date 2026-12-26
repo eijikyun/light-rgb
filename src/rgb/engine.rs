@@ -1,7 +1,7 @@
 //! Hilo que maneja los aparatos RGB. Los efectos que ya trae cada aparato se mandan una vez; los que
 //! calcula el programa se envían cuadro a cuadro. Si no hay ninguno de estos, el hilo duerme.
 
-use super::effects::{self, Sectors};
+use super::effects::{self, SECTORS, Sectors};
 use super::screen::Screen;
 use super::fury::{self, Ram};
 use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
@@ -27,6 +27,10 @@ const RAM: &str = "fury:smbus";
 const RAM_FADE: f32 = 0.3;
 /// Luz, de 255, con la que la RAM cambia de un tono a otro sin que se note.
 const DIM: f32 = 16.0;
+/// Lo mínimo, de 255, con lo que un LED conserva el tono.
+const FAINT: f32 = 3.0;
+/// LEDs de cada módulo que se cambian de una vez al seguir la pantalla: cada color de cada uno tarda 16 ms.
+const RAM_BATCH: usize = 4;
 /// Tras perder la pantalla (bloqueo, cambio de resolución) se espera esto para reabrirla.
 const SCREEN_RETRY: Duration = Duration::from_secs(2);
 
@@ -143,8 +147,10 @@ impl Follow {
                 None => {}
             }
         }
-        for (s, t) in self.shown.iter_mut().flatten().zip(self.target.iter().flatten()) {
-            *s += (t - *s) * ease;
+        for (i, (s, t)) in self.shown.iter_mut().zip(&self.target).enumerate() {
+            // La RAM ya tarda lo suyo en cambiar.
+            let ease = if i < SECTORS { ease } else { ease.max(0.6) };
+            s.iter_mut().zip(t).for_each(|(s, t)| *s += (t - *s) * ease);
         }
     }
 }
@@ -153,19 +159,36 @@ fn peak(c: &[f32]) -> f32 {
     c[0].max(c[1]).max(c[2])
 }
 
+/// Deja en `leds` solo los cambios más grandes respecto a `last`; el resto irá en los siguientes envíos. Los módulos
+/// se escriben a la vez, así que se elige por el puesto del LED y no por el módulo.
+fn nearest_first(last: &[[u8; 3]], leds: &mut [[u8; 3]]) {
+    if last.len() != leds.len() {
+        return;
+    }
+    let gap = |a: [u8; 3], b: [u8; 3]| (0..3).map(|k| a[k].abs_diff(b[k]) as u32).sum::<u32>();
+    let all = leds.len() - 1;
+    let mut order: Vec<(u32, usize)> = (0..fury::MODULE_LEDS)
+        .map(|i| ((i..all).step_by(fury::MODULE_LEDS).map(|k| gap(leds[k], last[k])).sum(), i))
+        .collect();
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, i) in &order[RAM_BATCH..] {
+        (*i..all).step_by(fury::MODULE_LEDS).for_each(|k| leds[k] = last[k]);
+    }
+}
+
 /// El color con el brillo ya aplicado, sin que cambie de tono. Con el brillo al 4 % solo quedan unos diez
 /// escalones por color y redondear cada uno por su lado convierte un gris en verde: se busca el escalón cercano que
-/// mejor conserva la proporción.
+/// mejor conserva la proporción. Con 1 o 2 de 255 solo luce bien el rojo, así que o llega a `FAINT` o se apaga.
 fn dimmed(c: [u8; 3], brightness: u8) -> [u8; 3] {
     let top = c.into_iter().max().unwrap_or(0) as f32;
     let want = top * brightness.min(100) as f32 / 100.0;
-    if want < 0.6 {
+    if want < 0.5 * FAINT {
         return [0; 3];
     }
     let part = c.map(|v| v as f32 / top);
-    let first = want.round().max(1.0);
+    let first = want.round().max(FAINT);
     let miss = |n: f32| part.iter().map(|p| (p * n - (p * n).round()).abs() / n).fold(0.0, f32::max) + 0.15 * (n - first) / first;
-    let n = (first as u32..=(want * 1.4).ceil().min(255.0) as u32)
+    let n = (first as u32..=(first * 1.4).ceil().min(255.0) as u32)
         .map(|n| n as f32)
         .min_by(|a, b| miss(*a).total_cmp(&miss(*b)))
         .unwrap_or(first);
@@ -557,6 +580,10 @@ impl Worker {
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
             let follows = slot.params.effect == RgbEffect::Screen;
+            if follows && self.ram.busy() {
+                self.slots.insert(RAM.into(), slot);
+                return;
+            }
             let full = RgbApplyParams { effect: RgbEffect::Screen, brightness: 100, ..Default::default() };
             let (mut leds, level) = effects::ram_frame(if follows { &full } else { &slot.params }, screen, t);
             let white = self.white.get(RAM).copied().unwrap_or(default_white(RAM));
@@ -567,6 +594,9 @@ impl Worker {
                 leds.iter_mut().for_each(|c| *c = dimmed(*c, slot.params.brightness).map(coarse));
             }
             leds.push([level; 3]);
+            if follows {
+                nearest_first(&slot.last, &mut leds);
+            }
             // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
             if leds != slot.last {
                 slot.last.clone_from(&leds);
@@ -649,19 +679,40 @@ mod tests {
     fn con_poco_brillo_no_cambia_el_tono() {
         assert_eq!(dimmed([200, 100, 50], 100), [200, 100, 50]);
         assert_eq!(dimmed([10, 9, 5], 4), [0; 3]);
+        assert_eq!(dimmed([50, 59, 54], 4), [3, 4, 4], "un gris muy bajo no se queda en rojo");
         // Un blanco corregido y un naranja, a cualquier altura de la subida.
         for color in [[255, 230, 128], [255, 90, 0], [30, 90, 255]] {
             for level in 20..=100u32 {
                 let c = color.map(|v: u32| (v * level / 100) as u8);
                 let out = dimmed(c, 4);
                 let (top, was) = (*out.iter().max().unwrap(), *c.iter().max().unwrap() as f32);
-                assert!(top as f32 <= was * 0.04 * 1.4 + 1.0, "{c:?} -> {out:?}");
+                assert!(top == 0 || top >= 3);
+                if top == 0 {
+                    continue;
+                }
+                assert!(top as f32 <= (was * 0.04).max(3.0) * 1.4 + 1.0, "{c:?} -> {out:?}");
                 for k in 0..3 {
                     let (a, b) = (out[k] as f32 / top as f32, c[k] as f32 / was);
                     assert!((a - b).abs() < 0.2, "{c:?} -> {out:?}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn la_ram_cambia_antes_lo_que_mas_se_nota() {
+        let want: Vec<[u8; 3]> = (0..25).map(|i| [i as u8 * 2; 3]).collect();
+        let mut sent = vec![[0; 3]; 25];
+        let mut rounds = 0;
+        while sent != want {
+            let mut next = want.clone();
+            nearest_first(&sent, &mut next);
+            assert!((0..12).filter(|i| next[*i] != sent[*i]).count() <= RAM_BATCH);
+            assert!(rounds > 0 || (next[23] == want[23] && next[0] == sent[0]));
+            (sent, rounds) = (next, rounds + 1);
+            assert!(rounds < 5);
+        }
+        assert_eq!(rounds, 3);
     }
 
     #[test]

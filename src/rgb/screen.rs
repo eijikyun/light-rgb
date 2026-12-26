@@ -236,7 +236,7 @@ fn lit(c: Rgb, light: f32) -> Rgb {
 /// el brillo bajo.
 fn strip(c: Rgb, light: f32) -> Rgb {
     let c = vivid(c);
-    let scale = 0.95 * (light - 0.02).max(0.0).sqrt() / c[0].max(c[1]).max(c[2]).max(0.001);
+    let scale = (light - 0.02).max(0.0).powf(0.7) / c[0].max(c[1]).max(c[2]).max(0.001);
     c.map(|v| (v * scale).min(1.0))
 }
 
@@ -285,7 +285,7 @@ mod tests {
         assert!(r > 0.6 && b < 0.2 && at(0, 0)[0] < 0.1, "abajo, naranja solo a la derecha: {r} {b}");
         // Una escena normal se ve, también con el brillo bajo.
         let day = ram(&|_, _| [120, 125, 130]);
-        assert!((0..MODULE_LEDS).all(|l| day(0, l)[1] > 0.35));
+        assert!((0..MODULE_LEDS).all(|l| day(0, l)[1] > 0.3));
         assert_eq!(ram(&|_, _| [0; 3])(0, 5), [0.0; 3]);
     }
 
