@@ -139,6 +139,12 @@ pub type White = [u8; 3];
 /// valor sale de llevar a luz de día (6000 K) los tonos y la potencia típicos de los WS2812B y parecidos, y se
 /// parece al `TypicalPixelString` de FastLED.
 pub const DEFAULT_WHITE: White = [100, 90, 50];
+/// Con el valor general, el blanco de los ventiladores tira a verde. Con [100, 72, 70] tiraba a azul.
+const FAN_WHITE: White = [100, 76, 50];
+
+pub fn default_white(id: &str) -> White {
+    if id == "fury:smbus" || keyboard::is(id) { DEFAULT_WHITE } else { FAN_WHITE }
+}
 
 /// Corrige la mezcla y conserva la fuerza: un azul puro sigue igual de azul.
 pub fn balance(c: [u8; 3], white: White) -> [u8; 3] {

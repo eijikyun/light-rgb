@@ -4,7 +4,7 @@
 use super::effects::{self, Rgb, SECTORS, Sectors};
 use super::screen::Screen;
 use super::fury::{self, Ram};
-use super::{Direct, RgbApplyParams, RgbEffect, DEFAULT_WHITE, White, balance, keyboard};
+use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -284,13 +284,13 @@ impl Worker {
     }
 
     fn balanced(&self, id: &str, params: &RgbApplyParams) -> RgbApplyParams {
-        params.balanced(self.white.get(id).copied().unwrap_or(DEFAULT_WHITE))
+        params.balanced(self.white.get(id).copied().unwrap_or(default_white(id)))
     }
 
     /// Deja al teclado con un efecto que hace él solo. Sin `save` ya lo tiene guardado y basta con soltarlo.
     /// `None` si no es un teclado o hay que mandárselo en vivo.
     fn keep(&mut self, id: &str, params: &RgbApplyParams, save: bool) -> Option<Reply> {
-        let white = self.white.get(id).copied().unwrap_or(DEFAULT_WHITE);
+        let white = self.white.get(id).copied().unwrap_or(default_white(id));
         let saved = keyboard::is(id).then(|| keyboard::saved(params, white))??;
         let open = self.slots.remove(id).and_then(|s| s.direct).or_else(|| self.parked.remove(id));
         if save {
@@ -466,7 +466,7 @@ impl Worker {
             if slot.ram {
                 continue;
             }
-            let white = self.white.get(id).copied().unwrap_or(DEFAULT_WHITE);
+            let white = self.white.get(id).copied().unwrap_or(default_white(id));
             if slot.direct.as_ref().is_some_and(|d| !d.alive()) {
                 slot.direct = None;
                 slot.retry_at = Instant::now() + RETRY;
@@ -519,7 +519,7 @@ impl Worker {
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
             let (mut leds, level) = effects::ram_frame(&slot.params, screen, t);
-            let white = self.white.get(RAM).copied().unwrap_or(DEFAULT_WHITE);
+            let white = self.white.get(RAM).copied().unwrap_or(default_white(RAM));
             leds.iter_mut().for_each(|c| *c = balance(*c, white));
             leds.push([level; 3]);
             // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
@@ -663,7 +663,7 @@ mod tests {
             assert!(w.mood.contains(RAM));
             let seen = look(&w);
             out += &format!("{effect:?}: {seen:?}\n");
-            assert_eq!(seen, (effect, balance([255, 40, 0], DEFAULT_WHITE)));
+            assert_eq!(seen, (effect, balance([255, 40, 0], default_white(RAM))));
         }
         for effect in [RgbEffect::Fill, RgbEffect::Heartbeat, RgbEffect::Bounce] {
             w.start_mood(light(effect), &["msi:0db0:0076".into()]);
@@ -691,7 +691,7 @@ mod tests {
         }
         out += &format!("transición: {} pasos en {:.1} s: {path:?}\n", path.len(), start.elapsed().as_secs_f32());
         assert!(path.iter().all(|c| c[0] < 20 || c[2] < 20), "por el medio no sale rosa: {path:?}");
-        assert_eq!(look(&w), (RgbEffect::Static, balance([0, 40, 255], DEFAULT_WHITE)));
+        assert_eq!(look(&w), (RgbEffect::Static, balance([0, 40, 255], default_white(RAM))));
         w.end_mood();
         let seen = look(&w);
         out += &format!("al acabar: {seen:?}\n");
