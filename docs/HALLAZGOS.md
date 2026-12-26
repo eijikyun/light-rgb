@@ -87,3 +87,11 @@ Por eso la cantidad y la colocación las pone el usuario en el lienzo, y se recu
 ## Tiras USB sin controlador
 
 Una tira que solo toma corriente del USB no aparece como aparato, y el programa no puede regular su brillo. Hace falta un regulador en el cable o un controlador propio.
+
+## Consumo con el teclado añadido
+
+Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner abierto:
+
+- **Bandeja:** 5,1 MB y entre 0,5 y 0,8 % de un núcleo. Durante el primer minuto ocupa unos 10 MB, hasta que Windows recupera lo usado al arrancar.
+- **Ventana abierta:** 165 MB y 2,5 % de un núcleo en los primeros segundos.
+- **Imagen del teclado:** se carga con los puntos que enseña su pantalla. Con el tamaño de la vista previa del LCD, un GIF ocupaba casi el triple.

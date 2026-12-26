@@ -16,10 +16,10 @@ Medido en un mismo PC, con una mascota animada en la pantalla LCD:
 | --- | --- | --- |
 | Memoria en la bandeja | 231 MB | **5 MB** |
 | Procesador en la bandeja | 8,0 % de un núcleo | **1 % de un núcleo** (menos del 0,1 % del procesador) |
-| Memoria con la ventana abierta | 232 MB | 168 MB |
+| Memoria con la ventana abierta | 232 MB | 165 MB |
 | Procesador con la ventana abierta | 7,4 % de un núcleo | 1,8 % de un núcleo |
 | Enviar una imagen a la pantalla LCD | 80 ms | 43 ms |
-| Ejecutable | 14,8 MB | 13,3 MB, un solo archivo |
+| Ejecutable | 14,8 MB | 14,1 MB, un solo archivo |
 
 Cómo se consigue:
 
