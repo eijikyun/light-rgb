@@ -39,7 +39,7 @@ Cómo se consigue:
 | Dispositivos compatibles | Pocos: RAM Kingston FURY DDR5, placas MSI, ASUS, Gigabyte y ASRock, el teclado AULA S75 Pro y una pantalla LCD | Muchos, de muchas marcas | Más de 6000, según su web |
 | Mascota con IA para pantalla LCD | Sí | No figura entre sus funciones | No figura entre sus funciones |
 | Sistemas | Windows | Windows, Linux y macOS | Windows y Linux (beta) |
-| Código | Público en GitHub, aún sin licencia | Abierto (GPL) | Cerrado, con versión de pago |
+| Código | Abierto (GPL-3.0) | Abierto (GPL) | Cerrado, con versión de pago |
 
 **Solo las cifras de Light RGB están medidas por este proyecto.** Las demás son de terceros, en otros equipos, con otras versiones y otros efectos: sirven de orientación, no como prueba en igualdad de condiciones. Si necesitas compatibilidad con muchos dispositivos, OpenRGB también es muy ligero y cubre muchos más.
 
@@ -138,3 +138,13 @@ Si prefieres compilar sin variables de entorno, puedes introducir tu **Client ID
 - `ui/assets/sprites/`: animaciones de ejemplo para la mascota.
 
 Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Lo aprendido al probar con aparatos reales está en [docs/HALLAZGOS.md](docs/HALLAZGOS.md).
+
+## Licencia
+
+Light RGB es software libre: © 2026 eijikyun, con licencia [GPL-3.0 o posterior](LICENSE). Puedes usarlo, estudiarlo, cambiarlo y compartirlo. Si repartes una versión modificada, tiene que llevar la misma licencia y su código.
+
+No entran en ella y conservan la suya:
+
+- `assets/SmbusPIIX4.bin`, de [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1).
+- La letra Audiowide, en `branding/fonts` (SIL Open Font License).
+- Las marcas, los nombres de juegos y las fotos de producto, que son de sus dueños.
