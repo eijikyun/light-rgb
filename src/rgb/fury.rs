@@ -321,7 +321,7 @@ impl PawnIoSmbus {
                     let module = self.cached_slots.iter().position(|s| *s == addr)?;
                     let new = leds.get(module * MODULE_LEDS + i / 3)?[i % 3];
                     let old = self.known.get(&(addr, reg));
-                    old.is_none_or(|old| old.abs_diff(new) >= SAME || new == 0).then_some((addr, reg, new))
+                    old.is_none_or(|old| old.abs_diff(new) >= if new < 64 { 1 } else { SAME }).then_some((addr, reg, new))
                 })
                 .collect();
             self.write_all(writes.into_iter())?;
@@ -688,7 +688,7 @@ impl RgbBackend for FuryRamBackend {
 mod tests {
     use super::*;
     use anyhow::anyhow;
-    use crate::rgb::effects::{SECTORS, ram_frame};
+    use crate::rgb::effects::{DARK, ram_frame};
     use std::time::Instant;
 
     /// Solo lee: dice si cada módulo se identifica. Un módulo sano da 10, 11, 12 o 15 en el registro 6.
@@ -738,7 +738,7 @@ mod tests {
                 let round = Instant::now();
                 while round.elapsed() < Duration::from_secs(1) {
                     let t = Instant::now();
-                    let (leds, level) = ram_frame(&p, &[[0.0; 3]; SECTORS], start.elapsed().as_secs_f64());
+                    let (leds, level) = ram_frame(&p, &DARK, start.elapsed().as_secs_f64());
                     bus.draw(None, &leds, level)?;
                     n += 1;
                     if second > 0 {

@@ -1,7 +1,8 @@
 //! Colores de la pantalla principal para las luces. La tarjeta gráfica reduce la imagen y aquí solo
 //! se leen unos cientos de puntos; si en la pantalla no cambia nada, no se hace nada.
 
-use super::effects::{Rgb, SECTORS, Sectors};
+use super::effects::{DARK, RAM_COLS, Rgb, SECTORS, Sectors};
+use super::fury::MODULE_LEDS;
 use anyhow::{Context, Result};
 use libloading::Library;
 use std::ffi::c_void;
@@ -26,8 +27,6 @@ pub struct Screen {
     size: (usize, usize),
     /// Hay una imagen pedida que aún no se ha leído.
     pending: bool,
-    /// Tono que destacaba la última vez.
-    hue: usize,
 }
 
 type CreateFactory = unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
@@ -128,13 +127,13 @@ impl Screen {
             let mut view = None;
             device.CreateShaderResourceView(&scaled, None, Some(&mut view))?;
             let view = view.context("sin vista")?;
-            Ok(Self { ctx, output, scaled, view, level, small, size: (w as usize, h as usize), pending: false, hue: HUES })
+            Ok(Self { ctx, output, scaled, view, level, small, size: (w as usize, h as usize), pending: false })
         }
     }
 
     /// Recoge la imagen pedida la vez anterior y pide otra; así nunca se espera a la tarjeta gráfica.
     /// `None` si no hay nada nuevo. Un error obliga a volver a abrir (cambio de resolución, bloqueo…).
-    pub fn read(&mut self) -> Result<Option<(Sectors, Rgb)>> {
+    pub fn read(&mut self) -> Result<Option<Sectors>> {
         let mut out = None;
         unsafe {
             if self.pending {
@@ -145,7 +144,7 @@ impl Screen {
                         let len = map.RowPitch as usize * self.size.1;
                         let pixels = std::slice::from_raw_parts(map.pData.cast::<u8>(), len);
                         let pitch = map.RowPitch as usize;
-                        out = Some((sectors(pixels, pitch, self.size), main_color(pixels, pitch, self.size, &mut self.hue)));
+                        out = Some(sectors(pixels, pitch, self.size));
                         self.ctx.Unmap(&self.small, 0);
                         self.pending = false;
                     }
@@ -181,76 +180,49 @@ fn point(p: &[u8]) -> (Rgb, f32, f32) {
     (c, c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]))
 }
 
-const HUES: usize = 12;
-
-/// El color que más destaca, para las luces que solo enseñan uno. No es la media: un rojo en un lado y un
-/// azul en el otro darían un rosa que no está en la pantalla. Si ocupa poco, sí se mezcla con el resto de la
-/// escena, para que un detalle no se lleve toda la luz. `last` es el tono anterior: solo se cambia por otro que
-/// gane con claridad.
-fn main_color(bgra: &[u8], pitch: usize, (w, h): (usize, usize), last: &mut usize) -> Rgb {
-    // Un grupo por tono y, al final, el de los grises.
-    let mut groups = [([0.0f32; 3], 0.0f32); HUES + 1];
-    let mut count = [0.0f32; HUES + 1];
-    let (mut mean, mut light) = ([0.0f32; 3], 0.0);
-    let points = (w * h) as f32;
-    for p in (0..h).flat_map(|y| bgra[y * pitch..][..w * 4].as_chunks::<4>().0) {
-        let (c, hi, lo) = point(p);
-        let chroma = hi - lo;
-        let group = if chroma < 0.3 * hi || hi < 0.01 {
-            HUES
-        } else {
-            let sector = if hi == c[0] {
-                (c[1] - c[2]) / chroma
-            } else if hi == c[1] {
-                2.0 + (c[2] - c[0]) / chroma
-            } else {
-                4.0 + (c[0] - c[1]) / chroma
-            };
-            (sector.rem_euclid(6.0) / 6.0 * HUES as f32).round() as usize % HUES
-        };
-        let weight = 0.08 + 0.5 * chroma + 0.2 * hi;
-        count[group] += 1.0 / points;
-        light += hi / points;
-        mean.iter_mut().zip(c).for_each(|(m, v)| *m += v / points);
-        let (acc, total) = &mut groups[group];
-        for (a, v) in acc.iter_mut().zip(c) {
-            *a += v * weight;
-        }
-        *total += weight;
-    }
-    // Un color entre dos tonos cae repartido en ambos: cada uno cuenta con sus vecinos.
-    let near = |i: usize| if i == HUES { vec![i] } else { vec![(i + HUES - 1) % HUES, i, (i + 1) % HUES] };
-    let score = |i: usize| near(i).iter().map(|&n| groups[n].1).sum::<f32>() * if i == *last { 1.25 } else { 1.0 };
-    let best = (0..=HUES).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(HUES);
-    *last = best;
-    let total = near(best).iter().map(|&n| groups[n].1).sum::<f32>().max(0.001);
-    let share = (2.0 * near(best).iter().map(|&n| count[n]).sum::<f32>()).min(1.0);
-    let color = |k: usize| near(best).iter().map(|&n| groups[n].0[k]).sum::<f32>() / total;
-    glow(std::array::from_fn(|k| color(k) * share + mean[k] * (1.0 - share)), light)
+/// Colores, pesos, luz y número de puntos que caen en una zona.
+#[derive(Clone, Copy, Default)]
+struct Area {
+    color: Rgb,
+    weight: f32,
+    light: f32,
+    points: f32,
 }
 
-/// Media de cada porción de la pantalla vista desde el centro. Los colores vivos pesan más: si no,
-/// casi cualquier escena acaba en gris.
+impl Area {
+    /// Los colores vivos pesan más: si no, casi cualquier escena acaba en gris.
+    fn add(&mut self, (c, hi, lo): (Rgb, f32, f32)) {
+        let weight = 0.1 + 0.5 * (hi - lo) + 0.2 * hi;
+        self.color.iter_mut().zip(c).for_each(|(a, v)| *a += v * weight);
+        self.weight += weight;
+        self.light += hi;
+        self.points += 1.0;
+    }
+
+    fn mean(&self) -> (Rgb, f32) {
+        (self.color.map(|v| v / self.weight.max(0.001)), self.light / self.points.max(1.0))
+    }
+}
+
+/// Media de cada porción de la pantalla vista desde el centro y de cada franja de la RAM.
 fn sectors(bgra: &[u8], pitch: usize, (w, h): (usize, usize)) -> Sectors {
-    // Suma de colores, de pesos, de luz y número de puntos.
-    let mut sum = [([0.0f32; 3], 0.0f32, 0.0f32, 0.0f32); SECTORS];
+    let mut areas = DARK.map(|_| Area::default());
     for y in 0..h {
         let dy = (y as f32 + 0.5) / h as f32 - 0.5;
+        // El primer LED de cada módulo es el de abajo.
+        let led = MODULE_LEDS - 1 - y * MODULE_LEDS / h;
         for x in 0..w {
             let dx = (x as f32 + 0.5) / w as f32 - 0.5;
-            let (c, hi, lo) = point(&bgra[y * pitch + x * 4..]);
-            let weight = 0.1 + 0.5 * (hi - lo) + 0.2 * hi;
+            let p = point(&bgra[y * pitch + x * 4..]);
             let turn = (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0);
-            let (acc, total, light, points) = &mut sum[(turn * SECTORS as f32).round() as usize % SECTORS];
-            for (a, v) in acc.iter_mut().zip(c) {
-                *a += v * weight;
-            }
-            *total += weight;
-            *light += hi;
-            *points += 1.0;
+            areas[(turn * SECTORS as f32).round() as usize % SECTORS].add(p);
+            areas[SECTORS + x * RAM_COLS / w * MODULE_LEDS + led].add(p);
         }
     }
-    sum.map(|(acc, total, light, points)| lit(acc.map(|v| v / total.max(0.001)), light / points.max(1.0)))
+    std::array::from_fn(|i| {
+        let (color, light) = areas[i].mean();
+        if i < SECTORS { lit(color, light) } else { strip(color, light) }
+    })
 }
 
 /// El color para las luces, sin que alumbre más de lo que toca: `light` es la luz media de la escena.
@@ -260,11 +232,11 @@ fn lit(c: Rgb, light: f32) -> Rgb {
     c.map(|v| v * scale)
 }
 
-/// Para una luz de un solo color. Cuánto alumbra lo decide el brillo que elige el usuario: la escena solo lo mueve
-/// un poco. Si no, con el brillo bajo se quedaría apagada casi siempre.
-fn glow(c: Rgb, light: f32) -> Rgb {
+/// Para una franja de la RAM: lo casi negro se queda apagado y el resto gana contraste, para que se vea también con
+/// el brillo bajo.
+fn strip(c: Rgb, light: f32) -> Rgb {
     let c = vivid(c);
-    let scale = 0.75 * light.sqrt().sqrt() / c[0].max(c[1]).max(c[2]).max(0.001);
+    let scale = 0.95 * (light - 0.02).max(0.0).sqrt() / c[0].max(c[1]).max(c[2]).max(0.001);
     c.map(|v| (v * scale).min(1.0))
 }
 
@@ -294,34 +266,27 @@ mod tests {
     }
 
     #[test]
-    fn el_color_principal_esta_en_la_pantalla() {
-        let (w, h) = (40, 22);
-        let main = |f: &dyn Fn(usize) -> [u8; 3]| {
-            let image: Vec<u8> = (0..w * h).flat_map(|i| f(i).into_iter().rev().chain([255])).collect();
-            main_color(&image, w * 4, (w, h), &mut HUES.clone())
+    fn la_ram_se_enciende_por_trozos() {
+        let (w, h) = (48, 27);
+        let ram = |f: &dyn Fn(usize, usize) -> [u8; 3]| {
+            let image: Vec<u8> = (0..w * h).flat_map(|i| f(i % w, i / w).into_iter().rev().chain([255])).collect();
+            let s = sectors(&image, w * 4, (w, h));
+            move |module: usize, led: usize| s[SECTORS + module * MODULE_LEDS + led]
         };
-        let [r, _, b] = main(&|i| if i % w < 22 { [255, 0, 0] } else { [0, 0, 255] });
-        assert!(r > 0.7 && b < 0.1, "rojo y azul no dan rosa");
-        let [r, g, b] = main(&|_| [44, 40, 45]);
-        assert!(r == g && g == b && r > 0.0, "un gris algo rosado se queda gris: {:?}", [r, g, b]);
-        let [r, g, _] = main(&|i| if i % w < 6 { [255, 130, 0] } else { [30, 30, 32] });
-        assert!(r > 0.3 && g < 0.7 * r, "un color vivo gana a un fondo oscuro: {r} {g}");
-        assert!(r < 0.5, "pero alumbra según lo que ocupa: {r}");
-        // Un detalle de color no tiñe un paisaje gris.
-        let [r, _, b] = main(&|i| if i % w < 4 { [255, 0, 0] } else { [120, 125, 130] });
-        assert!(r < 1.6 * b, "{r} {b}");
-        // Dos colores casi iguales de grandes: se queda con el que ya tenía.
-        let split = |left: usize, last: &mut usize| {
-            let image: Vec<u8> = (0..w * h).flat_map(|i| if i % w < left { [0, 0, 255, 255] } else { [255, 0, 0, 255] }).collect();
-            main_color(&image, w * 4, (w, h), last)
-        };
-        let mut hue = HUES;
-        assert!(split(22, &mut hue)[0] > 0.7 && split(19, &mut hue)[0] > 0.7 && split(10, &mut hue)[2] > 0.7);
-        // Con el brillo bajo se tiene que seguir viendo: una escena normal y una de noche.
-        assert!(main(&|_| [120, 125, 130])[0] > 0.45 && main(&|_| [40, 40, 44])[0] > 0.25);
-        let white = main(&|i| if i % w < 2 { [0, 80, 255] } else { [250, 250, 250] });
-        assert!(white[0] == white[2], "y una pantalla blanca es blanca: {white:?}");
-        assert_eq!(main(&|_| [0; 3]), [0.0; 3]);
+        // Fondo oscuro, como el de un editor, con una franja blanca arriba y un botón naranja abajo a la derecha.
+        let at = ram(&|x, y| match (x, y) {
+            (_, 0..3) => [250; 3],
+            (30..48, 24..) => [255, 130, 0],
+            _ => [38, 38, 36],
+        });
+        assert!(at(0, 11)[0] > 0.7 && at(1, 11)[2] > 0.7, "arriba, blanco: {:?}", at(0, 11));
+        assert!((2..10).all(|l| at(0, l)[0] < 0.1 && at(1, l)[0] < 0.1), "por el medio, oscura");
+        let [r, _, b] = at(1, 0);
+        assert!(r > 0.6 && b < 0.2 && at(0, 0)[0] < 0.1, "abajo, naranja solo a la derecha: {r} {b}");
+        // Una escena normal se ve, también con el brillo bajo.
+        let day = ram(&|_, _| [120, 125, 130]);
+        assert!((0..MODULE_LEDS).all(|l| day(0, l)[1] > 0.35));
+        assert_eq!(ram(&|_, _| [0; 3])(0, 5), [0.0; 3]);
     }
 
     #[test]

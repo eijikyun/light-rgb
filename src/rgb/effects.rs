@@ -13,7 +13,11 @@ pub type Rgb = [f32; 3];
 
 /// Porciones de la pantalla, en el sentido de las agujas del reloj desde la derecha.
 pub const SECTORS: usize = 12;
-pub type Sectors = [Rgb; SECTORS];
+/// La RAM no es un anillo: cada módulo enseña una mitad de la pantalla, y cada LED, una franja.
+pub const RAM_COLS: usize = 2;
+/// Los sectores y, detrás, las franjas de la RAM.
+pub type Sectors = [Rgb; SECTORS + RAM_COLS * MODULE_LEDS];
+pub const DARK: Sectors = [[0.0; 3]; SECTORS + RAM_COLS * MODULE_LEDS];
 
 /// Lo que enseña la vista previa si no se está siguiendo la pantalla.
 pub fn sample_screen(t: f64) -> Sectors {
@@ -288,6 +292,10 @@ fn shape(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f3
             let bolt = if hash(slot, 3) < 0.27 { (1.0 - f).powi(5).max((1.0 - (f - 0.3).abs() / 0.12).max(0.0) * 0.7) } else { 0.0 };
             mix(dim(c1, 0.1 + 0.08 * noise(led, t, 1.0)), [1.0; 3], bolt)
         }
+        RgbEffect::Screen if part == Part::Ram => {
+            let led = ((ring * MODULE_LEDS as f32) as usize).min(MODULE_LEDS - 1);
+            screen[SECTORS + unit % RAM_COLS * MODULE_LEDS + led]
+        }
         RgbEffect::Screen => {
             let x = ring * SECTORS as f32;
             let i = x as usize;
@@ -332,7 +340,6 @@ pub fn ram_frame(p: &RgbApplyParams, screen: &Sectors, t: f64) -> (Vec<[u8; 3]>,
 mod tests {
     use super::*;
 
-    const DARK: Sectors = [[0.0; 3]; SECTORS];
 
     #[test]
     fn todos_los_efectos_se_mueven_sin_salirse() {

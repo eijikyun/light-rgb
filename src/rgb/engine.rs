@@ -1,7 +1,7 @@
 //! Hilo que maneja los aparatos RGB. Los efectos que ya trae cada aparato se mandan una vez; los que
 //! calcula el programa se envían cuadro a cuadro. Si no hay ninguno de estos, el hilo duerme.
 
-use super::effects::{self, Rgb, SECTORS, Sectors};
+use super::effects::{self, Sectors};
 use super::screen::Screen;
 use super::fury::{self, Ram};
 use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
@@ -108,15 +108,18 @@ struct Slot {
 }
 
 /// Lectura de la pantalla con los cambios suavizados.
-#[derive(Default)]
 struct Follow {
     source: Option<Screen>,
     retry_at: Option<Instant>,
     target: Sectors,
     shown: Sectors,
-    /// Color que más destaca, sin suavizar.
-    main: Rgb,
     odd: bool,
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        Self { source: None, retry_at: None, target: effects::DARK, shown: effects::DARK, odd: false }
+    }
 }
 
 impl Follow {
@@ -126,7 +129,7 @@ impl Follow {
         if self.odd {
             match &mut self.source {
                 Some(s) => match s.read() {
-                    Ok(Some((new, main))) => (self.target, self.main) = (new, main),
+                    Ok(Some(new)) => self.target = new,
                     Ok(None) => {}
                     Err(_) => {
                         self.source = None;
@@ -174,13 +177,11 @@ struct Fade {
     zone: Option<String>,
     shown: [f32; 4],
     at: Instant,
-    /// Lo último que se le mandó mientras sigue la pantalla.
-    sent: Option<[u8; 3]>,
 }
 
 impl Fade {
     fn new(zone: Option<String>, shown: [u8; 4]) -> Self {
-        Self { zone, shown: shown.map(f32::from), at: Instant::now(), sent: None }
+        Self { zone, shown: shown.map(f32::from), at: Instant::now() }
     }
 
     fn bytes(&self) -> [u8; 4] {
@@ -215,7 +216,7 @@ impl Fade {
                 (0..3).for_each(|k| self.shown[k] = to[k] * low);
             } else {
                 goal[..3].fill(0.0);
-                fade = (fade * 0.5).max(0.2);
+                fade = fade.min(0.2);
             }
         }
         let ease = 1.0 - (-dt / fade).exp();
@@ -330,7 +331,7 @@ impl Worker {
         }
         if let Some(mut direct) = open {
             // Tarda unos segundos en volver a lo guardado: mientras, se ve ya parecido.
-            effects::keyboard_frame(params, &[[0.0; 3]; SECTORS], 0.0, &mut self.frame);
+            effects::keyboard_frame(params, &effects::DARK, 0.0, &mut self.frame);
             self.frame.iter_mut().for_each(|c| *c = balance(*c, white));
             let _ = direct.send(&self.frame);
         }
@@ -366,16 +367,9 @@ impl Worker {
         let _ = self.set(id, params, false);
     }
 
-    /// Color fijo que le toca a la RAM: el elegido o el que más destaca en la pantalla.
+    /// Color fijo que le toca a la RAM, con su blanco corregido.
     fn ram_target(&self, params: &RgbApplyParams) -> [u8; 4] {
-        let p = if params.effect == RgbEffect::Screen {
-            let main = self.follow.as_ref().map_or([0.0; 3], |f| f.main);
-            let [r, g, b] = main.map(|v| (v * 255.0).round() as u8);
-            RgbApplyParams { r, g, b, brightness: params.brightness, ..Default::default() }
-        } else {
-            params.clone()
-        };
-        let p = self.balanced(RAM, &p);
+        let p = self.balanced(RAM, params);
         [p.r, p.g, p.b, p.brightness.min(100)]
     }
 
@@ -461,7 +455,7 @@ impl Worker {
                 }
             }
             let slot = Slot { params, direct: None, ram: true, last: Vec::new(), retry_at: Instant::now() };
-            let solid = matches!(slot.params.effect, RgbEffect::Static | RgbEffect::Screen);
+            let solid = slot.params.effect == RgbEffect::Static;
             if solid && self.fade.as_ref().is_some_and(|f| f.zone == slot.params.zone) {
                 self.slots.insert(id, slot);
                 return Ok("La RAM cambia de color".into());
@@ -470,13 +464,6 @@ impl Worker {
             if slot.params.drawn_on_ram() {
                 self.slots.insert(id, slot);
                 return Ok("Efecto animado en marcha".into());
-            }
-            if slot.params.effect == RgbEffect::Screen {
-                // Parte de negro y sube hasta el color de la pantalla.
-                let first = self.ram_solid(&slot.params, [0, 0, 0, slot.params.brightness.min(100)]);
-                self.ram.effect(first);
-                self.slots.insert(id, slot);
-                return Ok("La RAM sigue la pantalla".into());
             }
             let look = self.ram_target(&slot.params);
             let params = if solid { self.ram_solid(&slot.params, look) } else { self.balanced(&id, &slot.params) };
@@ -504,7 +491,7 @@ impl Worker {
             follow.step([0.08, 0.16, 0.3][speed.min(2) as usize]);
             *self.shared.lock().unwrap() = Some(follow.shown);
         }
-        let screen = self.follow.as_ref().map_or([[0.0; 3]; SECTORS], |f| f.shown);
+        let screen = self.follow.as_ref().map_or(effects::DARK, |f| f.shown);
         self.draw_ram(&screen, t);
         for (id, slot) in &mut self.slots {
             if slot.ram {
@@ -569,9 +556,16 @@ impl Worker {
         }
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
-            let (mut leds, level) = effects::ram_frame(&slot.params, screen, t);
+            let follows = slot.params.effect == RgbEffect::Screen;
+            let full = RgbApplyParams { effect: RgbEffect::Screen, brightness: 100, ..Default::default() };
+            let (mut leds, level) = effects::ram_frame(if follows { &full } else { &slot.params }, screen, t);
             let white = self.white.get(RAM).copied().unwrap_or(default_white(RAM));
             leds.iter_mut().for_each(|c| *c = balance(*c, white));
+            if follows {
+                // Escribir cada color de cada LED le lleva 16 ms: los cambios que casi no se notan se saltan.
+                let coarse = |v: u8| v - v % (v / 16).max(1);
+                leds.iter_mut().for_each(|c| *c = dimmed(*c, slot.params.brightness).map(coarse));
+            }
             leds.push([level; 3]);
             // Un cuadro nuevo sustituye al que esté esperando; así siempre se manda el último.
             if leds != slot.last {
@@ -581,19 +575,8 @@ impl Worker {
             }
         } else if !self.ram.busy() {
             let to = self.ram_target(&slot.params);
-            let follows = slot.params.effect == RgbEffect::Screen;
-            // Cada color tarda cerca de una décima en llegar: con menos tiempo solo se ven dos o tres pasos.
-            let fade = if follows { [1.6, 1.0, 0.6][slot.params.speed.min(2) as usize] } else { RAM_FADE };
             if let Some(f) = &mut self.fade {
-                let step = f.step(to, fade);
-                if follows {
-                    if let Some([r, g, b, brightness]) = step {
-                        let c = dimmed([r, g, b], brightness);
-                        if f.sent.replace(c) != Some(c) {
-                            self.ram.color(zone, c, 100);
-                        }
-                    }
-                } else if let Some([r, g, b, brightness]) = step {
+                if let Some([r, g, b, brightness]) = f.step(to, RAM_FADE) {
                     self.ram.color(zone, [r, g, b], brightness);
                 } else if f.bytes() == to {
                     // Ya está en su color: no hace falta seguir.

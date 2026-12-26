@@ -3,7 +3,7 @@
 //!
 //! Protocolo descrito por los proyectos AulaToolkit (livvaa) y aula-s75-controller (onlyKaizz).
 
-use super::effects::{SECTORS, keyboard_frame};
+use super::effects::{DARK, keyboard_frame};
 use super::{Direct, RgbApplyParams, RgbBackend, RgbDeviceInfo, RgbEffect, White, balance};
 use crate::pet::{CachedSprite, load_sprite_asset};
 use crate::protocol::{FitMode, ImageTransform, prepare_image_for_panel};
@@ -219,7 +219,7 @@ pub fn saved(params: &RgbApplyParams, white: White) -> Option<Saved> {
         }
         _ if params.still() => {
             let mut keys = Vec::new();
-            keyboard_frame(params, &[[0.0; 3]; SECTORS], 0.0, &mut keys);
+            keyboard_frame(params, &DARK, 0.0, &mut keys);
             keys.iter_mut().for_each(|c| *c = balance(*c, white));
             Some(match keys[0] {
                 _ if keys.iter().any(|c| *c != keys[0]) => Saved { keys, ..make(MODE_KEYS, [255; 3], 0, 5) },
@@ -747,7 +747,7 @@ mod tests {
         let start = Instant::now();
         let mut taken = 0;
         for i in 1..=100u32 {
-            keyboard_frame(&p, &[[0.0; 3]; SECTORS], start.elapsed().as_secs_f64(), &mut leds);
+            keyboard_frame(&p, &DARK, start.elapsed().as_secs_f64(), &mut leds);
             taken += direct.desk.0.lock().unwrap().frame.is_none() as u32;
             direct.send(&leds).unwrap();
             thread::sleep((Duration::from_millis(50) * i).saturating_sub(start.elapsed()));
@@ -809,7 +809,7 @@ mod tests {
             KeyboardBackend.apply(model().id, &p).unwrap();
             eprintln!("guardado en {:.1?}", start.elapsed());
             let mut want = Vec::new();
-            keyboard_frame(&p, &[[0.0; 3]; SECTORS], 0.0, &mut want);
+            keyboard_frame(&p, &DARK, 0.0, &mut want);
             for wait in [0, 6] {
                 thread::sleep(Duration::from_secs(wait));
                 let now = shown();

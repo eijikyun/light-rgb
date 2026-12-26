@@ -37,11 +37,13 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 | FastLED, `TypicalPixelString` | 100 % | 88 % | 55 % |
 | FastLED, `TypicalLEDStrip` | 100 % | 69 % | 94 % |
 | Primer ajuste a ojo, descartado: seguía azulado | 100 % | 72 % | 70 % |
-| **De fábrica, RAM y teclado** | **100 %** | **90 %** | **50 %** |
+| **De fábrica, teclado** | **100 %** | **90 %** | **50 %** |
+| **De fábrica, RAM** | **85 %** | **100 %** | **92 %** |
 | **De fábrica, ventiladores** | **100 %** | **76 %** | **50 %** |
 
 - En los ventiladores Thermalright de este PC, 100/72/70 se veía azulado y 100/90/50, verdoso; con 100/76/50 se ve blanco, comprobado a ojo. No hay datos publicados de calibración de Thermalright.
 
+- En la RAM Kingston FURY sobra rojo: 100/100/100 se veía rosada y 100/90/50, melocotón. El 85/100/92 sale de comparar seis blancos en el propio aparato.
 - El cálculo parte de tonos y potencias típicos de LEDs WS2812B, 5050 y SK6812. No es una medida con colorímetro de estos aparatos: depende del LED y del difusor, y por eso cada aparato tiene **Ajustar el blanco**.
 - `balance` (`src/rgb/mod.rs`) conserva la fuerza del color más alto, para que un azul puro no pierda la mitad de la luz.
 - En «Destellos», el fondo lleva el **segundo color**. Si es violeta, unos destellos blancos se ven azulados aunque el blanco esté bien.
@@ -104,6 +106,8 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **Hyperion** (código abierto): por defecto, cada luz enseña la media de su zona de la pantalla y tarda 150 ms en cambiar. El color dominante es una opción aparte.
 - **ASUS Aura, «Adaptive Color»:** toma muestras de una zona de la pantalla que elige el usuario.
 - **SignalRGB, «Screen Ambience»:** en su foro, la queja repetida es que cambia de forma brusca y piden suavizarlo.
-- **Lo que fallaba aquí:** un detalle muy vivo pesaba demasiado. Con un paisaje gris y una lámpara naranja, la RAM, que solo enseña un color, se ponía naranja. Ahora el color que destaca se mezcla con la escena si ocupa menos de la mitad, solo cambia de tono si otro gana con claridad, y ningún LED de los ventiladores o el teclado alumbra más que la luz media de su zona. En la RAM, la escena solo mueve un poco la fuerza: limitarla igual, con el brillo al 4 %, la dejaba apagada.
-- **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70. La RAM va más lenta, entre 1,6 y 0,6 s: cada color tarda cerca de una décima en llegarle y con menos solo se veían tres pasos.
+- **Lo que fallaba aquí:** la RAM enseñaba en todos sus LED el color más llamativo, aunque fuera un detalle. Ahora cada módulo enseña una mitad de la pantalla y cada uno de sus 12 LED, una franja. Lo casi negro se queda apagado.
+- **Orden de los LED de la RAM:** el primero de cada módulo está abajo, y el segundo módulo es el de la derecha.
+- **Fuerza:** en los ventiladores y el teclado, ningún LED alumbra más que la luz media de su zona. En la RAM se sube el contraste, porque con el brillo al 4 % no se veía.
+- **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70. A la RAM, cada color de cada LED que cambia le lleva 16 ms: por eso se saltan los cambios que casi no se notan.
 - **Con el brillo muy bajo cambia el tono:** al 4 % quedan unos diez escalones por color, y redondear cada uno por separado volvía verdoso un gris. Ahora el programa aplica el brillo él mismo y busca el escalón cercano que conserva la proporción.
