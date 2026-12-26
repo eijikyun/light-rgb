@@ -141,9 +141,15 @@ pub type White = [u8; 3];
 pub const DEFAULT_WHITE: White = [100, 90, 50];
 /// Con el valor general, el blanco de los ventiladores tira a verde. Con [100, 72, 70] tiraba a azul.
 const FAN_WHITE: White = [100, 76, 50];
+/// En la RAM Kingston FURY sobra rojo, no azul. Elegido a ojo entre seis blancos.
+const RAM_WHITE: White = [85, 100, 92];
 
 pub fn default_white(id: &str) -> White {
-    if id == "fury:smbus" || keyboard::is(id) { DEFAULT_WHITE } else { FAN_WHITE }
+    match id {
+        "fury:smbus" => RAM_WHITE,
+        _ if keyboard::is(id) => DEFAULT_WHITE,
+        _ => FAN_WHITE,
+    }
 }
 
 /// Corrige la mezcla y conserva la fuerza: un azul puro sigue igual de azul.
