@@ -1,5 +1,6 @@
 //! Integración con Windows: ventana, instancia única, teclado e inicio automático.
 
+use anyhow::{Context, Result};
 use std::process::Command;
 
 const TASK_NAME: &str = "LightRGB";
@@ -161,3 +162,33 @@ mod other {
 
 #[cfg(not(windows))]
 pub use other::*;
+
+pub fn open_system_browser(url: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .context("No se pudo abrir el navegador")?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .context("No se pudo abrir el navegador")?;
+    }
+    Ok(())
+}
+
+pub fn urlencoded(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}

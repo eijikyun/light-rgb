@@ -7,7 +7,7 @@ use crate::config::{CalendarConfig, PetConfig, PetLayout, SavedLcd, SavedProfile
 use crate::lcd_guard::{LcdGuard, MAX_FAILURES, PAUSED_LABEL};
 use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
-use crate::hid::UsbError;
+use crate::hid::{UsbDevice, UsbError};
 use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel, FitMode};
 use crate::rgb::{self, CustomEffect, engine::Engine, keyboard::Strips, RgbApplyParams, RgbDeviceInfo, RgbEffect};
 use crate::system;
@@ -63,6 +63,7 @@ pub enum UiEvent {
     Picked(PickTarget, String),
     /// Parte enviada a la pantalla del teclado, de 0 a 1; `None` al acabar.
     KeyboardScreen(Option<f32>),
+    Usb(Vec<UsbDevice>),
 }
 
 /// Avisa a la ventana si está abierta y, si no, al bucle de la bandeja.
@@ -579,6 +580,19 @@ impl Backend {
                 format!(" (Aviso: {})", errors.join(" | "))
             };
             b.events.feedback(Ok(format!("{}{warn} ({note}).", msgs.join(" · "))));
+        });
+    }
+
+    /// Busca los aparatos USB para sugerir uno.
+    pub fn list_usb(self: &Arc<Self>) {
+        self.detached(|b| b.events.send(UiEvent::Usb(crate::hid::list_usb())));
+    }
+
+    pub fn browse(self: &Arc<Self>, url: String) {
+        self.detached(move |b| {
+            if let Err(e) = system::open_system_browser(&url) {
+                b.events.log(e.to_string(), true);
+            }
         });
     }
 

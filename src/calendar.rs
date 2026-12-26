@@ -1,4 +1,5 @@
 use crate::config::CalendarConfig;
+use crate::system::{open_system_browser, urlencoded};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -248,24 +249,6 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn open_system_browser(url: &str) -> Result<()> {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .spawn()
-            .context("No se pudo abrir el navegador")?;
-    }
-    #[cfg(not(windows))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .context("No se pudo abrir el navegador")?;
-    }
-    Ok(())
-}
-
 /// Flujo OAuth2 de escritorio con servidor loopback local (`http://127.0.0.1:<puerto>/callback`).
 /// Abre el navegador para iniciar sesión en Google y devuelve `(access_token, refresh_token)`.
 pub fn connect_google_oauth(client_id: &str, client_secret: &str) -> Result<(String, Option<String>)> {
@@ -392,18 +375,6 @@ pub fn connect_google_oauth(client_id: &str, client_secret: &str) -> Result<(Str
     let refresh_token = val["refresh_token"].as_str().map(|s| s.to_string());
 
     Ok((access_token, refresh_token))
-}
-
-fn urlencoded(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 pub fn list_upcoming_events(

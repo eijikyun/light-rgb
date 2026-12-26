@@ -3,6 +3,7 @@
 mod canvas;
 mod images;
 mod keyscreen;
+mod suggest;
 mod lcd;
 mod pet;
 mod rgb;
@@ -89,6 +90,7 @@ pub struct App {
     presets: Vec<UserPreset>,
     active_preset: Option<String>,
     preset_name: Option<String>,
+    suggestion: Option<suggest::Suggestion>,
 
     lcd: lcd::LcdState,
     rgb: rgb::RgbState,
@@ -116,6 +118,7 @@ impl App {
             presets: profile.presets,
             active_preset: profile.active_preset_id,
             preset_name: None,
+            suggestion: None,
             lcd: lcd::LcdState::new(&profile.ui),
             rgb: rgb::RgbState::new(),
             settings: settings::SettingsUi::new(&profile.pet.calendar),
@@ -328,6 +331,11 @@ impl App {
                 UiEvent::Picked(PickTarget::Media, path) => self.lcd.file = path,
                 UiEvent::Picked(PickTarget::KeyboardScreen, path) => self.rgb.picture.file = path,
                 UiEvent::KeyboardScreen(sent) => self.rgb.picture.sent = sent,
+                UiEvent::Usb(list) => {
+                    if let Some(s) = &mut self.suggestion {
+                        s.list = list;
+                    }
+                }
                 UiEvent::Picked(target, path) => self.pet_file_picked(target, path),
             }
         }
@@ -488,6 +496,10 @@ impl App {
             ui.label(RichText::new("Dispositivos").font(semibold(14.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.refresh_button(ui, "Actualizar dispositivos");
+                ui.add_space(6.0);
+                if link(ui, "Sugerir un componente").clicked() {
+                    self.open_suggestion();
+                }
             });
         });
         let mut cards = Vec::new();
@@ -673,6 +685,7 @@ impl eframe::App for App {
         } else {
             self.main_view(ui);
         }
+        self.suggestion_dialog(ui);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

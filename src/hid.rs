@@ -196,3 +196,31 @@ impl Drop for HidPipe {
         unsafe { CloseHandle(self.file) };
     }
 }
+
+/// Aparato USB de los que hablan HID, con lo que hace falta para añadirlo. Sin números de serie.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsbDevice {
+    pub name: String,
+    pub ids: String,
+    pub parts: Vec<String>,
+}
+
+pub fn list_usb() -> Vec<UsbDevice> {
+    let Ok(api) = hidapi::HidApi::new() else { return Vec::new() };
+    let mut out: Vec<UsbDevice> = Vec::new();
+    for d in api.device_list().filter(|d| d.vendor_id() != 0) {
+        let text = |t: Option<&str>| t.unwrap_or_default().trim().to_string();
+        let (maker, product) = (text(d.manufacturer_string()), text(d.product_string()));
+        let name = if product.starts_with(&maker) { product } else { format!("{maker} {product}").trim().to_string() };
+        let name = if name.is_empty() { "Aparato sin nombre".into() } else { name };
+        let ids = format!("{:04x}:{:04x}", d.vendor_id(), d.product_id());
+        let part = format!("interfaz {}, uso {:04x}:{:04x}", d.interface_number(), d.usage_page(), d.usage());
+        match out.iter_mut().find(|o| o.ids == ids && o.name == name) {
+            Some(o) if o.parts.contains(&part) => {}
+            Some(o) => o.parts.push(part),
+            None => out.push(UsbDevice { name, ids, parts: vec![part] }),
+        }
+    }
+    out.sort_by_key(|d| d.name.to_lowercase());
+    out
+}

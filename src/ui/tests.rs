@@ -174,6 +174,21 @@ fn capturas_rgb() {
     shot(&mut h, "rgb-global");
 }
 
+#[test]
+fn captura_sugerir() {
+    let _gpu = gpu();
+    let (mut h, tx) = open([1180.0, 740.0], true);
+    click(&mut h, "Sugerir un componente");
+    let device = |name: &str, ids: &str| crate::hid::UsbDevice { name: name.into(), ids: ids.into(), parts: vec!["interfaz 1, uso ff13:0001".into()] };
+    tx.send(UiEvent::Usb(vec![device("Ratón de prueba", "1111:2222"), device("Teclado de prueba", "3333:4444")])).unwrap();
+    h.run_steps(3);
+    click(&mut h, "Teclado de prueba  ·  3333:4444");
+    assert_eq!(h.state().suggestion.as_ref().unwrap().chosen, Some(1));
+    shot(&mut h, "sugerir");
+    click(&mut h, "Cancelar");
+    assert!(h.state().suggestion.is_none());
+}
+
 /// Espera a que acabe el acercamiento.
 fn settle(h: &mut Harness<'static, App>) {
     for _ in 0..30 {
