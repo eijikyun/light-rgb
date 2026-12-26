@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Tecla: número de LED, izquierda, arriba y ancho. Todas miden `KEY_HEIGHT` de alto.
 #[rustfmt::skip]
@@ -153,23 +153,63 @@ fn line() -> Result<MutexGuard<'static, ()>> {
     bail!("El teclado está recibiendo una imagen: prueba cuando acabe")
 }
 
-/// Lo que hacen las dos tiras de los costados. No admiten otros colores.
+/// Lo que hacen las dos tiras de los costados. `Fixed` enseña el color que el teclado tenga guardado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Strips {
     Rainbow = 0x20,
     Cycle = 0x21,
-    Blue = 0x22,
+    #[serde(alias = "blue")]
+    Fixed = 0x22,
     Breathing = 0x23,
     Off = 0x24,
 }
 
 /// Lo guarda en el teclado, sin tocar el efecto de las teclas.
 pub fn save_strips(strips: Strips) -> Result<()> {
+    store_strips(&[strips])
+}
+
+/// Colores de las tiras, en el orden en que los recorre la respiración.
+pub const STRIP_COLORS: [(&str, [u8; 3]); 7] = [
+    ("Fucsia", [255, 0, 160]),
+    ("Azul", [0, 40, 255]),
+    ("Turquesa", [0, 220, 255]),
+    ("Verde", [0, 255, 60]),
+    ("Naranja", [255, 130, 0]),
+    ("Blanco", [255; 3]),
+    ("Rojo", [255, 0, 0]),
+];
+
+/// Lo que se deja respirar para llegar a un color.
+pub fn strip_wait(color: usize) -> Duration {
+    Duration::from_millis(2000 + 4700 * color as u64)
+}
+
+/// Deja las tiras fijas en un color. No hay orden para pedirlo, pero la respiración empieza siempre por el
+/// primero y, al apagarlas, el teclado guarda el color por el que iba. Si `cancelled`, lo deja como esté.
+pub fn save_strip_color(color: usize, cancelled: impl Fn() -> bool) -> Result<bool> {
+    store_strips(&[Strips::Breathing])?;
+    let end = Instant::now() + strip_wait(color);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if cancelled() {
+            return Ok(false);
+        }
+        thread::sleep(left.min(Duration::from_millis(100)));
+    }
+    store_strips(&[Strips::Off, Strips::Fixed])?;
+    Ok(true)
+}
+
+fn store_strips(steps: &[Strips]) -> Result<()> {
     let _line = line()?;
-    let mut mode = [0u8; 64];
-    mode[0] = strips as u8;
-    Keyboard::open()?.store(LIGHT, &mut mode)
+    let keyboard = Keyboard::open()?;
+    for strips in steps {
+        let mut mode = [0u8; 64];
+        mode[0] = *strips as u8;
+        keyboard.store(LIGHT, &mut mode)?;
+    }
+    Ok(())
 }
 
 /// Pantalla del teclado, en vertical.
@@ -491,7 +531,6 @@ impl RgbBackend for KeyboardBackend {
 mod tests {
     use super::*;
     use crate::rgb::{CustomEffect, DEFAULT_WHITE, Motion, Paint};
-    use std::time::Instant;
 
     const READ: u8 = 0xF5;
 
@@ -634,10 +673,19 @@ mod tests {
     #[ignore = "cambia las tiras del teclado de este PC"]
     fn las_tiras_no_tocan_las_teclas() {
         let before = Keyboard::open().unwrap().shown().unwrap();
-        for strips in [Strips::Rainbow, Strips::Cycle, Strips::Blue, Strips::Breathing, Strips::Off] {
+        for strips in [Strips::Rainbow, Strips::Cycle, Strips::Fixed, Strips::Breathing, Strips::Off] {
             save_strips(strips).unwrap();
             thread::sleep(Duration::from_secs(2));
             assert_eq!(Keyboard::open().unwrap().shown().unwrap(), before, "{strips:?}");
         }
+    }
+
+    /// Las deja en el color de la variable `COLOR`, contado desde 0.
+    #[test]
+    #[ignore = "cambia las tiras del teclado de este PC"]
+    fn las_tiras_se_quedan_en_un_color() {
+        assert!(save_strip_color(std::env::var("COLOR").unwrap().parse().unwrap(), || false).unwrap());
+        assert!(!save_strip_color(6, || true).unwrap(), "se puede dejar a medias");
+        save_strips(Strips::Fixed).unwrap();
     }
 }

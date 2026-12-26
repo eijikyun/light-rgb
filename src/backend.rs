@@ -137,6 +137,8 @@ pub struct Backend {
     voice_jobs: Sender<Job>,
     /// Tareas largas en marcha.
     busy: AtomicUsize,
+    /// Cuenta las órdenes a las tiras del teclado: una nueva deja sin efecto la que esté esperando.
+    strips_turn: AtomicUsize,
     /// Citas ya avisadas.
     pub notified: Mutex<HashSet<String>>,
     /// En `false` (pruebas) no se toca hardware, disco ni red.
@@ -204,6 +206,7 @@ impl Backend {
             jobs,
             voice_jobs,
             busy: AtomicUsize::new(0),
+            strips_turn: AtomicUsize::new(0),
             notified: Mutex::default(),
             live,
         });
@@ -579,14 +582,31 @@ impl Backend {
         });
     }
 
-    /// Cambia las tiras de los costados del teclado.
-    pub fn set_keyboard_strips(&self, strips: Strips) {
-        self.job(move |b| {
+    /// Cambia las tiras de los costados del teclado. Lo que se estuviera haciendo con ellas se deja.
+    pub fn set_keyboard_strips(self: &Arc<Self>, strips: Strips) {
+        self.strips_turn.fetch_add(1, Ordering::SeqCst);
+        self.detached(move |b| {
             let res = rgb::keyboard::save_strips(strips);
             if res.is_ok() {
                 b.edit_profile(|p| p.keyboard_strips = Some(strips));
             }
             b.events.feedback(res.map(|()| "Tiras guardadas en el teclado.".into()).map_err(|e| e.to_string()));
+        });
+    }
+
+    /// Deja las tiras fijas en un color de `STRIP_COLORS`. Tarda hasta medio minuto.
+    pub fn set_strip_color(self: &Arc<Self>, color: usize) {
+        let turn = self.strips_turn.fetch_add(1, Ordering::SeqCst) + 1;
+        self.detached(move |b| {
+            let name = rgb::keyboard::STRIP_COLORS[color].0;
+            match rgb::keyboard::save_strip_color(color, || b.strips_turn.load(Ordering::SeqCst) != turn) {
+                Ok(false) => {}
+                Ok(true) => {
+                    b.edit_profile(|p| (p.keyboard_strips, p.keyboard_strip_color) = (Some(Strips::Fixed), Some(color)));
+                    b.events.feedback(Ok(format!("Tiras guardadas en el teclado: {}.", name.to_lowercase())));
+                }
+                Err(e) => b.events.feedback(Err(e.to_string())),
+            }
         });
     }
 

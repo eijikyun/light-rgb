@@ -6,8 +6,8 @@ use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS, Strips};
-use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, DEFAULT_WHITE, White, effects::{self, Part}};
+use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS, STRIP_COLORS, Strips};
+use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, default_white, White, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -73,12 +73,11 @@ const EFFECTS: [(RgbEffect, &str, &str); 18] = [
     (RgbEffect::Off, "Apagar", icon!("apagar")),
 ];
 /// Lo que saben hacer las tiras de los costados del teclado.
-const STRIPS: [(Strips, &str, &str); 5] = [
-    (Strips::Rainbow, "Siete colores", icon!("arcoiris")),
+const STRIPS: [(Strips, &str, &str); 4] = [
+    (Strips::Rainbow, "Colores", icon!("arcoiris")),
     (Strips::Cycle, "Cambiante", icon!("ciclo")),
-    (Strips::Blue, "Azul fijo", icon!("estatico")),
-    (Strips::Breathing, "Respiración", icon!("pulso")),
-    (Strips::Off, "Tiras apagadas", icon!("apagar")),
+    (Strips::Breathing, "Respirar", icon!("pulso")),
+    (Strips::Off, "Apagadas", icon!("apagar")),
 ];
 /// Movimientos para los efectos personalizados.
 pub(super) const MOTIONS: [(Motion, &str, &str); 7] = [
@@ -109,6 +108,9 @@ pub struct RgbState {
     pub white: HashMap<String, White>,
     /// Lo elegido para las tiras del teclado; `None` si no se han tocado desde aquí.
     pub strips: Option<Strips>,
+    /// Color guardado en ellas y hasta cuándo se está buscando.
+    pub strip_color: Option<usize>,
+    strip_until: f64,
     /// Aparato que enseña el blanco mientras se ajusta.
     tuning: Option<String>,
     /// Aparatos que están en el dibujo además del elegido.
@@ -162,6 +164,8 @@ impl RgbState {
             tool: Tool::default(),
             stash: None,
             strips: None,
+            strip_color: None,
+            strip_until: 0.0,
             picture: Default::default(),
             zoom: 1.0,
             screen: effects::sample_screen(0.0),
@@ -401,11 +405,10 @@ impl RgbState {
     /// Las tiras de los costados. Lo que hace cada modo es aproximado.
     fn paint_strips(&self, p: &Painter, body: Rect, k: f32, t: f64) {
         const PARTS: usize = 12;
-        let blue = [0.0, 0.0, 1.0];
         let color = |at: f32| match self.strips {
             Some(Strips::Rainbow) => effects::hue(at + t as f32 * 0.2),
             Some(Strips::Cycle) => effects::hue(t as f32 * 0.1),
-            Some(Strips::Blue) => blue,
+            Some(Strips::Fixed) => self.strip_color.map_or([0.5; 3], |i| STRIP_COLORS[i].1.map(|v| v as f32 / 255.0)),
             Some(Strips::Breathing) => effects::hue((t as f32 * 0.3).floor() / 7.0).map(|v| v * (t as f32 * 0.3 * TAU / 2.0).sin().abs()),
             Some(Strips::Off) | None => [0.0; 3],
         };
@@ -482,7 +485,7 @@ impl App {
     /// Deja de enseñar el blanco y guarda el ajuste.
     pub(super) fn end_white(&mut self) {
         if let Some(id) = self.rgb.tuning.take() {
-            let white = self.rgb.white.get(&id).copied().unwrap_or(DEFAULT_WHITE);
+            let white = self.rgb.white.get(&id).copied().unwrap_or(default_white(&id));
             self.backend.rgb_white(&id, white, false);
         }
     }
@@ -499,7 +502,8 @@ impl App {
         ui.add_space(6.0);
         let open = self.rgb.tuning.is_some();
         let label = if open { "Listo, guardar el blanco" } else { "Ajustar el blanco" };
-        let mut white = self.rgb.white.get(&id).copied().unwrap_or(DEFAULT_WHITE);
+        let usual = default_white(&id);
+        let mut white = self.rgb.white.get(&id).copied().unwrap_or(usual);
         if tile_button(ui, vec2(ui.available_width(), 32.0), None, label, open).clicked() {
             if open {
                 return self.end_white();
@@ -510,13 +514,13 @@ impl App {
         if !open {
             return;
         }
-        note(ui, "Mira las luces, que ahora están en blanco. Si se ven azuladas, baja el azul; si se ven rosadas, sube el verde o baja el azul; si se ven amarillas, sube el azul.");
+        note(ui, "Mira las luces, que ahora están en blanco. Si se ven azuladas, baja el azul; si se ven verdosas, baja el verde; si se ven rosadas, súbelo; si se ven amarillas, sube el azul.");
         let mut moved = false;
         for (k, name) in ["Rojo", "Verde", "Azul"].into_iter().enumerate() {
             moved |= slider(ui, name, &mut white[k], 20..=100, 1.0, |v| format!("{v}%")).0;
         }
-        if white != DEFAULT_WHITE && tile_button(ui, vec2(ui.available_width(), 32.0), None, "Volver al valor recomendado", false).clicked() {
-            (white, moved) = (DEFAULT_WHITE, true);
+        if white != usual && tile_button(ui, vec2(ui.available_width(), 32.0), None, "Volver al valor recomendado", false).clicked() {
+            (white, moved) = (usual, true);
         }
         if moved {
             self.rgb.white.insert(id.clone(), white);
@@ -527,17 +531,44 @@ impl App {
     fn strip_controls(&mut self, ui: &mut Ui) {
         ui.add_space(8.0);
         field_label(ui, "Tiras de los costados");
-        for row in STRIPS.chunks(3) {
-            ui.horizontal(|ui| {
-                for (strips, label, icon) in row {
-                    if effect_tile(ui, icon, label, self.rgb.strips == Some(*strips), 3).clicked() {
-                        self.rgb.strips = Some(*strips);
-                        self.backend.set_keyboard_strips(*strips);
-                    }
+        ui.horizontal(|ui| {
+            for (strips, label, icon) in STRIPS {
+                if effect_tile(ui, icon, label, self.rgb.strips == Some(strips), STRIPS.len()).clicked() {
+                    self.rgb.strips = Some(strips);
+                    self.rgb.strip_until = 0.0;
+                    self.backend.set_keyboard_strips(strips);
                 }
-            });
+            }
+        });
+        let now = ui.input(|i| i.time);
+        ui.horizontal(|ui| {
+            let size = Vec2::splat(part_width(ui, STRIP_COLORS.len()).min(34.0));
+            for (i, (name, [r, g, b])) in STRIP_COLORS.into_iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                let active = self.rgb.strips == Some(Strips::Fixed) && self.rgb.strip_color == Some(i);
+                let edge = if active { Stroke::new(2.0, CYAN) } else { Stroke::new(1.0, if resp.hovered() { TEXT } else { BORDER_STRONG }) };
+                ui.painter().circle(rect.center(), size.x / 2.0 - 3.0, Color32::from_rgb(r, g, b), edge);
+                name_field(ui, &resp, name);
+                if resp.on_hover_text(name).clicked() {
+                    // Si es el que ya tiene guardado, basta con encenderlas.
+                    if !active && self.rgb.strip_color == Some(i) && self.rgb.strip_until <= now {
+                        self.backend.set_keyboard_strips(Strips::Fixed);
+                    } else {
+                        self.rgb.strip_until = now + keyboard::strip_wait(i).as_secs_f64() + 1.5;
+                        self.backend.set_strip_color(i);
+                    }
+                    (self.rgb.strips, self.rgb.strip_color) = (Some(Strips::Fixed), Some(i));
+                }
+            }
+        });
+        let left = self.rgb.strip_until - now;
+        if left > 0.0 {
+            note(ui, &format!("Buscando el color: van pasando los demás y se paran solas en {left:.0} s."));
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        } else {
+            note(ui, "Se guardan en el teclado. Un color fijo tarda hasta medio minuto en ponerse.");
         }
-        note(ui, "Cambian al pulsar y se guardan en el teclado. Solo admiten estos modos. La tira de encima de la pantalla no se puede manejar desde el PC: prueba con Fn+Z.");
+        note(ui, "El brillo se cambia con el teclado: según el manual, Fn + Alt derecho. La tira de junto a la pantalla, con Fn+Z.");
     }
 
     pub(super) fn apply_rgb(&mut self) {

@@ -189,8 +189,11 @@ fn captura_pantalla_del_teclado() {
     h.run_steps(3);
     std::thread::sleep(std::time::Duration::from_millis(500));
     h.run_steps(3);
-    click(&mut h, "Siete colores");
-    assert_eq!(h.state().rgb.strips, Some(crate::rgb::keyboard::Strips::Rainbow));
+    click(&mut h, "Cambiante");
+    assert_eq!(h.state().rgb.strips, Some(crate::rgb::keyboard::Strips::Cycle));
+    click(&mut h, "Rojo");
+    assert_eq!((h.state().rgb.strips, h.state().rgb.strip_color), (Some(crate::rgb::keyboard::Strips::Fixed), Some(6)));
+    assert!(h.query_by_label_contains("Buscando el color").is_some());
     click(&mut h, "Encajar");
     shot(&mut h, "rgb-teclado-pantalla");
     click(&mut h, "Enviar a la pantalla");
@@ -336,7 +339,7 @@ fn capturas_teclado() {
     click(&mut h, "Ajustar el blanco");
     shot(&mut h, "rgb-blanco");
     click(&mut h, "Listo, guardar el blanco");
-    assert_eq!(h.state().backend.profile().rgb_white["msi:0db0:0076"], crate::rgb::DEFAULT_WHITE);
+    assert_eq!(h.state().backend.profile().rgb_white["msi:0db0:0076"], crate::rgb::default_white("msi:0db0:0076"));
 }
 
 #[test]

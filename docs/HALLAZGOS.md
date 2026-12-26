@@ -37,7 +37,10 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 | FastLED, `TypicalPixelString` | 100 % | 88 % | 55 % |
 | FastLED, `TypicalLEDStrip` | 100 % | 69 % | 94 % |
 | Primer ajuste a ojo, descartado: seguía azulado | 100 % | 72 % | 70 % |
-| **Valor de fábrica del programa** | **100 %** | **90 %** | **50 %** |
+| **De fábrica, RAM y teclado** | **100 %** | **90 %** | **50 %** |
+| **De fábrica, ventiladores** | **100 %** | **76 %** | **50 %** |
+
+- En los ventiladores Thermalright de este PC, 100/72/70 se veía azulado y 100/90/50, verdoso; 100/76/50 queda entre los dos. No hay datos publicados de calibración de Thermalright.
 
 - El cálculo parte de tonos y potencias típicos de LEDs WS2812B, 5050 y SK6812. No es una medida con colorímetro de estos aparatos: depende del LED y del difusor, y por eso cada aparato tiene **Ajustar el blanco**.
 - `balance` (`src/rgb/mod.rs`) conserva la fuerza del color más alto, para que un azul puro no pierda la mitad de la luz.
@@ -53,8 +56,14 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 - La orden `0xF5` lee el color de cada tecla. Hay que cerrarla con `0x02`; si no, contesta que está ocupado a todo lo siguiente.
 - **El color en vivo caduca.** Medido leyendo las teclas: a los 4 s sigue puesto y a los 5 s el teclado ya ha vuelto a su propio efecto. Repetirlo cada 5 s llegaba tarde y se veía como un parpadeo. Un cuadro quieto en vivo se repasa cada 2 s.
 - Por lo mismo, al cerrar el programa o acabar la luz de la mascota, el teclado vuelve solo a lo que tiene guardado en unos segundos.
-- **Tiras de los costados:** se guardan con la misma orden `0x13`, poniendo como efecto `0x20` (siete colores), `0x21` (cambio de color), `0x22` (azul fijo), `0x23` (respiración) o `0x24` (apagadas). No cambia el efecto de las teclas. Aunque se les mande un color, no hacen caso: probado pidiendo verde. `0x21`, `0x22` y `0x24` están comprobados en el aparato; los otros nombres son de aula-s75-controller.
-- **Tira de encima de la pantalla:** no responde a esa orden ni a las luces en vivo. Según open-aula la lleva el propio teclado, con Fn+Z.
+- **Tiras de los costados:** se guardan con la misma orden `0x13`, sin cambiar el efecto de las teclas. Probado en el aparato, mirando las tiras:
+  - `0x20` siete colores, `0x21` cambiante, `0x22` color fijo, `0x23` respiración, `0x24` apagadas. De `0x25` a `0x29` no hacen nada.
+  - El programa oficial tiene un desplegable oculto con diez modos (corredizo, rojo, amarillo, verde, azul hielo, azul, rosa, blanco, neón y apagado), desactivado para este modelo (`sidelight="0"` en `config.xml`). Solo manda el número del modo, sin color ni brillo (función `0x433FD0` de `DeviceDriver.exe` 1.0.0.2).
+  - **El color fijo no se puede pedir:** poner valores en los demás campos no lo cambia. El teclado enseña el que tiene guardado.
+  - **Pero se puede elegir.** La respiración (`0x23`) empieza siempre en el mismo color y pasa al siguiente cada 4,7 s. Al apagarlas (`0x24`), el teclado guarda el color por el que iba, y `0x22` lo deja fijo. Pasar de `0x23` a `0x22` sin apagar no lo cambia.
+  - Orden comprobado: fucsia, azul, turquesa, verde, naranja, blanco y rojo. El programa espera `2 + 4,7 × puesto` segundos. El rojo, a los 30,5 s, salió igual parándolo a mano que con el tiempo contado.
+  - El brillo no se ha podido cambiar desde el PC. Según el manual, es Fn + Alt derecho.
+- **Tira de junto a la pantalla:** no responde a esas órdenes ni a las luces en vivo. Según open-aula la lleva el propio teclado, con Fn+Z.
 - En vivo hay dos LEDs más, el 110 y el 111, que no son teclas ni tiras. No se sabe dónde están. **No mandar números de LED por encima de 127:** el teclado no los comprueba y ensucia el color de otras teclas hasta el siguiente cuadro.
 - **Pantalla:** 135 × 240, en RGB565. Los datos van por otra conexión (interfaz 2, página de uso `0xFF68`) en bloques de 4096 bytes: 256 de cabecera, con el número de cuadros y lo que dura cada uno en pasos de 2 ms, y los cuadros detrás. Antes se avisa con `0x18` y `0x72` y al final se cierra con `0x02`. Caben 141 cuadros de entre 30 y 500 ms.
 - **La pantalla no sirve para nada en directo:** cada bloque tarda 65 ms en llegar y 75 en guardarse, unos 2 segundos por cuadro. Confirma cada bloque con `01 5A 02`. Mientras recibe una imagen no se le mandan luces.

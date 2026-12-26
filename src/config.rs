@@ -453,6 +453,9 @@ pub struct SavedProfile {
     /// Última orden dada a las tiras del teclado.
     #[serde(default)]
     pub keyboard_strips: Option<Strips>,
+    /// Color guardado en ellas, en el orden de `keyboard::STRIP_COLORS`.
+    #[serde(default)]
+    pub keyboard_strip_color: Option<usize>,
     /// Efectos RGB creados por el usuario.
     #[serde(default)]
     pub rgb_effects: Vec<CustomEffect>,
