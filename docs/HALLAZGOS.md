@@ -48,7 +48,9 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 
 ## Teclado AULA S75 Pro (`src/rgb/keyboard.rs`)
 
-- USB `0C45:800A`, interfaz 3, página de uso `0xFF13`, informes de 65 bytes. **Otros modelos usan los mismos números**, así que también se comprueba el nombre `AULA-S75Pro`.
+- USB `0C45:800A`, interfaz 3, página de uso `0xFF13`, informes de 65 bytes. **Otros modelos usan los mismos números**, así que se distinguen por el nombre. Cada uno se describe en `MODELS`: teclas, tamaño, sitio de la pantalla y si tiene tiras. Para añadir uno de la familia basta con describirlo ahí.
+- **Solo el S75 Pro está probado.** El F75 Max (pantalla de 128 × 128, sin tiras) y el L99 (84 teclas, pantalla de 320 × 480) salen de open-aula y AulaToolkit. A la pantalla del L99 todavía no se le envía nada: guarda las imágenes de otra forma.
+- Otros AULA, como el F75 normal, el F87 Pro o los ratones, usan órdenes distintas y harían falta aparte.
 - **Al aplicar un efecto que el teclado sabe hacer, se guarda en él** y no se le envía nada más, tampoco al arrancar. Se guardan el color fijo, apagado, «Respiración», los dos arcoíris y los dibujos quietos tecla a tecla.
 - **Guardar:** `0x18`, `0x13` con el efecto, `0x02` y `0xF0`. Para los dibujos se repite con `0x23` y una tabla de 576 bytes. Entre 0,4 y 1 s. Cada bloque acaba en `AA 55`. Leyendo las teclas, el color guardado sale casi exacto con el brillo en 5; por eso el brillo elegido va en el propio color.
 - **En vivo:** orden `0x20`, 8 paquetes con `[LED, R, G, B]` y la orden de cierre `0x02`. Se usa para seguir la pantalla, la mascota y los efectos que calcula el programa.
