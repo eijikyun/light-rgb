@@ -586,6 +586,11 @@ impl Ram {
         self.post(None);
     }
 
+    /// Ya hay un cuadro esperando a que acabe el que se está escribiendo.
+    pub fn waiting(&self) -> bool {
+        self.desk.0.lock().unwrap().job.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         let desk = self.desk.0.lock().unwrap();
         desk.busy || desk.job.is_some()

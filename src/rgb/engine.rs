@@ -30,7 +30,7 @@ const DIM: f32 = 16.0;
 /// Lo mínimo, de 255, con lo que un LED conserva el tono.
 const FAINT: f32 = 3.0;
 /// LEDs de cada módulo que se cambian de una vez al seguir la pantalla: cada color de cada uno tarda 16 ms.
-const RAM_BATCH: usize = 4;
+const RAM_BATCH: usize = 3;
 /// Tras perder la pantalla (bloqueo, cambio de resolución) se espera esto para reabrirla.
 const SCREEN_RETRY: Duration = Duration::from_secs(2);
 
@@ -177,13 +177,20 @@ fn nearest_first(last: &[[u8; 3]], leds: &mut [[u8; 3]]) {
     if last.len() != leds.len() {
         return;
     }
-    let gap = |a: [u8; 3], b: [u8; 3]| (0..3).map(|k| a[k].abs_diff(b[k]) as u32).sum::<u32>();
+    let gap = |a: [u8; 3], b: [u8; 3]| {
+        // Entre dos encendidos, un escalón o una décima parte no se nota y no merece hacer esperar a los demás.
+        let slight = |k: usize| a[k].abs_diff(b[k]) <= (a[k].max(b[k]) / 10).max(1);
+        if a != [0; 3] && b != [0; 3] && (0..3).all(slight) { 0 } else { (0..3).map(|k| a[k].abs_diff(b[k]) as u32).sum::<u32>() }
+    };
     let all = leds.len() - 1;
     let mut order: Vec<(u32, usize)> = (0..fury::MODULE_LEDS)
         .map(|i| ((i..all).step_by(fury::MODULE_LEDS).map(|k| gap(leds[k], last[k])).sum(), i))
         .collect();
     order.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, i) in &order[RAM_BATCH..] {
+    for (n, (gap, i)) in order.iter().enumerate() {
+        if n < RAM_BATCH && *gap > 0 {
+            continue;
+        }
         (*i..all).step_by(fury::MODULE_LEDS).for_each(|k| leds[k] = last[k]);
     }
 }
@@ -592,7 +599,7 @@ impl Worker {
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
             let follows = slot.params.effect == RgbEffect::Screen;
-            if follows && self.ram.busy() {
+            if follows && self.ram.waiting() {
                 self.slots.insert(RAM.into(), slot);
                 return;
             }
@@ -713,7 +720,7 @@ mod tests {
 
     #[test]
     fn la_ram_cambia_antes_lo_que_mas_se_nota() {
-        let want: Vec<[u8; 3]> = (0..25).map(|i| [i as u8 * 2; 3]).collect();
+        let want: Vec<[u8; 3]> = (0..25).map(|i| [i as u8 * 2 + 3; 3]).collect();
         let mut sent = vec![[0; 3]; 25];
         let mut rounds = 0;
         while sent != want {
@@ -724,7 +731,12 @@ mod tests {
             (sent, rounds) = (next, rounds + 1);
             assert!(rounds < 5);
         }
-        assert_eq!(rounds, 3);
+        assert_eq!(rounds, 12 / RAM_BATCH);
+        // Un escalón de diferencia no se manda; apagarse, sí.
+        let mut next: Vec<[u8; 3]> = want.iter().map(|c| c.map(|v| v + 1)).collect();
+        next[5] = [0; 3];
+        nearest_first(&want, &mut next);
+        assert!((0..24).all(|i| (next[i] != want[i]) == (i == 5 || i == 17)));
     }
 
     #[test]
