@@ -260,10 +260,13 @@ impl Backend {
         self.lcd_guard.resume(&self.events);
         self.job(|b| {
             let prof = b.profile();
+            for (id, white) in &prof.rgb_white {
+                b.rgb.white(id, *white, false);
+            }
             if let Some(lcd) = prof.lcd {
                 let _ = b.start_lcd(lcd);
             }
-            b.restore_rgb(&prof.rgb);
+            b.restore_rgb(&prof.rgb, false);
         });
         let pet = self.profile().pet;
         if pet.voice_wake && !pet.no_ai {
@@ -295,7 +298,7 @@ impl Backend {
                 if let Some(lcd) = prof.lcd {
                     let _ = b.start_lcd(lcd);
                 }
-                b.restore_rgb(&prof.rgb);
+                b.restore_rgb(&prof.rgb, false);
             }
         });
         let _ = is_ready.recv();
@@ -321,12 +324,10 @@ impl Backend {
         self.rgb.mood(mood_light(emotion).filter(|_| on), excluded);
     }
 
-    fn restore_rgb(&self, states: &HashMap<String, RgbApplyParams>) {
-        for (id, white) in self.profile().rgb_white {
-            self.rgb.white(&id, white, false);
-        }
+    /// Con `save`, los aparatos que guardan el efecto por sí mismos lo vuelven a guardar.
+    fn restore_rgb(&self, states: &HashMap<String, RgbApplyParams>, save: bool) {
         for (id, params) in states {
-            if let Err(e) = self.rgb.apply(id, params) {
+            if let Err(e) = if save { self.rgb.apply(id, params) } else { self.rgb.restore(id, params) } {
                 self.events.log(format!("{id}: {e}"), true);
             }
         }
@@ -676,7 +677,7 @@ impl Backend {
                     Err(e) => b.events.log(e, true),
                 }
             }
-            b.restore_rgb(&preset.rgb);
+            b.restore_rgb(&preset.rgb, true);
             b.send_presets();
             b.events.feedback(Ok(format!("Perfil \"{}\" aplicado.", preset.name)));
             b.events.send(UiEvent::PresetApplied(Box::new(preset)));

@@ -72,7 +72,7 @@ La memoria con la ventana abierta depende sobre todo del controlador gráfico. L
 ### Iluminación RGB nativa
 - Control directo de módulos DDR5 RGB sobre SMBus mediante el controlador firmado PawnIO, con lectura del estado actual del hardware al abrir la app.
 - Soporte multi-fabricante por USB HID para cabeceras ARGB de placa base.
-- **Teclado AULA S75 Pro** por cable, tecla a tecla. Los colores se envían en vivo y no se guarda nada en él. El protocolo lo documentaron [AulaToolkit](https://github.com/livvaa/AulaToolkit) y [aula-s75-controller](https://github.com/onlyKaizz/aula-s75-controller); aquí está escrito desde cero.
+- **Teclado AULA S75 Pro** por cable, tecla a tecla. Los efectos que sabe hacer él solo se guardan en su memoria al aplicarlos y siguen con el programa cerrado; los demás se envían en vivo. El protocolo lo documentaron [AulaToolkit](https://github.com/livvaa/AulaToolkit) y [aula-s75-controller](https://github.com/onlyKaizz/aula-s75-controller); aquí está escrito desde cero.
 - **Blanco calibrado** a luz de día según los datos típicos de estos LEDs, para que no salga azulado o rosado, y ajustable a ojo en cada aparato.
 - 17 efectos con icono propio, entre ellos el **giro de la luz alrededor de los ventiladores**, fuego, aurora, tormenta y latido.
 - **Creador de efectos LED a LED**: un plano con todos los LEDs para pintarlos con pincel, relleno o degradado y ponerlos en movimiento, con los ventiladores colocados como en tu caja. También se pueden crear a partir de una paleta de hasta ocho colores.

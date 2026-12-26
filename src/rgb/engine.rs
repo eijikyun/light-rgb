@@ -31,7 +31,8 @@ const SCREEN_RETRY: Duration = Duration::from_secs(2);
 pub type Reply = Result<String, String>;
 
 enum Cmd {
-    Apply(String, RgbApplyParams, Sender<Reply>),
+    /// El último dato es falso al arrancar: lo que un aparato guarda por sí mismo no se vuelve a escribir.
+    Apply(String, RgbApplyParams, Sender<Reply>, bool),
     Mood(Option<RgbApplyParams>, Vec<String>),
     /// Blanco de un aparato y si hay que enseñarlo para ajustarlo a ojo.
     White(String, White, bool),
@@ -61,8 +62,17 @@ impl Engine {
     }
 
     pub fn apply(&self, id: &str, params: &RgbApplyParams) -> Reply {
+        self.ask(id, params, true)
+    }
+
+    /// Recupera al arrancar lo que había puesto.
+    pub fn restore(&self, id: &str, params: &RgbApplyParams) -> Reply {
+        self.ask(id, params, false)
+    }
+
+    fn ask(&self, id: &str, params: &RgbApplyParams, save: bool) -> Reply {
         let (tx, rx) = channel();
-        let _ = self.tx.send(Cmd::Apply(id.into(), params.clone(), tx));
+        let _ = self.tx.send(Cmd::Apply(id.into(), params.clone(), tx, save));
         rx.recv().unwrap_or_else(|_| Err("El control RGB no responde".into()))
     }
 
@@ -230,8 +240,8 @@ impl Worker {
                 next = next.min(Instant::now() + FRAME);
             }
             match cmd {
-                Ok(Cmd::Apply(id, params, reply)) => {
-                    let _ = reply.send(self.apply(id, params));
+                Ok(Cmd::Apply(id, params, reply, save)) => {
+                    let _ = reply.send(self.apply(id, params, save));
                 }
                 Ok(Cmd::Mood(light, excluded)) => {
                     match light {
@@ -259,9 +269,9 @@ impl Worker {
         }
     }
 
-    fn apply(&mut self, id: String, params: RgbApplyParams) -> Reply {
+    fn apply(&mut self, id: String, params: RgbApplyParams, save: bool) -> Reply {
         self.mood.remove(&id);
-        let reply = self.set(id.clone(), params.clone(), true);
+        let reply = self.keep(&id, &params, save).unwrap_or_else(|| self.set(id.clone(), params.clone(), true));
         if reply.is_ok() {
             self.base.insert(id, params);
         }
@@ -277,6 +287,25 @@ impl Worker {
         params.balanced(self.white.get(id).copied().unwrap_or(DEFAULT_WHITE))
     }
 
+    /// Deja al teclado con un efecto que hace él solo. Sin `save` ya lo tiene guardado y basta con soltarlo.
+    /// `None` si no es un teclado o hay que mandárselo en vivo.
+    fn keep(&mut self, id: &str, params: &RgbApplyParams, save: bool) -> Option<Reply> {
+        let white = self.white.get(id).copied().unwrap_or(DEFAULT_WHITE);
+        let saved = keyboard::is(id).then(|| keyboard::saved(params, white))??;
+        let open = self.slots.remove(id).and_then(|s| s.direct).or_else(|| self.parked.remove(id));
+        if save {
+            drop(open);
+            return Some(keyboard::save(&saved).map(|()| "Guardado en el teclado".into()).map_err(|e| e.to_string()));
+        }
+        if let Some(mut direct) = open {
+            // Tarda unos segundos en volver a lo guardado: mientras, se ve ya parecido.
+            effects::keyboard_frame(params, &[[0.0; 3]; SECTORS], 0.0, &mut self.frame);
+            self.frame.iter_mut().for_each(|c| *c = balance(*c, white));
+            let _ = direct.send(&self.frame);
+        }
+        Some(Ok(String::new()))
+    }
+
     fn set_white(&mut self, id: String, white: White, show: bool) {
         self.white.insert(id.clone(), white);
         let base = self.base.get(&id).cloned();
@@ -284,6 +313,9 @@ impl Worker {
             let (zone, brightness) = base.map_or((None, 60), |b| (b.zone, b.brightness.max(30)));
             RgbApplyParams { zone, brightness, effect: RgbEffect::Static, r: 255, g: 255, b: 255, ..Default::default() }
         } else if let Some(base) = base {
+            if self.keep(&id, &base, true).is_some() {
+                return;
+            }
             base
         } else {
             return;
@@ -337,6 +369,9 @@ impl Worker {
         self.light = None;
         for id in std::mem::take(&mut self.mood) {
             let Some(base) = self.base.get(&id).cloned() else { continue };
+            if self.keep(&id, &base, false).is_some() {
+                continue;
+            }
             if !base.effect.animated()
                 && let Some(mut direct) = self.slots.remove(&id).and_then(|s| s.direct)
             {
@@ -354,7 +389,7 @@ impl Worker {
     fn set(&mut self, id: String, params: RgbApplyParams, wait: bool) -> Reply {
         // Se reutiliza la conexión abierta: así cambiar de efecto no vuelve a recorrer los USB.
         let open = self.slots.remove(&id).and_then(|s| s.direct).or_else(|| self.parked.remove(&id));
-        // Al teclado se le manda siempre en vivo, también un color fijo: así no se guarda nada en él.
+        // Aquí el teclado va siempre en vivo; lo que puede guardar pasa antes por `keep`.
         if params.effect.animated() || keyboard::is(&id) {
             let direct = match open {
                 Some(d) => Some(d),
@@ -530,7 +565,7 @@ impl Worker {
             {
                 let _ = direct.leave();
                 drop(direct);
-                // El teclado vuelve solo a su efecto: parar el suyo sería guardar otro en él.
+                // El teclado vuelve solo a lo que tiene guardado.
                 if !keyboard::is(&id) {
                     let _ = super::apply_to_device(&id, &self.balanced(&id, &slot.params));
                 }
@@ -673,7 +708,7 @@ mod tests {
         let mut w = Worker::default();
         for effect in [RgbEffect::Spin, RgbEffect::Screen] {
             let p = RgbApplyParams { effect, brightness: 60, ..Default::default() };
-            w.apply(BOARD.into(), p).unwrap();
+            w.apply(BOARD.into(), p, true).unwrap();
             w.draw(0.0);
             let (start, used) = (Instant::now(), cpu());
             for i in 0..160 {
@@ -686,7 +721,7 @@ mod tests {
         }
         let shown = w.follow.as_ref().unwrap().shown;
         // La mascota toma las luces y las devuelve sin volver a abrir la placa.
-        w.apply(BOARD.into(), RgbApplyParams { effect: RgbEffect::Static, brightness: 60, ..Default::default() }).unwrap();
+        w.apply(BOARD.into(), RgbApplyParams { effect: RgbEffect::Static, brightness: 60, ..Default::default() }, true).unwrap();
         let fixed = MsiDirect::open(BOARD).unwrap().raw_config().unwrap();
         for _ in 0..2 {
             w.start_mood(RgbApplyParams { effect: RgbEffect::DoubleSpin, r: 255, ..Default::default() }, &[RAM.into()]);

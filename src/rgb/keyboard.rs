@@ -1,10 +1,10 @@
-//! Teclado AULA S75 Pro por cable. Se le manda el color de cada tecla en vivo, con la misma orden que usa
-//! el programa oficial en su modo música: no se guarda nada en el teclado.
+//! Teclado AULA S75 Pro por cable. Lo que él sabe hacer solo se guarda en su memoria al aplicarlo. Lo que
+//! calcula el programa se le manda en vivo, con la orden que usa el programa oficial en su modo música.
 //!
 //! Protocolo descrito por los proyectos AulaToolkit (livvaa) y aula-s75-controller (onlyKaizz).
 
 use super::effects::{SECTORS, keyboard_frame};
-use super::{Direct, RgbApplyParams, RgbBackend, RgbDeviceInfo};
+use super::{Direct, RgbApplyParams, RgbBackend, RgbDeviceInfo, RgbEffect, White, balance};
 use anyhow::{Context, Result, bail};
 use hidapi::{HidApi, HidDevice};
 use std::sync::{Arc, Condvar, Mutex};
@@ -54,6 +54,13 @@ const USAGE_PAGE: u16 = 0xFF13;
 const LIVE: u8 = 0x20;
 const LIVE_PACKETS: usize = 8;
 const END: u8 = 0x02;
+const BEGIN: u8 = 0x18;
+const LIGHT: u8 = 0x13;
+const KEY_COLORS: u8 = 0x23;
+const KEY_COLORS_PACKETS: usize = 9;
+const COMMIT: u8 = 0xF0;
+/// Al guardar necesita más calma que en vivo.
+const SAVE_PAUSE: Duration = Duration::from_millis(35);
 /// Lo que necesita para preparar cada respuesta.
 const PAUSE: Duration = Duration::from_millis(5);
 /// Sin este respiro entre paquetes rechaza uno de cada tres cuadros.
@@ -62,6 +69,68 @@ const PACKET_PAUSE: Duration = Duration::from_millis(1);
 /// El teclado suelta el color en vivo entre 4 y 5 s después del último cuadro y vuelve a su propio efecto.
 /// Un color quieto se repasa antes: si se llega tarde, parpadea.
 const HOLD: Duration = Duration::from_secs(2);
+
+/// Efectos propios del teclado que se parecen a los del programa.
+const MODE_OFF: u8 = 0;
+const MODE_STATIC: u8 = 1;
+const MODE_BREATHING: u8 = 7;
+const MODE_CYCLE: u8 = 8;
+const MODE_RAINBOW: u8 = 11;
+/// Cada tecla con el color de la tabla que se manda después.
+const MODE_KEYS: u8 = 0x80;
+
+/// Efecto que el teclado puede guardar y hacer solo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    mode: [u8; 12],
+    keys: Vec<[u8; 3]>,
+}
+
+/// `None` si el teclado no sabe hacerlo y hay que mandárselo en vivo.
+pub fn saved(params: &RgbApplyParams, white: White) -> Option<Saved> {
+    let speed = [1, 3, 5][params.speed.min(2) as usize];
+    let make = |mode, [r, g, b]: [u8; 3], colorful, level| {
+        Saved { mode: [mode, r, g, b, 0, 0, 0, 0, colorful, level, speed, params.reverse as u8], keys: Vec::new() }
+    };
+    // Con el nivel más alto enseña el color tal cual, así que el brillo va en el propio color.
+    let level = params.brightness.min(100).div_ceil(20).max(1);
+    match params.effect {
+        RgbEffect::Rainbow | RgbEffect::Cycle if params.brightness == 0 => Some(make(MODE_OFF, [0; 3], 0, 0)),
+        RgbEffect::Rainbow => Some(make(MODE_RAINBOW, [255; 3], 1, level)),
+        RgbEffect::Cycle => Some(make(MODE_CYCLE, [255; 3], 0, level)),
+        RgbEffect::Breathing => {
+            let color = balance([params.r, params.g, params.b], white);
+            Some(make(MODE_BREATHING, color.map(|v| (v as u16 * params.brightness.min(100) as u16 / 100) as u8), 0, 5))
+        }
+        _ if params.still() => {
+            let mut keys = Vec::new();
+            keyboard_frame(params, &[[0.0; 3]; SECTORS], 0.0, &mut keys);
+            keys.iter_mut().for_each(|c| *c = balance(*c, white));
+            Some(match keys[0] {
+                _ if keys.iter().any(|c| *c != keys[0]) => Saved { keys, ..make(MODE_KEYS, [255; 3], 0, 5) },
+                [0, 0, 0] => make(MODE_OFF, [0; 3], 0, 0),
+                color => make(MODE_STATIC, color, 0, 5),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Lo guarda en la memoria del teclado, en lugar del efecto que tuviera.
+pub fn save(effect: &Saved) -> Result<()> {
+    let keyboard = Keyboard::open()?;
+    let mut mode = [0u8; 64];
+    mode[..12].copy_from_slice(&effect.mode);
+    keyboard.store(LIGHT, &mut mode)?;
+    if !effect.keys.is_empty() {
+        let mut table = [0u8; KEY_COLORS_PACKETS * 64];
+        for (key, c) in KEYS.iter().zip(&effect.keys) {
+            table[key.0 as usize * 4..][..4].copy_from_slice(&[key.0, c[0], c[1], c[2]]);
+        }
+        keyboard.store(KEY_COLORS, &mut table)?;
+    }
+    Ok(())
+}
 
 struct Keyboard {
     dev: HidDevice,
@@ -105,6 +174,33 @@ impl Keyboard {
         }
     }
 
+    fn insist(&self, op: u8, packets: usize) -> Result<()> {
+        for _ in 0..8 {
+            thread::sleep(SAVE_PAUSE);
+            if self.command(op, packets)? {
+                return Ok(());
+            }
+        }
+        bail!("El teclado está ocupado")
+    }
+
+    fn store(&self, op: u8, data: &mut [u8]) -> Result<()> {
+        let end = data.len() - 2;
+        data[end..].copy_from_slice(&[0xAA, 0x55]);
+        self.insist(BEGIN, 0)?;
+        self.insist(op, data.len() / 64)?;
+        for packet in data.as_chunks::<64>().0 {
+            thread::sleep(SAVE_PAUSE);
+            self.send(packet)?;
+        }
+        self.insist(END, 0)?;
+        thread::sleep(SAVE_PAUSE);
+        // A esta no contesta.
+        self.send(&[0x04, COMMIT])?;
+        thread::sleep(SAVE_PAUSE * 3);
+        Ok(())
+    }
+
     /// Un cuadro: un color por tecla, en el orden de `KEYS`. En falso, estaba ocupado y se ha saltado.
     fn show(&self, colors: &[[u8; 3]]) -> Result<bool> {
         for retry in 0..3 {
@@ -142,6 +238,7 @@ struct Desk {
 /// guarda el último.
 pub struct KeyboardDirect {
     desk: Arc<(Mutex<Desk>, Condvar)>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl KeyboardDirect {
@@ -149,12 +246,12 @@ impl KeyboardDirect {
         let keyboard = Keyboard::open()?;
         let desk = Arc::new((Mutex::new(Desk::default()), Condvar::new()));
         let shared = Arc::clone(&desk);
-        thread::spawn(move || {
+        let thread = thread::spawn(move || {
             if serve(&keyboard, &shared).is_err() {
                 shared.0.lock().unwrap().lost = true;
             }
         });
-        Ok(Self { desk })
+        Ok(Self { desk, thread: Some(thread) })
     }
 }
 
@@ -182,7 +279,7 @@ impl Direct for KeyboardDirect {
         Ok(())
     }
 
-    /// No hay nada que devolver: al dejar de mandarle colores, vuelve solo a su efecto.
+    /// No hay nada que devolver: al dejar de mandarle colores, vuelve solo a lo que tiene guardado.
     fn leave(&mut self) -> Result<bool> {
         Ok(false)
     }
@@ -205,6 +302,8 @@ impl Drop for KeyboardDirect {
     fn drop(&mut self) {
         self.desk.0.lock().unwrap().closed = true;
         self.desk.1.notify_one();
+        // Quien venga después no debe encontrarlo a medias.
+        let _ = self.thread.take().map(thread::JoinHandle::join);
     }
 }
 
@@ -230,21 +329,17 @@ impl RgbBackend for KeyboardBackend {
         is(device_id)
     }
 
-    /// Deja puesto un cuadro del efecto, quieto. Moverlo es cosa del motor.
+    /// Los demás efectos los mueve el motor.
     fn apply(&self, _device_id: &str, params: &RgbApplyParams) -> Result<String> {
-        let mut leds = Vec::new();
-        keyboard_frame(params, &[[0.0; 3]; SECTORS], 0.0, &mut leds);
-        if !Keyboard::open()?.show(&leds)? {
-            bail!("El teclado está ocupado");
-        }
-        Ok("Teclado al día".into())
+        save(&saved(params, [100; 3]).context("El teclado no sabe hacer solo este efecto")?)?;
+        Ok("Guardado en el teclado".into())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rgb::RgbEffect;
+    use crate::rgb::{CustomEffect, DEFAULT_WHITE, Motion, Paint};
     use std::time::Instant;
 
     const READ: u8 = 0xF5;
@@ -293,10 +388,60 @@ mod tests {
         drop(direct);
         thread::sleep(Duration::from_millis(400));
         assert_eq!(Keyboard::open().unwrap().shown().unwrap(), last, "cada tecla enseña su color");
-        KeyboardBackend.apply(ID, &RgbApplyParams { r: 255, g: 255, b: 255, brightness: 50, ..Default::default() }).unwrap();
-        assert_eq!(Keyboard::open().unwrap().shown().unwrap(), vec![[128; 3]; 80]);
-        // Sin repaso, lo suelta.
+    }
+
+    fn painted(motion: Motion) -> RgbApplyParams {
+        let paint = Paint { keys: (0..80).map(|i| [i * 3, 90, 200 - i * 2]).collect(), ..Default::default() };
+        let custom = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![[255; 3]], motion, smooth: false, width: 50, paint: Some(paint) };
+        RgbApplyParams { effect: RgbEffect::Custom, brightness: 100, custom: Some(custom), ..Default::default() }
+    }
+
+    #[test]
+    fn guarda_lo_que_el_teclado_sabe_hacer() {
+        let with = |effect, brightness| RgbApplyParams { effect, r: 255, g: 255, b: 255, brightness, ..Default::default() };
+        let mode = |p: &RgbApplyParams| saved(p, DEFAULT_WHITE).map(|s| s.mode);
+        assert_eq!(mode(&with(RgbEffect::Static, 100)).unwrap()[..4], [MODE_STATIC, 255, 230, 128]);
+        assert_eq!(mode(&with(RgbEffect::Breathing, 50)).unwrap()[..4], [MODE_BREATHING, 127, 115, 64]);
+        assert_eq!(mode(&with(RgbEffect::Cycle, 35)).unwrap()[9], 2);
+        for p in [with(RgbEffect::Off, 80), with(RgbEffect::Static, 0), with(RgbEffect::Rainbow, 0)] {
+            assert_eq!(mode(&p).unwrap()[..4], [MODE_OFF, 0, 0, 0]);
+        }
+        for effect in [RgbEffect::Screen, RgbEffect::Twinkle, RgbEffect::Wave] {
+            assert_eq!(mode(&with(effect, 80)), None);
+        }
+        assert_eq!(saved(&painted(Motion::Still), [100; 3]).unwrap().keys[1], [3, 90, 198]);
+        assert_eq!(saved(&painted(Motion::Spin), [100; 3]), None);
+    }
+
+    /// Guarda un dibujo y un color fijo justo después de un cuadro en vivo, y mira que sigan ahí.
+    #[test]
+    #[ignore = "cambia las luces guardadas en el teclado de este PC"]
+    fn el_teclado_guarda_el_efecto() {
+        let shown = || Keyboard::open().unwrap().shown().unwrap();
+        // Enseña una pizca menos de lo que se le pide.
+        let close = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= 3);
+        let live = || {
+            let mut direct = KeyboardDirect::open().unwrap();
+            direct.send(&[[0, 60, 90]; 80]).unwrap();
+        };
+        let fixed = RgbApplyParams { r: 255, g: 0, b: 0, brightness: 35, ..Default::default() };
+        for p in [painted(Motion::Still), fixed] {
+            live();
+            let start = Instant::now();
+            KeyboardBackend.apply(ID, &p).unwrap();
+            eprintln!("guardado en {:.1?}", start.elapsed());
+            let mut want = Vec::new();
+            keyboard_frame(&p, &[[0.0; 3]; SECTORS], 0.0, &mut want);
+            for wait in [0, 6] {
+                thread::sleep(Duration::from_secs(wait));
+                let now = shown();
+                assert!(close(&now, &want), "a los {wait} s: {now:?}");
+            }
+        }
+        // Al soltar las luces en vivo vuelve lo guardado.
+        live();
+        assert_eq!(shown()[0], [0, 60, 90]);
         thread::sleep(Duration::from_secs(6));
-        assert_ne!(Keyboard::open().unwrap().shown().unwrap(), vec![[128; 3]; 80]);
+        assert!(close(&shown()[..1], &[[89, 0, 0]]));
     }
 }

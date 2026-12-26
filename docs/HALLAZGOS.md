@@ -4,9 +4,9 @@ Lo que se ha aprendido probando con aparatos reales, para no volver a tropezar c
 
 ## Regla general: mandar solo lo que cambia
 
-La RAM y las placas conservan el último color que reciben; el teclado, en vivo, no (se explica más abajo). Por eso:
+La RAM y las placas conservan el último color que reciben. El teclado solo conserva lo que se guarda en su memoria; lo que recibe en vivo caduca. Por eso:
 
-- Un color fijo se envía **una sola vez**, salvo al teclado. Los efectos que sabe hacer el propio aparato, también.
+- Un color fijo se envía **una sola vez**. Los efectos que sabe hacer el propio aparato, también.
 - Solo se envía de forma continua lo que calcula el programa cuadro a cuadro, y se salta el cuadro que sale igual que el anterior.
 - Con todas las luces quietas, el hilo de `src/rgb/engine.rs` se despierta cada 2 segundos en vez de 20 veces por segundo.
 
@@ -46,12 +46,14 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 ## Teclado AULA S75 Pro (`src/rgb/keyboard.rs`)
 
 - USB `0C45:800A`, interfaz 3, página de uso `0xFF13`, informes de 65 bytes. **Otros modelos usan los mismos números**, así que también se comprueba el nombre `AULA-S75Pro`.
-- Se usa la orden en vivo `0x20`: 8 paquetes con `[LED, R, G, B]` y la orden de cierre `0x02`. No guarda nada en el teclado.
+- **Al aplicar un efecto que el teclado sabe hacer, se guarda en él** y no se le envía nada más, tampoco al arrancar. Se guardan el color fijo, apagado, «Respiración», los dos arcoíris y los dibujos quietos tecla a tecla.
+- **Guardar:** `0x18`, `0x13` con el efecto, `0x02` y `0xF0`. Para los dibujos se repite con `0x23` y una tabla de 576 bytes. Entre 0,4 y 1 s. Cada bloque acaba en `AA 55`. Leyendo las teclas, el color guardado sale casi exacto con el brillo en 5; por eso el brillo elegido va en el propio color.
+- **En vivo:** orden `0x20`, 8 paquetes con `[LED, R, G, B]` y la orden de cierre `0x02`. Se usa para seguir la pantalla, la mascota y los efectos que calcula el programa.
 - **Tiempos:** 5 ms tras cada orden y 1 ms entre paquetes. Sin ese milisegundo rechaza muchos cuadros. Admite unos 18 cuadros por segundo.
 - La orden `0xF5` lee el color de cada tecla. Hay que cerrarla con `0x02`; si no, contesta que está ocupado a todo lo siguiente.
-- **El color en vivo caduca.** Medido leyendo las teclas: a los 4 s sigue puesto y a los 5 s el teclado ya ha vuelto a su propio efecto. Repetirlo cada 5 s llegaba tarde y se veía como un parpadeo. Ahora un color quieto se repasa cada 2 s, un solo cuadro.
-- Por lo mismo, al cerrar el programa el teclado vuelve solo a su efecto en unos segundos.
-- Guardar el color dentro del teclado evitaría el repaso, pero escribiría en su memoria y borraría el efecto que tenga el usuario. No se hace.
+- **El color en vivo caduca.** Medido leyendo las teclas: a los 4 s sigue puesto y a los 5 s el teclado ya ha vuelto a su propio efecto. Repetirlo cada 5 s llegaba tarde y se veía como un parpadeo. Un cuadro quieto en vivo se repasa cada 2 s.
+- Por lo mismo, al cerrar el programa o acabar la luz de la mascota, el teclado vuelve solo a lo que tiene guardado en unos segundos.
+- Tiene una pantalla de 135 × 240. AulaToolkit documenta cómo mandarle una imagen o un GIF de hasta 141 cuadros por USB. Este programa aún no la usa.
 - Solo por cable. Por su receptor inalámbrico no se ha probado.
 - No se le mandan órdenes que no estén documentadas y comprobadas en este modelo.
 
