@@ -16,7 +16,7 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::time::Duration;
 
-const IMAGE_EXT: &[&str] = &["gif", "png", "jpg", "jpeg", "webp"];
+pub(super) const IMAGE_EXT: &[&str] = &["gif", "png", "jpg", "jpeg", "webp"];
 const MAX_CHAT: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,7 +182,7 @@ impl App {
 
     pub(super) fn pet_file_picked(&mut self, target: PickTarget, path: String) {
         match target {
-            PickTarget::Media => {}
+            PickTarget::Media | PickTarget::KeyboardScreen => {}
             PickTarget::ActionSprite => {
                 if let Some(e) = &mut self.pet_ui.edit {
                     e.sprite = Some(path);

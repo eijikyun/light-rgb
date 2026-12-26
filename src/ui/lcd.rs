@@ -221,6 +221,37 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// Archivo elegido y el botón para elegir otro. Devuelve si se pulsa.
+pub(super) fn file_picker(ui: &mut Ui, path: &str) -> bool {
+    ui.horizontal(|ui| {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 78.0, 32.0), Sense::hover());
+        let p = ui.painter();
+        p.rect(rect, RADIUS, SURFACE, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let (text, color) = if path.is_empty() { ("Selecciona un archivo…", MUTED) } else { (file_name(path), TEXT) };
+        let g = elided(p, text, FontId::proportional(13.0), color, rect.width() - 20.0);
+        p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, color);
+        if !path.is_empty() {
+            resp.on_hover_text(path);
+        }
+        ui.add_sized([70.0, 32.0], egui::Button::new("Elegir")).clicked()
+    })
+    .inner
+}
+
+/// Cómo ocupa la imagen la pantalla. Devuelve si cambia.
+pub(super) fn fit_tiles(ui: &mut Ui, fit: &mut FitMode) -> bool {
+    let w = ((ui.available_width() - 16.0) / 3.0).floor();
+    let before = *fit;
+    ui.horizontal(|ui| {
+        for (new, label) in [(FitMode::Cover, "Recortar"), (FitMode::Contain, "Encajar"), (FitMode::Fill, "Estirar")] {
+            if tile_button(ui, vec2(w, 34.0), None, label, *fit == new).clicked() {
+                *fit = new;
+            }
+        }
+    });
+    before != *fit
+}
+
 /// Escritorio de muestra para el modo «Mini monitor».
 fn monitor_art(p: &Painter, center: egui::Pos2) {
     let o = center - vec2(70.0, 44.0);
@@ -512,18 +543,7 @@ impl App {
         if matches!(self.lcd.mode, Mode::Image | Mode::Gif) {
             ui.add_space(8.0);
             field_label(ui, "Ajuste de imagen");
-            let w = ((ui.available_width() - 16.0) / 3.0).floor();
-            let before = self.lcd.fit;
-            ui.horizontal(|ui| {
-                for (fit, label) in
-                    [(FitMode::Cover, "Recortar"), (FitMode::Contain, "Encajar"), (FitMode::Fill, "Estirar")]
-                {
-                    if tile_button(ui, vec2(w, 34.0), None, label, self.lcd.fit == fit).clicked() {
-                        self.lcd.fit = fit;
-                    }
-                }
-            });
-            if before != self.lcd.fit {
+            if fit_tiles(ui, &mut self.lcd.fit) {
                 self.save_prefs();
             }
             note(ui, "Pulsa Editar en la vista previa para mover y acercar la imagen directamente.");
@@ -532,27 +552,14 @@ impl App {
 
     fn file_row(&mut self, ui: &mut Ui) {
         field_label(ui, "Archivo multimedia");
-        ui.horizontal(|ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 78.0, 32.0), Sense::hover());
-            let p = ui.painter();
-            p.rect(rect, RADIUS, SURFACE, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-            let empty = self.lcd.file.is_empty();
-            let text = if empty { "Selecciona un archivo…" } else { file_name(&self.lcd.file) };
-            let color = if empty { MUTED } else { TEXT };
-            let g = elided(p, text, FontId::proportional(13.0), color, rect.width() - 20.0);
-            p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, color);
-            if !empty {
-                resp.on_hover_text(&self.lcd.file);
-            }
-            if ui.add_sized([70.0, 32.0], egui::Button::new("Elegir")).clicked() {
-                let (name, ext): (_, &'static [&'static str]) = match self.lcd.mode {
-                    Mode::Gif => ("GIF animado", &["gif"]),
-                    Mode::Video => ("Video", &["mp4", "webm", "mkv", "mov", "avi"]),
-                    _ => ("Imagen", &["png", "jpg", "jpeg", "webp"]),
-                };
-                self.backend.pick_file(PickTarget::Media, name, ext);
-            }
-        });
+        if file_picker(ui, &self.lcd.file) {
+            let (name, ext): (_, &'static [&'static str]) = match self.lcd.mode {
+                Mode::Gif => ("GIF animado", &["gif"]),
+                Mode::Video => ("Video", &["mp4", "webm", "mkv", "mov", "avi"]),
+                _ => ("Imagen", &["png", "jpg", "jpeg", "webp"]),
+            };
+            self.backend.pick_file(PickTarget::Media, name, ext);
+        }
     }
 
     fn monitor_options(&mut self, ui: &mut Ui) {

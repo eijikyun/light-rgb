@@ -2,6 +2,7 @@
 
 mod canvas;
 mod images;
+mod keyscreen;
 mod lcd;
 mod pet;
 mod rgb;
@@ -320,6 +321,8 @@ impl App {
                     self.settings.calendar_result(msg, needs_client, done);
                 }
                 UiEvent::Picked(PickTarget::Media, path) => self.lcd.file = path,
+                UiEvent::Picked(PickTarget::KeyboardScreen, path) => self.rgb.picture.file = path,
+                UiEvent::KeyboardScreen(sent) => self.rgb.picture.sent = sent,
                 UiEvent::Picked(target, path) => self.pet_file_picked(target, path),
             }
         }

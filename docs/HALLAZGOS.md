@@ -53,7 +53,9 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 - La orden `0xF5` lee el color de cada tecla. Hay que cerrarla con `0x02`; si no, contesta que está ocupado a todo lo siguiente.
 - **El color en vivo caduca.** Medido leyendo las teclas: a los 4 s sigue puesto y a los 5 s el teclado ya ha vuelto a su propio efecto. Repetirlo cada 5 s llegaba tarde y se veía como un parpadeo. Un cuadro quieto en vivo se repasa cada 2 s.
 - Por lo mismo, al cerrar el programa o acabar la luz de la mascota, el teclado vuelve solo a lo que tiene guardado en unos segundos.
-- Tiene una pantalla de 135 × 240. AulaToolkit documenta cómo mandarle una imagen o un GIF de hasta 141 cuadros por USB. Este programa aún no la usa.
+- **Pantalla:** 135 × 240, en RGB565. Los datos van por otra conexión (interfaz 2, página de uso `0xFF68`) en bloques de 4096 bytes: 256 de cabecera, con el número de cuadros y lo que dura cada uno en pasos de 2 ms, y los cuadros detrás. Antes se avisa con `0x18` y `0x72` y al final se cierra con `0x02`. Caben 141 cuadros de entre 30 y 500 ms.
+- **La pantalla no sirve para nada en directo:** cada bloque tarda 65 ms en llegar y 75 en guardarse, unos 2 segundos por cuadro. Confirma cada bloque con `01 5A 02`. Mientras recibe una imagen no se le mandan luces.
+- No se conoce ninguna orden para leer la imagen que tiene, así que la anterior no se puede recuperar.
 - Solo por cable. Por su receptor inalámbrico no se ha probado.
 - No se le mandan órdenes que no estén documentadas y comprobadas en este modelo.
 

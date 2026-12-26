@@ -175,6 +175,28 @@ fn capturas_rgb() {
 }
 
 #[test]
+fn captura_pantalla_del_teclado() {
+    let _gpu = gpu();
+    let (mut h, _tx) = open([1180.0, 1500.0], true);
+    h.state_mut().open_view(View::Rgb);
+    h.state_mut().rgb.select("msi:0db0:0076");
+    h.run_steps(2);
+    assert!(h.query_by_label("Pantalla del teclado").is_none());
+    h.state_mut().rgb.select("aula:0c45:800a");
+    h.run_steps(3);
+    assert!(h.query_by_label("Enviar a la pantalla").is_none(), "aún no hay imagen");
+    h.state_mut().rgb.picture.file = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/hw/hw-fan-120-argb.png").into();
+    h.run_steps(3);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.run_steps(3);
+    click(&mut h, "Encajar");
+    shot(&mut h, "rgb-teclado-pantalla");
+    click(&mut h, "Enviar a la pantalla");
+    assert_eq!(h.state().rgb.picture.sent, Some(0.0));
+    assert!(h.query_by_label("Enviando… 0 %").is_some());
+}
+
+#[test]
 fn capturas_efecto_personalizado() {
     let _gpu = gpu();
     let (mut h, _tx) = open([1180.0, 1750.0], true);

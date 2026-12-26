@@ -8,7 +8,7 @@ use crate::lcd_guard::{LcdGuard, MAX_FAILURES, PAUSED_LABEL};
 use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
 use crate::hid::UsbError;
-use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel};
+use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel, FitMode};
 use crate::rgb::{self, CustomEffect, engine::Engine, RgbApplyParams, RgbDeviceInfo, RgbEffect};
 use crate::system;
 use crate::tts::{self, Tts};
@@ -16,6 +16,7 @@ use crate::vdd::{self, VddStatus};
 use crate::voice::{self, VoiceController, VoiceCtx};
 use eframe::UserEvent;
 use eframe::egui::{Context, ViewportId};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,6 +30,7 @@ use winit::event_loop::EventLoopProxy;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickTarget {
     Media,
+    KeyboardScreen,
     ActionSprite,
     ActionExe,
     NewPetAvatar,
@@ -59,6 +61,8 @@ pub enum UiEvent {
     Calendar(CalendarConfig),
     CalendarNote { msg: String, needs_client: bool, done: bool },
     Picked(PickTarget, String),
+    /// Parte enviada a la pantalla del teclado, de 0 a 1; `None` al acabar.
+    KeyboardScreen(Option<f32>),
 }
 
 /// Avisa a la ventana si está abierta y, si no, al bucle de la bandeja.
@@ -572,6 +576,22 @@ impl Backend {
                 format!(" (Aviso: {})", errors.join(" | "))
             };
             b.events.feedback(Ok(format!("{}{warn} ({note}).", msgs.join(" · "))));
+        });
+    }
+
+    /// Guarda una imagen o un GIF en la pantalla del teclado.
+    pub fn send_keyboard_picture(self: &Arc<Self>, path: String, fit: FitMode) {
+        self.detached(move |b| {
+            let last = Cell::new(-1.0);
+            let progress = |part: f32| {
+                if part - last.get() >= 0.01 {
+                    last.set(part);
+                    b.events.send(UiEvent::KeyboardScreen(Some(part)));
+                }
+            };
+            let sent = rgb::keyboard::send_picture(path.as_ref(), fit, progress);
+            b.events.send(UiEvent::KeyboardScreen(None));
+            b.events.feedback(sent.map(|()| "Imagen guardada en la pantalla del teclado.".into()).map_err(|e| e.to_string()));
         });
     }
 

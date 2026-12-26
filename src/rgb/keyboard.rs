@@ -5,9 +5,13 @@
 
 use super::effects::{SECTORS, keyboard_frame};
 use super::{Direct, RgbApplyParams, RgbBackend, RgbDeviceInfo, RgbEffect, White, balance};
+use crate::pet::{CachedSprite, load_sprite_asset};
+use crate::protocol::{FitMode, ImageTransform, prepare_image_for_panel};
 use anyhow::{Context, Result, bail};
 use hidapi::{HidApi, HidDevice};
-use std::sync::{Arc, Condvar, Mutex};
+use image::{DynamicImage, imageops::FilterType};
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, TryLockError};
 use std::thread;
 use std::time::Duration;
 
@@ -118,6 +122,7 @@ pub fn saved(params: &RgbApplyParams, white: White) -> Option<Saved> {
 
 /// Lo guarda en la memoria del teclado, en lugar del efecto que tuviera.
 pub fn save(effect: &Saved) -> Result<()> {
+    let Ok(_line) = LINE.try_lock() else { bail!("El teclado está recibiendo una imagen: prueba cuando acabe") };
     let keyboard = Keyboard::open()?;
     let mut mode = [0u8; 64];
     mode[..12].copy_from_slice(&effect.mode);
@@ -132,20 +137,119 @@ pub fn save(effect: &Saved) -> Result<()> {
     Ok(())
 }
 
+/// Mientras se envía una imagen no se le puede mandar otra cosa.
+static LINE: Mutex<()> = Mutex::new(());
+
+/// Pantalla del teclado, en vertical.
+pub const SCREEN: (u16, u16) = (135, 240);
+const SCREEN_USAGE_PAGE: u16 = 0xFF68;
+const SCREEN_OP: u8 = 0x72;
+/// Hueco que usa el programa oficial.
+const SCREEN_SLOT: u8 = 1;
+const SCREEN_HEAD: usize = 256;
+const SCREEN_CHUNK: usize = 4096;
+const MAX_FRAMES: usize = 141;
+/// Lo que puede durar un cuadro, en ms.
+const FRAME_MS: (f32, f32) = (30.0, 500.0);
+
+/// Qué cuadros se mandan y cuántos ms dura cada uno. `ends` es cuándo acaba cada cuadro del original. Los
+/// largos se repiten; si no caben todos, se eligen repartidos y se conserva el ritmo.
+fn plan(ends: &[Duration]) -> Vec<(usize, f32)> {
+    if ends.len() == 1 {
+        return vec![(0, FRAME_MS.1)];
+    }
+    let ms: Vec<f32> = ends.iter().map(|e| e.as_secs_f32() * 1000.0).collect();
+    let mut all = Vec::new();
+    let mut from = 0.0;
+    for (i, end) in ms.iter().enumerate() {
+        let parts = ((end - from) / FRAME_MS.1).ceil().max(1.0);
+        all.extend((0..parts as usize).map(|_| (i, (end - from) / parts)));
+        from = *end;
+    }
+    if all.len() <= MAX_FRAMES && all.iter().all(|f| f.1 >= FRAME_MS.0 - 0.5) {
+        return all;
+    }
+    let n = ((from / FRAME_MS.0) as usize).clamp(1, MAX_FRAMES);
+    let step = from / n as f32;
+    let at = |k: usize| ms.partition_point(|end| *end <= (k as f32 + 0.5) * step).min(ms.len() - 1);
+    (0..n).map(|k| (at(k), step.clamp(FRAME_MS.0, FRAME_MS.1))).collect()
+}
+
+/// Cabecera con el número de cuadros y lo que dura cada uno, y detrás los cuadros.
+fn screen_data(sprite: &CachedSprite<Vec<u8>>) -> Vec<u8> {
+    let ends: Vec<Duration> = sprite.frames.iter().map(|f| f.1).collect();
+    let plan = plan(&ends);
+    let mut data = vec![0xFF; SCREEN_HEAD];
+    data[0] = plan.len() as u8;
+    for (slot, (_, ms)) in data[1..].iter_mut().zip(&plan) {
+        *slot = (ms / 2.0).round().clamp(1.0, 255.0) as u8;
+    }
+    plan.iter().for_each(|(i, _)| data.extend(&sprite.frames[*i].0));
+    data.resize(data.len().next_multiple_of(SCREEN_CHUNK), 0xFF);
+    data
+}
+
+/// Guarda una imagen o un GIF en la pantalla del teclado. `progress` va de 0 a 1.
+pub fn send_picture(path: &Path, fit: FitMode, progress: impl Fn(f32)) -> Result<()> {
+    let transform = ImageTransform { fit, ..Default::default() };
+    let sprite = load_sprite_asset(path, |img| {
+        let img = prepare_image_for_panel(&DynamicImage::ImageRgba8(img), SCREEN.0, SCREEN.1, &transform, FilterType::Triangle);
+        let mut out = Vec::with_capacity(SCREEN.0 as usize * SCREEN.1 as usize * 2);
+        for px in img.to_rgba8().pixels() {
+            // Lo transparente queda sobre negro.
+            let [r, g, b] = [0, 1, 2].map(|k| px[k] as u16 * px[3] as u16 / 255);
+            out.extend(((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3).to_le_bytes());
+        }
+        out
+    })
+    .context("No se pudo abrir la imagen")?;
+    let data = screen_data(&sprite);
+    let _line = LINE.lock().unwrap_or_else(|e| e.into_inner());
+    let keyboard = Keyboard::open()?;
+    let screen = Keyboard::find(SCREEN_USAGE_PAGE)?;
+    keyboard.insist(BEGIN, 0)?;
+    keyboard.insist(SCREEN_OP, data.len() / SCREEN_CHUNK)?;
+    let sent = send_chunks(&screen, &data, progress);
+    keyboard.insist(END, 0)?;
+    sent
+}
+
+fn send_chunks(screen: &HidDevice, data: &[u8], progress: impl Fn(f32)) -> Result<()> {
+    const LOST: &str = "Se cortó el envío a la pantalla del teclado";
+    let mut answer = [0u8; 64];
+    let mut report = [0u8; SCREEN_CHUNK + 1];
+    let chunks = data.as_chunks::<SCREEN_CHUNK>().0;
+    for (i, chunk) in chunks.iter().enumerate() {
+        progress(i as f32 / chunks.len() as f32);
+        while screen.read_timeout(&mut answer, 0).context(LOST)? > 0 {}
+        report[1..].copy_from_slice(chunk);
+        screen.write(&report).context(LOST)?;
+        // Contesta cuando lo ha guardado, a los 75 ms o, el primero, a los 230.
+        if screen.read_timeout(&mut answer, 2000).context(LOST)? == 0 {
+            bail!(LOST);
+        }
+    }
+    Ok(())
+}
+
 struct Keyboard {
     dev: HidDevice,
 }
 
 impl Keyboard {
     fn open() -> Result<Self> {
+        Ok(Self { dev: Self::find(USAGE_PAGE)? })
+    }
+
+    fn find(usage_page: u16) -> Result<HidDevice> {
         let api = HidApi::new()?;
         let info = api
             .device_list()
             .find(|d| {
-                (d.vendor_id(), d.product_id(), d.usage_page()) == (VID, PID, USAGE_PAGE) && d.product_string() == Some(PRODUCT)
+                (d.vendor_id(), d.product_id(), d.usage_page()) == (VID, PID, usage_page) && d.product_string() == Some(PRODUCT)
             })
             .context("El teclado no está conectado por cable")?;
-        Ok(Self { dev: info.open_device(&api).context("No se pudo abrir el teclado")? })
+        info.open_device(&api).context("No se pudo abrir el teclado")
     }
 
     fn send(&self, data: &[u8]) -> Result<()> {
@@ -163,7 +267,11 @@ impl Keyboard {
     /// Manda una orden y devuelve si la acepta. En falso, está ocupado.
     fn command(&self, op: u8, packets: usize) -> Result<bool> {
         let mut data = [0u8; 10];
-        (data[0], data[1], data[8]) = (0x04, op, packets as u8);
+        (data[0], data[1]) = (0x04, op);
+        data[8..].copy_from_slice(&(packets as u16).to_le_bytes());
+        if op == SCREEN_OP {
+            data[2] = SCREEN_SLOT;
+        }
         self.send(&data)?;
         thread::sleep(PAUSE);
         let ack = self.read()?;
@@ -203,6 +311,13 @@ impl Keyboard {
 
     /// Un cuadro: un color por tecla, en el orden de `KEYS`. En falso, estaba ocupado y se ha saltado.
     fn show(&self, colors: &[[u8; 3]]) -> Result<bool> {
+        let _line = match LINE.try_lock() {
+            Err(TryLockError::WouldBlock) => {
+                thread::sleep(PAUSE * 20);
+                return Ok(false);
+            }
+            line => line,
+        };
         for retry in 0..3 {
             if retry > 0 {
                 thread::sleep(PAUSE * 4);
@@ -267,7 +382,11 @@ fn serve(keyboard: &Keyboard, (desk, bell): &(Mutex<Desk>, Condvar)) -> Result<(
         drop(d);
         if let Some(frame) = frame {
             if !keyboard.show(&frame)? {
-                desk.lock().unwrap().frame.get_or_insert_with(|| frame.clone());
+                let mut d = desk.lock().unwrap();
+                if d.closed {
+                    return Ok(());
+                }
+                d.frame.get_or_insert_with(|| frame.clone());
             }
             last = Some(frame);
         }
@@ -443,5 +562,38 @@ mod tests {
         assert_eq!(shown()[0], [0, 60, 90]);
         thread::sleep(Duration::from_secs(6));
         assert!(close(&shown()[..1], &[[89, 0, 0]]));
+    }
+
+    #[test]
+    fn los_cuadros_caben_y_conservan_el_ritmo() {
+        let ends = |ms: &[u64]| -> Vec<Duration> {
+            ms.iter().scan(0, |t, v| { *t += v; Some(Duration::from_millis(*t)) }).collect()
+        };
+        assert_eq!(plan(&ends(&[100, 60])).iter().map(|f| (f.0, f.1.round())).collect::<Vec<_>>(), [(0, 100.0), (1, 60.0)]);
+        assert_eq!(plan(&ends(&[1000])), [(0, 500.0)]);
+        // Un cuadro largo se reparte en varios iguales.
+        assert_eq!(plan(&ends(&[1200, 100])).iter().map(|f| f.0).collect::<Vec<_>>(), [0, 0, 0, 1]);
+        for (count, ms) in [(400, 40), (300, 20), (3, 60_000), (141, 30)] {
+            let frames = plan(&ends(&vec![ms; count]));
+            assert!(frames.len() <= MAX_FRAMES && frames.iter().all(|f| f.1 >= 29.0 && f.1 <= 500.0));
+            let total: f32 = frames.iter().map(|f| f.1).sum();
+            let want = (count as u64 * ms) as f32;
+            assert!((total - want.min(MAX_FRAMES as f32 * 500.0)).abs() < want * 0.01, "{count}: {total}");
+            assert!(frames.is_sorted_by_key(|f| f.0) && frames.last().unwrap().0 + 3 >= count);
+        }
+        let frame = vec![7u8; SCREEN.0 as usize * SCREEN.1 as usize * 2];
+        let data = screen_data(&CachedSprite { frames: vec![(frame.clone(), Duration::from_millis(100)), (frame, Duration::from_millis(300))], total_nanos: 1 });
+        assert_eq!((data[0], data[1], data[2], data[3]), (2, 50, 100, 0xFF));
+        assert_eq!((data.len() % SCREEN_CHUNK, data[SCREEN_HEAD], data[SCREEN_HEAD - 1]), (0, 7, 0xFF));
+    }
+
+    /// Envía el archivo de la variable `IMAGEN`.
+    #[test]
+    #[ignore = "cambia la imagen de la pantalla del teclado de este PC"]
+    fn envia_una_imagen_a_la_pantalla() {
+        let start = Instant::now();
+        send_picture(std::env::var("IMAGEN").unwrap().as_ref(), FitMode::Contain, |_| {}).unwrap();
+        eprintln!("enviada en {:.1?}", start.elapsed());
+        assert!(Keyboard::open().unwrap().shown().is_some(), "el teclado sigue atendiendo");
     }
 }

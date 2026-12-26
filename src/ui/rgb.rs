@@ -113,6 +113,7 @@ pub struct RgbState {
     pub(super) tool: Tool,
     /// Dibujo guardado mientras se prueba el modo de paleta.
     stash: Option<Paint>,
+    pub(super) picture: super::keyscreen::KeyboardPicture,
     zoom: f32,
     screen: effects::Sectors,
     textures: Option<(TextureHandle, TextureHandle)>,
@@ -150,6 +151,7 @@ impl RgbState {
             edit,
             tool: Tool::default(),
             stash: None,
+            picture: Default::default(),
             zoom: 1.0,
             screen: effects::sample_screen(0.0),
             textures: None,
@@ -692,6 +694,9 @@ impl App {
             }
         }
         self.white_controls(ui);
+        if keyboard::is(&self.rgb.target) {
+            self.keyboard_screen(ui);
+        }
     }
 }
 
