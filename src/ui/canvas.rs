@@ -6,7 +6,7 @@ use super::widgets::*;
 use super::{App, svg};
 use crate::rgb::effects::Part;
 use crate::rgb::fury::MODULE_LEDS;
-use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS};
+use crate::rgb::keyboard::{self, KEY_HEIGHT};
 use crate::rgb::{Motion, Paint};
 use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
@@ -50,7 +50,7 @@ fn resample(row: &mut Vec<Color>, n: usize) {
 }
 
 pub fn blank() -> Paint {
-    Paint { ram: vec![vec![[0; 3]; MODULE_LEDS]; 2], fans: vec![Vec::new()], keys: vec![[0; 3]; KEYS.len()] }
+    Paint { ram: vec![vec![[0; 3]; MODULE_LEDS]; 2], fans: vec![Vec::new()], keys: vec![[0; 3]; keyboard::model().keys.len()] }
 }
 
 /// Lugar de cada pieza, como en la caja del PC: ventiladores en fila arriba y en columna a la derecha, la RAM en
@@ -58,7 +58,7 @@ pub fn blank() -> Paint {
 fn layout(area: Rect, ram: usize, [top, side]: [usize; 2], leds: usize, keys: bool) -> Vec<Piece> {
     let mut out = Vec::new();
     let (row, column) = (top.min(1) as f32, side.min(1) as f32);
-    let ratio = keyboard::SIZE.0 as f32 / keyboard::SIZE.1 as f32;
+    let ratio = keyboard::model().size.0 as f32 / keyboard::model().size.1 as f32;
     let desk = match (keys, ram + top + side) {
         (false, _) => 0.0,
         (true, 0) => area.height().min(area.width() / ratio),
@@ -81,7 +81,7 @@ fn layout(area: Rect, ram: usize, [top, side]: [usize; 2], leds: usize, keys: bo
         let center = pos2(from.x + across / 2.0, from.y + tall - desk / 2.0);
         let rect = Rect::from_center_size(center, vec2(w, w / ratio));
         let caps = key_rects(rect);
-        let size = KEY_HEIGHT as f32 / 2.0 * w / keyboard::SIZE.0 as f32;
+        let size = KEY_HEIGHT as f32 / 2.0 * w / keyboard::model().size.0 as f32;
         out.push(Piece { part: Part::Key, unit: 0, rect: rect.expand(10.0), leds: caps.iter().map(Rect::center).collect(), caps, size });
     }
     for unit in 0..top + side {
@@ -211,7 +211,7 @@ impl App {
         paint.ram.iter_mut().for_each(|r| resample(r, MODULE_LEDS));
         paint.fans.iter_mut().for_each(|r| resample(r, leds));
         if keys {
-            resample(&mut paint.keys, KEYS.len());
+            resample(&mut paint.keys, keyboard::model().keys.len());
         }
         // Un dibujo con menos ventiladores se repite, igual que hacen las luces.
         for i in paint.fans.len()..places.iter().sum() {

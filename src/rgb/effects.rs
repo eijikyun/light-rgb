@@ -2,7 +2,7 @@
 //! usan estas mismas cuentas.
 
 use super::fury::{MAX_MODULES, MODULE_LEDS};
-use super::keyboard::{self, KEYS};
+use super::keyboard;
 use super::{CustomEffect, Motion, Paint, RgbApplyParams, RgbEffect};
 use std::f32::consts::TAU;
 
@@ -138,7 +138,8 @@ fn painted_key(c: &CustomEffect, keys: &[[u8; 3]], key: usize, reverse: bool, t:
     };
     let place = |i: usize| keyboard::place(i).0;
     let x = (place(key) + if reverse { shift } else { -shift }).rem_euclid(1.0);
-    let row = (0..KEYS.len()).filter(|&i| KEYS[i].2.abs_diff(KEYS[key].2) < 10);
+    let all = keyboard::model().keys;
+    let row = (0..all.len()).filter(|&i| all[i].2.abs_diff(all[key].2) < 10);
     get(row.min_by(|a, b| (place(*a) - x).abs().total_cmp(&(place(*b) - x).abs())).unwrap_or(key))
 }
 
@@ -314,7 +315,7 @@ pub fn frame(p: &RgbApplyParams, screen: &Sectors, t: f64, out: &mut Vec<[u8; 3]
 pub fn keyboard_frame(p: &RgbApplyParams, screen: &Sectors, t: f64, out: &mut Vec<[u8; 3]>) {
     let level = p.brightness.min(100) as f32 / 100.0;
     out.clear();
-    out.extend((0..KEYS.len()).map(|k| color(p, screen, Part::Key, k, 0.0, t).map(|v| (v * level * 255.0).round() as u8)));
+    out.extend((0..keyboard::model().keys.len()).map(|k| color(p, screen, Part::Key, k, 0.0, t).map(|v| (v * level * 255.0).round() as u8)));
 }
 
 /// Lo mismo para la RAM, que recibe aparte el brillo.
@@ -409,12 +410,12 @@ mod tests {
             let mut seen = std::collections::HashSet::new();
             for i in 0..200 {
                 keyboard_frame(&p, &DARK, i as f64 * 0.05, &mut out);
-                assert_eq!(out.len(), KEYS.len());
+                assert_eq!(out.len(), keyboard::model().keys.len());
                 seen.insert(out.clone());
             }
             assert_eq!(seen.len() > 1, !matches!(effect, RgbEffect::Static | RgbEffect::Off | RgbEffect::Screen), "{effect:?}");
         }
-        let keys: Vec<[u8; 3]> = (0..KEYS.len()).map(|i| [i as u8, 255 - i as u8, 7]).collect();
+        let keys: Vec<[u8; 3]> = (0..keyboard::model().keys.len()).map(|i| [i as u8, 255 - i as u8, 7]).collect();
         let paint = Paint { keys: keys.clone(), ..Default::default() };
         let mut c = CustomEffect { id: "x".into(), name: "x".into(), colors: vec![], motion: Motion::Still, smooth: true, width: 40, paint: Some(paint) };
         let look = |c: &CustomEffect, t: f64| {

@@ -8,7 +8,7 @@ use super::theme::*;
 use super::widgets::*;
 use crate::backend::PickTarget;
 use crate::protocol::FitMode;
-use crate::rgb::keyboard::SCREEN;
+use crate::rgb::keyboard;
 use eframe::egui::{Align2, Color32, FontId, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 pub struct KeyboardPicture {
@@ -32,6 +32,7 @@ impl App {
             if file_picker(ui, &self.rgb.picture.file) {
                 self.backend.pick_file(PickTarget::KeyboardScreen, "Imagen o GIF", IMAGE_EXT);
             }
+            let Some(shape) = &keyboard::model().screen else { return };
             let KeyboardPicture { file, fit, sent } = &mut self.rgb.picture;
             if file.is_empty() {
                 note(ui, "Elige una imagen o un GIF. Se guarda en el teclado y sigue ahí con el programa cerrado.");
@@ -39,7 +40,7 @@ impl App {
             }
             fit_tiles(ui, fit);
             ui.add_space(4.0);
-            let size = vec2(SCREEN.0 as f32, SCREEN.1 as f32) * 0.75;
+            let size = vec2(shape.size.0 as f32, shape.size.1 as f32) * (180.0 / shape.size.1 as f32);
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
             let screen = Align2::CENTER_CENTER.anchor_size(row.center(), size);
             let p = ui.painter();

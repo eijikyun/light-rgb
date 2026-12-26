@@ -1,4 +1,4 @@
-//! Teclado AULA S75 Pro por cable. Lo que él sabe hacer solo se guarda en su memoria al aplicarlo. Lo que
+//! Teclados AULA de la familia del S75 Pro, por cable. Lo que él sabe hacer solo se guarda en su memoria al aplicarlo. Lo que
 //! calcula el programa se le manda en vivo, con la orden que usa el programa oficial en su modo música.
 //!
 //! Protocolo descrito por los proyectos AulaToolkit (livvaa) y aula-s75-controller (onlyKaizz).
@@ -12,13 +12,16 @@ use hidapi::{HidApi, HidDevice};
 use image::{DynamicImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Tecla: número de LED, izquierda, arriba y ancho. Todas miden `KEY_HEIGHT` de alto.
+pub type Key = (u8, u16, u16, u16);
+
 #[rustfmt::skip]
-pub const KEYS: [(u8, u16, u16, u16); 80] = [
+const S75_KEYS: [Key; 80] = [
     (1, 0, 0, 30), (2, 46, 0, 30), (3, 83, 0, 30), (4, 120, 0, 30), (5, 157, 0, 30), (6, 205, 0, 30),
     (7, 242, 0, 30), (8, 279, 0, 30), (9, 316, 0, 30), (10, 364, 0, 30), (11, 401, 0, 30), (12, 438, 0, 30),
     (13, 475, 0, 30), (119, 521, 0, 30), (19, 0, 51, 30), (20, 37, 51, 30), (21, 74, 51, 30), (22, 111, 51, 30),
@@ -34,26 +37,133 @@ pub const KEYS: [(u8, u16, u16, u16); 80] = [
     (93, 94, 201, 40), (94, 140, 201, 224), (95, 374, 201, 30), (96, 411, 201, 30), (98, 448, 201, 30), (99, 491, 206, 30),
     (100, 529, 206, 30), (102, 567, 206, 30),
 ];
+#[rustfmt::skip]
+const L99_KEYS: [Key; 84] = [
+    (1, 0, 0, 30), (2, 63, 0, 30), (3, 100, 0, 30), (4, 137, 0, 30), (5, 174, 0, 30), (6, 236, 0, 30),
+    (7, 273, 0, 30), (8, 310, 0, 30), (9, 347, 0, 30), (10, 410, 0, 30), (11, 447, 0, 30), (12, 484, 0, 30),
+    (13, 521, 0, 30), (119, 562, 0, 30), (112, 610, 0, 30), (113, 652, 0, 30), (115, 694, 0, 30), (19, 0, 51, 30),
+    (20, 37, 51, 30), (21, 74, 51, 30), (22, 111, 51, 30), (23, 148, 51, 30), (24, 185, 51, 30), (25, 222, 51, 30),
+    (26, 259, 51, 30), (27, 296, 51, 30), (28, 333, 51, 30), (29, 370, 51, 30), (30, 407, 51, 30), (31, 444, 51, 30),
+    (103, 484, 51, 67), (117, 562, 51, 30), (37, 0, 89, 48), (38, 56, 89, 30), (39, 93, 89, 30), (40, 130, 89, 30),
+    (41, 167, 89, 30), (42, 204, 89, 30), (43, 241, 89, 30), (44, 278, 89, 30), (45, 315, 89, 30), (46, 352, 89, 30),
+    (47, 389, 89, 30), (48, 426, 89, 30), (49, 463, 89, 30), (67, 503, 89, 48), (118, 562, 89, 30), (55, 0, 125, 58),
+    (56, 65, 125, 30), (57, 102, 125, 30), (58, 139, 125, 30), (59, 176, 125, 30), (60, 213, 125, 30), (61, 250, 125, 30),
+    (62, 287, 125, 30), (63, 324, 125, 30), (64, 361, 125, 30), (65, 398, 125, 30), (66, 435, 125, 30), (85, 474, 125, 77),
+    (121, 562, 125, 30), (73, 0, 163, 77), (74, 84, 163, 30), (75, 121, 163, 30), (76, 158, 163, 30), (77, 195, 163, 30),
+    (78, 232, 163, 30), (79, 269, 163, 30), (80, 306, 163, 30), (81, 343, 163, 30), (82, 380, 163, 30), (83, 417, 163, 30),
+    (84, 457, 163, 58), (101, 525, 163, 30), (120, 562, 163, 30), (91, 0, 201, 40), (92, 47, 201, 40), (93, 94, 201, 40),
+    (94, 140, 201, 224), (96, 374, 201, 40), (98, 421, 201, 40), (99, 488, 201, 30), (100, 525, 201, 30), (102, 562, 201, 30),
+];
 pub const KEY_HEIGHT: u16 = 30;
-/// Tamaño del plano en el que se colocan las teclas.
-pub const SIZE: (u16, u16) = (605, 236);
+
+pub struct Screen {
+    /// En puntos, tal como se le envía.
+    pub size: (u16, u16),
+    /// Izquierda, arriba, ancho y alto en el plano de las teclas.
+    pub place: [u16; 4],
+    /// Se sabe cómo mandarle imágenes.
+    pub sends: bool,
+}
+
+pub struct Model {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Lo que lleva su nombre USB, en mayúsculas y sin signos.
+    product: &'static str,
+    pub keys: &'static [Key],
+    /// Tamaño del plano en el que se colocan las teclas.
+    pub size: (u16, u16),
+    pub screen: Option<Screen>,
+    /// Tiras de luz en los costados.
+    pub strips: bool,
+    /// Probado en uno de verdad.
+    pub tested: bool,
+}
+
+/// Todos comparten números USB y órdenes. Para añadir uno basta con describirlo aquí.
+pub static MODELS: [Model; 3] = [
+    Model {
+        id: "aula:0c45:800a",
+        name: "AULA S75 Pro",
+        product: "S75PRO",
+        keys: &S75_KEYS,
+        size: (606, 236),
+        screen: Some(Screen { size: (135, 240), place: [569, 126, 37, 66], sends: true }),
+        strips: true,
+        tested: true,
+    },
+    // Teclas como las del S75 Pro, según open-aula.
+    Model {
+        id: "aula:0c45:800a:f75max",
+        name: "AULA F75 Max",
+        product: "F75MAX",
+        keys: &S75_KEYS,
+        size: (606, 236),
+        screen: Some(Screen { size: (128, 128), place: [569, 140, 37, 37], sends: true }),
+        strips: false,
+        tested: false,
+    },
+    // Según AulaToolkit. Su pantalla guarda las imágenes de otra forma.
+    Model {
+        id: "aula:0c45:800a:l99",
+        name: "AULA L99",
+        product: "L99",
+        keys: &L99_KEYS,
+        size: (724, 236),
+        screen: Some(Screen { size: (320, 480), place: [608, 52, 116, 174], sends: false }),
+        strips: false,
+        tested: false,
+    },
+];
+
+/// El que está conectado, o el último que lo estuvo.
+#[cfg(not(test))]
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+thread_local!(static CURRENT: AtomicUsize = const { AtomicUsize::new(0) });
+
+#[cfg(not(test))]
+fn current<T>(f: impl FnOnce(&AtomicUsize) -> T) -> T {
+    f(&CURRENT)
+}
+/// Las pruebas van a la vez y cada una puede tener su teclado.
+#[cfg(test)]
+fn current<T>(f: impl FnOnce(&AtomicUsize) -> T) -> T {
+    CURRENT.with(f)
+}
+
+pub fn model() -> &'static Model {
+    &MODELS[current(|c| c.load(Ordering::Relaxed))]
+}
+
+fn use_model(index: usize) {
+    current(|c| c.store(index, Ordering::Relaxed));
+}
+
+fn recognize(product: &str) -> Option<usize> {
+    let plain: String = product.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_uppercase();
+    MODELS.iter().position(|m| plain.contains(m.product))
+}
+
+/// Pone el teclado de una prueba.
+#[cfg(test)]
+pub fn pretend(id: &str) {
+    use_model(MODELS.iter().position(|m| m.id == id).unwrap());
+}
 
 /// Centro de una tecla, de 0 a 1 a lo ancho y a lo alto.
 pub fn place(key: usize) -> (f32, f32) {
-    let (_, x, y, w) = KEYS[key];
-    ((x as f32 + w as f32 / 2.0) / SIZE.0 as f32, (y + KEY_HEIGHT / 2) as f32 / SIZE.1 as f32)
+    let Model { keys, size, .. } = model();
+    let (_, x, y, w) = keys[key];
+    ((x as f32 + w as f32 / 2.0) / size.0 as f32, (y + KEY_HEIGHT / 2) as f32 / size.1 as f32)
 }
 
-const ID: &str = "aula:0c45:800a";
-
 pub fn is(device_id: &str) -> bool {
-    device_id == ID
+    device_id.starts_with(MODELS[0].id)
 }
 
 const VID: u16 = 0x0C45;
 const PID: u16 = 0x800A;
-/// Otros teclados comparten los números de arriba, pero no el nombre.
-const PRODUCT: &str = "AULA-S75Pro";
 const USAGE_PAGE: u16 = 0xFF13;
 
 const LIVE: u8 = 0x20;
@@ -130,7 +240,7 @@ pub fn save(effect: &Saved) -> Result<()> {
     keyboard.store(LIGHT, &mut mode)?;
     if !effect.keys.is_empty() {
         let mut table = [0u8; KEY_COLORS_PACKETS * 64];
-        for (key, c) in KEYS.iter().zip(&effect.keys) {
+        for (key, c) in model().keys.iter().zip(&effect.keys) {
             table[key.0 as usize * 4..][..4].copy_from_slice(&[key.0, c[0], c[1], c[2]]);
         }
         keyboard.store(KEY_COLORS, &mut table)?;
@@ -212,8 +322,6 @@ fn store_strips(steps: &[Strips]) -> Result<()> {
     Ok(())
 }
 
-/// Pantalla del teclado, en vertical.
-pub const SCREEN: (u16, u16) = (135, 240);
 const SCREEN_USAGE_PAGE: u16 = 0xFF68;
 const SCREEN_OP: u8 = 0x72;
 /// Hueco que usa el programa oficial.
@@ -263,10 +371,11 @@ fn screen_data(sprite: &CachedSprite<Vec<u8>>) -> Vec<u8> {
 
 /// Guarda una imagen o un GIF en la pantalla del teclado. `progress` va de 0 a 1.
 pub fn send_picture(path: &Path, fit: FitMode, progress: impl Fn(f32)) -> Result<()> {
+    let (w, h) = model().screen.as_ref().filter(|s| s.sends).context("A esta pantalla aún no se le pueden enviar imágenes")?.size;
     let transform = ImageTransform { fit, ..Default::default() };
     let sprite = load_sprite_asset(path, |img| {
-        let img = prepare_image_for_panel(&DynamicImage::ImageRgba8(img), SCREEN.0, SCREEN.1, &transform, FilterType::Triangle);
-        let mut out = Vec::with_capacity(SCREEN.0 as usize * SCREEN.1 as usize * 2);
+        let img = prepare_image_for_panel(&DynamicImage::ImageRgba8(img), w, h, &transform, FilterType::Triangle);
+        let mut out = Vec::with_capacity(w as usize * h as usize * 2);
         for px in img.to_rgba8().pixels() {
             // Lo transparente queda sobre negro.
             let [r, g, b] = [0, 1, 2].map(|k| px[k] as u16 * px[3] as u16 / 255);
@@ -315,12 +424,13 @@ impl Keyboard {
 
     fn find(usage_page: u16) -> Result<HidDevice> {
         let api = HidApi::new()?;
-        let info = api
+        // Otros teclados comparten los números, pero no el nombre.
+        let (info, index) = api
             .device_list()
-            .find(|d| {
-                (d.vendor_id(), d.product_id(), d.usage_page()) == (VID, PID, usage_page) && d.product_string() == Some(PRODUCT)
-            })
+            .filter(|d| (d.vendor_id(), d.product_id(), d.usage_page()) == (VID, PID, usage_page))
+            .find_map(|d| Some((d, recognize(d.product_string()?)?)))
             .context("El teclado no está conectado por cable")?;
+        use_model(index);
         info.open_device(&api).context("No se pudo abrir el teclado")
     }
 
@@ -381,7 +491,7 @@ impl Keyboard {
         Ok(())
     }
 
-    /// Un cuadro: un color por tecla, en el orden de `KEYS`. En falso, estaba ocupado y se ha saltado.
+    /// Un cuadro: un color por tecla, en el orden de `Model::keys`. En falso, estaba ocupado y se ha saltado.
     fn show(&self, colors: &[[u8; 3]]) -> Result<bool> {
         let _line = match LINE.try_lock() {
             Err(TryLockError::WouldBlock) => {
@@ -398,7 +508,7 @@ impl Keyboard {
                 continue;
             }
             let mut data = [0u8; LIVE_PACKETS * 64];
-            for ((slot, key), c) in data.as_chunks_mut::<4>().0.iter_mut().zip(&KEYS).zip(colors) {
+            for ((slot, key), c) in data.as_chunks_mut::<4>().0.iter_mut().zip(model().keys).zip(colors) {
                 *slot = [key.0, c[0], c[1], c[2]];
             }
             for packet in data.as_chunks::<64>().0 {
@@ -505,12 +615,13 @@ impl RgbBackend for KeyboardBackend {
         if Keyboard::open().is_err() {
             return Vec::new();
         }
+        let model = model();
         vec![RgbDeviceInfo {
-            id: ID.into(),
+            id: model.id.into(),
             vendor: "Teclado".into(),
-            name: "Teclado AULA S75 Pro".into(),
-            bus: "USB HID".into(),
-            protocol: format!("{} teclas", KEYS.len()),
+            name: format!("Teclado {}", model.name),
+            bus: if model.tested { "USB HID" } else { "sin probar" }.into(),
+            protocol: format!("{} teclas", model.keys.len()),
             zones: Vec::new(),
             default_selected: false,
         }]
@@ -547,7 +658,7 @@ mod tests {
                 }
                 self.command(END, 0).ok()?;
                 let at = |led: u8| all.as_chunks::<4>().0.iter().find(|c| c[0] == led).map(|c| [c[1], c[2], c[3]]);
-                KEYS.iter().map(|k| at(k.0)).collect()
+                model().keys.iter().map(|k| at(k.0)).collect()
             })
         }
     }
@@ -618,7 +729,7 @@ mod tests {
         for p in [painted(Motion::Still), fixed] {
             live();
             let start = Instant::now();
-            KeyboardBackend.apply(ID, &p).unwrap();
+            KeyboardBackend.apply(model().id, &p).unwrap();
             eprintln!("guardado en {:.1?}", start.elapsed());
             let mut want = Vec::new();
             keyboard_frame(&p, &[[0.0; 3]; SECTORS], 0.0, &mut want);
@@ -633,6 +744,26 @@ mod tests {
         assert_eq!(shown()[0], [0, 60, 90]);
         thread::sleep(Duration::from_secs(6));
         assert!(close(&shown()[..1], &[[89, 0, 0]]));
+    }
+
+    #[test]
+    fn reconoce_cada_modelo_por_su_nombre() {
+        for (name, id) in [("AULA-S75Pro", Some(0)), ("AULA F75 Max", Some(1)), ("AULA L99", Some(2)), ("Gaming Keyboard", None)] {
+            assert_eq!(recognize(name), id, "{name}");
+        }
+        for m in &MODELS {
+            let mut leds: Vec<u8> = m.keys.iter().map(|k| k.0).collect();
+            leds.sort();
+            leds.dedup();
+            assert!(leds.len() == m.keys.len() && *leds.last().unwrap() < 128, "{}: cada tecla tiene su LED", m.name);
+            let s = m.screen.as_ref().unwrap();
+            let [x, y, w, h] = s.place;
+            assert!(x + w <= m.size.0 && y + h <= m.size.1);
+            for k in m.keys {
+                assert!(k.1 + k.3 <= m.size.0 && k.2 + KEY_HEIGHT <= m.size.1);
+                assert!(k.1 + k.3 <= x || k.1 >= x + w || k.2 + KEY_HEIGHT <= y || k.2 >= y + h, "{}: la tecla {k:?} pisa la pantalla", m.name);
+            }
+        }
     }
 
     #[test]
@@ -652,7 +783,7 @@ mod tests {
             assert!((total - want.min(MAX_FRAMES as f32 * 500.0)).abs() < want * 0.01, "{count}: {total}");
             assert!(frames.is_sorted_by_key(|f| f.0) && frames.last().unwrap().0 + 3 >= count);
         }
-        let frame = vec![7u8; SCREEN.0 as usize * SCREEN.1 as usize * 2];
+        let frame = vec![7u8; 135 * 240 * 2];
         let data = screen_data(&CachedSprite { frames: vec![(frame.clone(), Duration::from_millis(100)), (frame, Duration::from_millis(300))], total_nanos: 1 });
         assert_eq!((data[0], data[1], data[2], data[3]), (2, 50, 100, 0xFF));
         assert_eq!((data.len() % SCREEN_CHUNK, data[SCREEN_HEAD], data[SCREEN_HEAD - 1]), (0, 7, 0xFF));

@@ -127,7 +127,7 @@ pub struct CustomEffect {
 pub struct Paint {
     pub ram: Vec<Vec<[u8; 3]>>,
     pub fans: Vec<Vec<[u8; 3]>>,
-    /// Un color por tecla, en el orden de `keyboard::KEYS`.
+    /// Un color por tecla, en el orden de `keyboard::Model::keys`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<[u8; 3]>,
 }

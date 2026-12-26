@@ -6,7 +6,7 @@ use super::{App, svg};
 use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
-use crate::rgb::keyboard::{self, KEY_HEIGHT, KEYS, STRIP_COLORS, Strips};
+use crate::rgb::keyboard::{self, KEY_HEIGHT, STRIP_COLORS, Strips};
 use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, default_white, White, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
@@ -387,7 +387,7 @@ impl RgbState {
 
     /// El teclado con la luz que asoma alrededor de cada tecla.
     fn paint_keyboard(&self, p: &Painter, area: Rect, t: f64) {
-        let k = area.width() / keyboard::SIZE.0 as f32;
+        let k = area.width() / keyboard::model().size.0 as f32;
         p.rect_filled(area.expand(9.0 * k), 10.0 * k, Color32::from_rgb(16, 19, 27));
         p.rect_stroke(area.expand(9.0 * k), 10.0 * k, Stroke::new(1.0, BORDER_STRONG), egui::StrokeKind::Inside);
         self.paint_strips(p, area.expand(9.0 * k), k, t);
@@ -474,11 +474,11 @@ impl RgbState {
 
 /// Las teclas dentro del hueco del teclado.
 pub(super) fn key_rects(area: Rect) -> Vec<Rect> {
-    let k = area.width() / keyboard::SIZE.0 as f32;
+    let k = area.width() / keyboard::model().size.0 as f32;
     let key = |&(_, x, y, w): &(u8, u16, u16, u16)| {
         Rect::from_min_size(area.min + vec2(x as f32, y as f32) * k, vec2(w as f32, KEY_HEIGHT as f32) * k)
     };
-    KEYS.iter().map(key).collect()
+    keyboard::model().keys.iter().map(key).collect()
 }
 
 impl App {
@@ -677,7 +677,7 @@ impl App {
                     }
                 }
                 Part::Key => {
-                    let ratio = keyboard::SIZE.0 as f32 / keyboard::SIZE.1 as f32;
+                    let ratio = keyboard::model().size.0 as f32 / keyboard::model().size.1 as f32;
                     let w = (row.width() * 0.9).min((row.height() - 24.0) * ratio).min(620.0);
                     rgb.paint_keyboard(&p, grown(Rect::from_center_size(row.center(), vec2(w, w / ratio))), t);
                 }
@@ -778,8 +778,13 @@ impl App {
         }
         self.white_controls(ui);
         if keyboard::is(&self.rgb.target) {
-            self.strip_controls(ui);
-            self.keyboard_screen(ui);
+            let model = keyboard::model();
+            if model.strips {
+                self.strip_controls(ui);
+            }
+            if model.screen.is_some() {
+                self.keyboard_screen(ui);
+            }
         }
     }
 }
