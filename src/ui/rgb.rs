@@ -75,7 +75,7 @@ const EFFECTS: [(RgbEffect, &str, &str); 18] = [
 /// Lo que saben hacer las tiras de los costados del teclado.
 const STRIPS: [(Strips, &str, &str); 5] = [
     (Strips::Rainbow, "Siete colores", icon!("arcoiris")),
-    (Strips::Cycle, "Cambio de color", icon!("ciclo")),
+    (Strips::Cycle, "Cambiante", icon!("ciclo")),
     (Strips::Blue, "Azul fijo", icon!("estatico")),
     (Strips::Breathing, "Respiración", icon!("pulso")),
     (Strips::Off, "Tiras apagadas", icon!("apagar")),
