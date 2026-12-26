@@ -126,6 +126,8 @@ pub struct RgbState {
     /// Dibujo guardado mientras se prueba el modo de paleta.
     stash: Option<Paint>,
     pub(super) picture: super::keyscreen::KeyboardPicture,
+    /// Se está mirando de cerca la pantalla del teclado.
+    pub(super) closeup: bool,
     zoom: f32,
     screen: effects::Sectors,
     textures: Option<(TextureHandle, TextureHandle)>,
@@ -167,6 +169,7 @@ impl RgbState {
             strip_color: None,
             strip_until: 0.0,
             picture: Default::default(),
+            closeup: false,
             zoom: 1.0,
             screen: effects::sample_screen(0.0),
             textures: None,
@@ -202,7 +205,17 @@ impl RgbState {
         self.textures = None;
     }
 
+    pub(super) fn open_screen(&mut self) {
+        if let Some(id) = self.devices.iter().find(|d| keyboard::is(&d.id)).map(|d| d.id.clone()) {
+            if self.target != id {
+                self.select(&id);
+            }
+            self.closeup = true;
+        }
+    }
+
     pub fn select(&mut self, id: &str) {
+        self.closeup = false;
         let before = self.included();
         self.target = id.into();
         self.zone.clear();
@@ -412,7 +425,7 @@ impl RgbState {
             Some(Strips::Breathing) => effects::hue((t as f32 * 0.3).floor() / 7.0).map(|v| v * (t as f32 * 0.3 * TAU / 2.0).sin().abs()),
             Some(Strips::Off) | None => [0.0; 3],
         };
-        if matches!(self.strips, Some(Strips::Off) | None) {
+        if !keyboard::model().strips || matches!(self.strips, Some(Strips::Off) | None) {
             return;
         }
         let height = body.height() * 0.8 / PARTS as f32;
@@ -616,6 +629,10 @@ impl App {
 
         let (area, resp) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let steps = wheel_steps(ui, &resp);
+        if self.rgb.closeup && (self.rgb.painting() || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+            self.rgb.closeup = false;
+        }
+        let near = ui.ctx().animate_bool_with_time(egui::Id::unique("rgb-closeup"), self.rgb.closeup, 0.35);
         let most = if self.rgb.painting() { 3.0 } else { 1.5 };
         self.rgb.zoom = (self.rgb.zoom + 0.1 * steps).clamp(0.65, most);
         let zoom = ui.ctx().animate_value_with_time(egui::Id::unique("rgb-zoom"), self.rgb.zoom, 0.15);
@@ -648,6 +665,7 @@ impl App {
         let whole: f32 = rows.iter().map(|r| r.1).sum();
         let count = rgb.ram_count();
         let mut top = view.top();
+        let mut screen = None;
         for (part, share) in rows {
             let height = view.height() * share / whole;
             let row = Rect::from_min_size(pos2(view.left(), top), vec2(view.width(), height));
@@ -677,13 +695,29 @@ impl App {
                     }
                 }
                 Part::Key => {
-                    let ratio = keyboard::model().size.0 as f32 / keyboard::model().size.1 as f32;
-                    let w = (row.width() * 0.9).min((row.height() - 24.0) * ratio).min(620.0);
-                    rgb.paint_keyboard(&p, grown(Rect::from_center_size(row.center(), vec2(w, w / ratio))), t);
+                    let model = keyboard::model();
+                    let size = vec2(model.size.0 as f32, model.size.1 as f32);
+                    let k = (row.width() * 0.9 / size.x).min((row.height() - 24.0) / size.y).min(620.0 / size.x);
+                    let mut desk = grown(Rect::from_center_size(row.center(), size * k));
+                    let place = |desk: Rect| {
+                        let [x, y, w, h] = model.screen.as_ref()?.place.map(|v| v as f32 * desk.width() / size.x);
+                        Some(Rect::from_min_size(desk.min + vec2(x, y), vec2(w, h)))
+                    };
+                    if let Some(from) = place(desk).filter(|_| near > 0.0) {
+                        // De cerca, la pantalla queda en el centro y casi llena el alto.
+                        let zoom = egui::lerp(1.0..=(view.height() * 0.8 / from.height()).min(view.width() * 0.6 / from.width()), near);
+                        let center = from.center().lerp(view.center(), near);
+                        let at = |p: Pos2| center + (p - from.center()) * zoom;
+                        desk = Rect::from_min_max(at(desk.min), at(desk.max));
+                    }
+                    let clip = if near > 0.0 { p.with_clip_rect(view.expand2(vec2(20.0, 0.0))) } else { p.clone() };
+                    rgb.paint_keyboard(&clip, desk, t);
+                    screen = place(desk).map(|r| (clip, r));
                 }
             }
         }
         let caption = match rgb.ram_index() {
+            _ if rgb.closeup => format!("Pantalla del {title}").replace("del Teclado", "del teclado"),
             _ if all => format!("Todos los dispositivos RGB ({})", rgb.devices.len()),
             Some(i) => format!("Editando RAM {} de {count}", i + 1),
             None if parts.ram => format!("{count}× Memoria RAM DDR5 RGB · Aplicando a todas"),
@@ -693,14 +727,24 @@ impl App {
         let base = area.center_bottom();
         let g = elided(&p, &caption, semibold(12.5), TEXT, area.width() - 20.0);
         p.galley(pos2(base.x - g.size().x / 2.0, base.y - 38.0), g, TEXT);
-        let hint = "Rueda para acercar o alejar";
+        let hint = match (rgb.closeup, screen.is_some()) {
+            (true, _) => "Esc para volver al teclado",
+            (_, true) => "Rueda para acercar o alejar · Pulsa la pantalla para cambiar su imagen",
+            _ => "Rueda para acercar o alejar",
+        };
         p.text(base - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, hint, FontId::proportional(11.5), MUTED);
         if !matches!(rgb.edit.effect, RgbEffect::Static | RgbEffect::Off) {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
+        if let Some((p, rect)) = screen {
+            self.paint_keyboard_screen(ui, &p, rect);
+        }
     }
 
     pub(super) fn rgb_inspector(&mut self, ui: &mut Ui) {
+        if self.rgb.closeup {
+            return self.keyboard_screen(ui);
+        }
         field_label(ui, "Dispositivo");
         let all = format!("Global: todo el RGB ({})", self.rgb.devices.len());
         let title = |d: &RgbDeviceInfo| format!("{} ({})", d.name, d.protocol);
@@ -783,7 +827,10 @@ impl App {
                 self.strip_controls(ui);
             }
             if model.screen.is_some() {
-                self.keyboard_screen(ui);
+                ui.add_space(8.0);
+                if tile_button(ui, vec2(ui.available_width(), 34.0), None, "Pantalla del teclado", false).clicked() {
+                    self.rgb.open_screen();
+                }
             }
         }
     }

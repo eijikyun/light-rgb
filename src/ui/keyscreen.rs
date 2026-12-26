@@ -9,7 +9,7 @@ use super::widgets::*;
 use crate::backend::PickTarget;
 use crate::protocol::FitMode;
 use crate::rgb::keyboard;
-use eframe::egui::{Align2, Color32, FontId, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+use eframe::egui::{Align2, Color32, CursorIcon, FontId, Painter, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 pub struct KeyboardPicture {
     pub file: String,
@@ -25,14 +25,23 @@ impl Default for KeyboardPicture {
 }
 
 impl App {
+    /// Controles de la pantalla del teclado. Lo elegido se ve en el dibujo.
     pub(super) fn keyboard_screen(&mut self, ui: &mut Ui) {
-        ui.add_space(8.0);
+        let Some(shape) = &keyboard::model().screen else { return };
+        if wide_button(ui, "Volver al teclado").clicked() {
+            self.rgb.closeup = false;
+        }
+        ui.add_space(6.0);
         field_label(ui, "Pantalla del teclado");
         card(ui, |ui| {
+            note(ui, &format!("{} × {} puntos", shape.size.0, shape.size.1));
+            if !shape.sends {
+                note(ui, "Todavía no se sabe cómo enviar imágenes a la pantalla de este modelo. Si lo tienes, cuéntanoslo con «Sugerir un componente».");
+                return;
+            }
             if file_picker(ui, &self.rgb.picture.file) {
                 self.backend.pick_file(PickTarget::KeyboardScreen, "Imagen o GIF", IMAGE_EXT);
             }
-            let Some(shape) = &keyboard::model().screen else { return };
             let KeyboardPicture { file, fit, sent } = &mut self.rgb.picture;
             if file.is_empty() {
                 note(ui, "Elige una imagen o un GIF. Se guarda en el teclado y sigue ahí con el programa cerrado.");
@@ -40,24 +49,7 @@ impl App {
             }
             fit_tiles(ui, fit);
             ui.add_space(4.0);
-            let size = vec2(shape.size.0 as f32, shape.size.1 as f32) * (180.0 / shape.size.1 as f32);
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
-            let screen = Align2::CENTER_CENTER.anchor_size(row.center(), size);
-            let p = ui.painter();
-            p.rect(screen, 6, Color32::BLACK, Stroke::new(1.0, BORDER), StrokeKind::Outside);
-            let ctx = ui.ctx().clone();
-            let mut ready = false;
-            match self.images.get(&ctx, &Key::Media(file.clone()), 1.0) {
-                Picture::Ready(tex, img) => {
-                    ready = true;
-                    image_clipped(p, tex, placed_image(screen, img, *fit, 1.0, Vec2::ZERO), screen, 6.0);
-                }
-                other => {
-                    let text = if matches!(other, Picture::Failed) { "No se pudo abrir" } else { "Cargando…" };
-                    p.text(screen.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.5), MUTED);
-                }
-            }
-            ui.add_space(4.0);
+            let ready = matches!(self.images.get(ui.ctx(), &Key::Media(file.clone()), 1.0), Picture::Ready(..));
             let label = sent.map_or("Enviar a la pantalla".into(), |part| format!("Enviando… {:.0} %", part * 100.0));
             let (file, fit, idle) = (file.clone(), *fit, sent.is_none());
             ui.add_enabled_ui(idle && ready, |ui| {
@@ -68,5 +60,29 @@ impl App {
             });
             note(ui, "Sustituye la imagen que tenga el teclado. Un GIF tarda unos 2 segundos por cuadro; no lo desconectes mientras tanto.");
         });
+    }
+
+    /// Pinta la pantalla en su sitio del dibujo y, al pulsarla, se acerca a ella.
+    pub(super) fn paint_keyboard_screen(&mut self, ui: &Ui, p: &Painter, rect: Rect) {
+        let k = rect.width() / keyboard::model().screen.as_ref().map_or(1.0, |s| s.place[2] as f32);
+        let resp = ui.interact(rect.intersect(p.clip_rect()), ui.scope_id().with("pantalla-teclado"), Sense::click());
+        name_field(ui, &resp, "Pantalla en el teclado");
+        if resp.clicked() {
+            self.rgb.open_screen();
+        }
+        let edge = if self.rgb.closeup || resp.hovered() { CYAN } else { BORDER_STRONG };
+        p.rect(rect, 3.0 * k, Color32::BLACK, Stroke::new(1.0, edge), StrokeKind::Outside);
+        let KeyboardPicture { file, fit, .. } = &self.rgb.picture;
+        let text = |text: &str| p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional((6.0 * k).min(13.0)), MUTED);
+        if file.is_empty() {
+            text("Pantalla");
+        } else {
+            match self.images.get(ui.ctx(), &Key::Media(file.clone()), 1.0) {
+                Picture::Ready(tex, img) => image_clipped(p, tex, placed_image(rect, img, *fit, 1.0, Vec2::ZERO), rect, 3.0 * k),
+                Picture::Failed => { text("No se pudo abrir"); }
+                Picture::Loading => { text("Cargando…"); }
+            }
+        }
+        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Cambiar la imagen de la pantalla");
     }
 }

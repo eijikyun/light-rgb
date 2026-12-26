@@ -174,31 +174,50 @@ fn capturas_rgb() {
     shot(&mut h, "rgb-global");
 }
 
+/// Espera a que acabe el acercamiento.
+fn settle(h: &mut Harness<'static, App>) {
+    for _ in 0..30 {
+        h.step();
+    }
+}
+
 #[test]
 fn captura_pantalla_del_teclado() {
+    use crate::rgb::keyboard::{Strips, pretend};
     let _gpu = gpu();
-    let (mut h, _tx) = open([1180.0, 1500.0], true);
+    let (mut h, _tx) = open([1180.0, 1100.0], true);
     h.state_mut().open_view(View::Rgb);
     h.state_mut().rgb.select("msi:0db0:0076");
     h.run_steps(2);
-    assert!(h.query_by_label("Pantalla del teclado").is_none());
+    assert!(h.query_by_label("Pantalla en el teclado").is_none());
     h.state_mut().rgb.select("aula:0c45:800a");
-    h.run_steps(3);
-    assert!(h.query_by_label("Enviar a la pantalla").is_none(), "aún no hay imagen");
     h.state_mut().rgb.picture.file = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/hw/hw-fan-120-argb.png").into();
     h.run_steps(3);
     std::thread::sleep(std::time::Duration::from_millis(500));
-    h.run_steps(3);
     click(&mut h, "Cambiante");
-    assert_eq!(h.state().rgb.strips, Some(crate::rgb::keyboard::Strips::Cycle));
+    assert_eq!(h.state().rgb.strips, Some(Strips::Cycle));
     click(&mut h, "Rojo");
-    assert_eq!((h.state().rgb.strips, h.state().rgb.strip_color), (Some(crate::rgb::keyboard::Strips::Fixed), Some(6)));
+    assert_eq!((h.state().rgb.strips, h.state().rgb.strip_color), (Some(Strips::Fixed), Some(6)));
     assert!(h.query_by_label_contains("Buscando el color").is_some());
+    shot(&mut h, "rgb-teclado-tiras");
+    click(&mut h, "Pantalla en el teclado");
+    settle(&mut h);
+    assert!(h.state().rgb.closeup && h.query_by_label("Color principal").is_none());
     click(&mut h, "Encajar");
     shot(&mut h, "rgb-teclado-pantalla");
     click(&mut h, "Enviar a la pantalla");
     assert_eq!(h.state().rgb.picture.sent, Some(0.0));
     assert!(h.query_by_label("Enviando… 0 %").is_some());
+    click(&mut h, "Volver al teclado");
+    assert!(!h.state().rgb.closeup);
+    // Otro modelo: sin tiras, con más teclas y con su pantalla en otro sitio.
+    pretend("aula:0c45:800a:l99");
+    h.state_mut().rgb.picture.file.clear();
+    settle(&mut h);
+    assert!(h.query_by_label("Tiras de los costados").is_none());
+    shot(&mut h, "rgb-teclado-l99");
+    click(&mut h, "Pantalla del teclado");
+    assert!(h.query_by_label("Enviar a la pantalla").is_none());
 }
 
 #[test]

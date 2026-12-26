@@ -1,5 +1,5 @@
 use crate::media::CropRect;
-use crate::protocol::ImageTransform;
+use crate::protocol::{FitMode, ImageTransform};
 use crate::rgb::{CustomEffect, RgbApplyParams, keyboard::Strips};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -450,6 +450,9 @@ pub struct SavedProfile {
     /// Blanco ajustado a ojo en cada aparato.
     #[serde(default)]
     pub rgb_white: HashMap<String, [u8; 3]>,
+    /// Imagen enviada a la pantalla del teclado.
+    #[serde(default)]
+    pub keyboard_picture: Option<(String, FitMode)>,
     /// Última orden dada a las tiras del teclado.
     #[serde(default)]
     pub keyboard_strips: Option<Strips>,

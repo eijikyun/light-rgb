@@ -130,6 +130,9 @@ impl App {
         app.rgb.fans = profile.ui.fans;
         app.rgb.white = profile.rgb_white;
         app.rgb.strips = profile.keyboard_strips;
+        if let Some((file, fit)) = profile.keyboard_picture {
+            (app.rgb.picture.file, app.rgb.picture.fit) = (file, fit);
+        }
         app.rgb.strip_color = profile.keyboard_strip_color.filter(|c| *c < crate::rgb::keyboard::STRIP_COLORS.len());
         if let Some(lcd) = &profile.lcd {
             app.lcd.load_saved(lcd);

@@ -622,6 +622,9 @@ impl Backend {
             };
             let sent = rgb::keyboard::send_picture(path.as_ref(), fit, progress);
             b.events.send(UiEvent::KeyboardScreen(None));
+            if sent.is_ok() {
+                b.edit_profile(|p| p.keyboard_picture = Some((path, fit)));
+            }
             b.events.feedback(sent.map(|()| "Imagen guardada en la pantalla del teclado.".into()).map_err(|e| e.to_string()));
         });
     }
