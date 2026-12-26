@@ -2,9 +2,9 @@
 //! calcula el programa se envían cuadro a cuadro. Si no hay ninguno de estos, el hilo duerme.
 
 use super::effects::{self, SECTORS, Sectors};
-use super::screen::Screen;
+use super::screen::{Scenes, Screen};
 use super::fury::{self, Ram};
-use super::{Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
+use super::{screen, Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -118,11 +118,13 @@ struct Follow {
     target: Sectors,
     shown: Sectors,
     odd: bool,
+    scenes: Scenes,
+    start: Instant,
 }
 
 impl Default for Follow {
     fn default() -> Self {
-        Self { source: None, retry_at: None, target: effects::DARK, shown: effects::DARK, odd: false }
+        Self { source: None, retry_at: None, target: effects::DARK, shown: effects::DARK, odd: false, scenes: Scenes::default(), start: Instant::now() }
     }
 }
 
@@ -130,10 +132,17 @@ impl Follow {
     /// Lee la pantalla uno de cada dos cuadros y se acerca al color leído.
     fn step(&mut self, ease: f32) {
         self.odd = !self.odd;
+        let t = self.start.elapsed().as_secs_f32();
         if self.odd {
             match &mut self.source {
                 Some(s) => match s.read() {
-                    Ok(Some(new)) => self.target = new,
+                    Ok(Some((new, seen))) => {
+                        self.target = new;
+                        if self.scenes.see(&seen, t) {
+                            // Un rayo: destello inmediato que se va con el suavizado. La RAM no llega a tiempo.
+                            self.shown[..SECTORS].fill([0.9; 3]);
+                        }
+                    }
                     Ok(None) => {}
                     Err(_) => {
                         self.source = None;
@@ -147,7 +156,10 @@ impl Follow {
                 None => {}
             }
         }
-        for (i, (s, t)) in self.shown.iter_mut().zip(&self.target).enumerate() {
+        let siren = self.scenes.siren(t).then(|| screen::siren(t));
+        let ease = if siren.is_some() { 0.7 } else { ease };
+        let target = siren.as_ref().unwrap_or(&self.target);
+        for (i, (s, t)) in self.shown.iter_mut().zip(target).enumerate() {
             // La RAM ya tarda lo suyo en cambiar.
             let ease = if i < SECTORS { ease } else { ease.max(0.6) };
             s.iter_mut().zip(t).for_each(|(s, t)| *s += (t - *s) * ease);

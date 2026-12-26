@@ -133,7 +133,7 @@ impl Screen {
 
     /// Recoge la imagen pedida la vez anterior y pide otra; así nunca se espera a la tarjeta gráfica.
     /// `None` si no hay nada nuevo. Un error obliga a volver a abrir (cambio de resolución, bloqueo…).
-    pub fn read(&mut self) -> Result<Option<Sectors>> {
+    pub fn read(&mut self) -> Result<Option<(Sectors, Seen)>> {
         let mut out = None;
         unsafe {
             if self.pending {
@@ -144,7 +144,7 @@ impl Screen {
                         let len = map.RowPitch as usize * self.size.1;
                         let pixels = std::slice::from_raw_parts(map.pData.cast::<u8>(), len);
                         let pitch = map.RowPitch as usize;
-                        out = Some(sectors(pixels, pitch, self.size));
+                        out = Some((sectors(pixels, pitch, self.size), Seen::new(pixels, pitch, self.size)));
                         self.ctx.Unmap(&self.small, 0);
                         self.pending = false;
                     }
@@ -178,6 +178,92 @@ impl Screen {
 fn point(p: &[u8]) -> (Rgb, f32, f32) {
     let c = [p[2], p[1], p[0]].map(|v| (v as f32 / 255.0).powi(2));
     (c, c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]))
+}
+
+/// Lo que hace falta para reconocer escenas: qué parte de la pantalla es de un rojo y de un azul vivos, y la luz
+/// media.
+#[derive(Debug)]
+pub struct Seen {
+    red: f32,
+    blue: f32,
+    light: f32,
+}
+
+impl Seen {
+    fn new(bgra: &[u8], pitch: usize, (w, h): (usize, usize)) -> Self {
+        let mut seen = Self { red: 0.0, blue: 0.0, light: 0.0 };
+        for p in (0..h).flat_map(|y| bgra[y * pitch..][..w * 4].as_chunks::<4>().0) {
+            let ([r, g, b], hi, _) = point(p);
+            seen.light += hi;
+            if hi > 0.2 {
+                seen.red += (r == hi && g < 0.12 * r && b < 0.25 * r) as u8 as f32;
+                seen.blue += (b == hi && r < 0.35 * b && g < 0.6 * b) as u8 as f32;
+            }
+        }
+        let points = (w * h) as f32;
+        Self { red: seen.red / points, blue: seen.blue / points, light: seen.light / points }
+    }
+}
+
+/// Reconoce sirenas de policía y rayos por cómo cambia la pantalla.
+#[derive(Default)]
+pub struct Scenes {
+    /// Último color que mandaba, si era el rojo, y cuándo se han ido turnando.
+    red: Option<bool>,
+    turns: Vec<f32>,
+    siren_until: f32,
+    /// Luz media de los últimos segundos.
+    usual: Option<f32>,
+    calm_at: f32,
+}
+
+impl Scenes {
+    /// `t` va en segundos. Devuelve si acaba de caer un rayo.
+    pub fn see(&mut self, s: &Seen, t: f32) -> bool {
+        const LEAST: f32 = 0.004;
+        let now = if s.red > LEAST && s.red > 2.0 * s.blue {
+            Some(true)
+        } else if s.blue > LEAST && s.blue > 2.0 * s.red {
+            Some(false)
+        } else {
+            None
+        };
+        if now.is_some() && now != self.red {
+            if self.red.is_some() {
+                self.turns.push(t);
+            }
+            self.red = now;
+        }
+        // Rojo y azul turnándose varias veces en poco tiempo: nada más en un juego lo hace así.
+        self.turns.retain(|at| t - at < 3.0);
+        if self.turns.len() >= 4 {
+            self.siren_until = t + 1.5;
+        }
+        let usual = self.usual.get_or_insert(s.light);
+        let bolt = *usual < 0.12 && s.light > *usual + 0.2 && t > self.calm_at;
+        if bolt {
+            self.calm_at = t + 0.5;
+        }
+        *usual += (s.light - *usual) * 0.08;
+        bolt
+    }
+
+    pub fn siren(&self, t: f32) -> bool {
+        t < self.siren_until
+    }
+}
+
+/// Media vuelta en rojo y media en azul que se turnan, y un módulo de RAM de cada color.
+pub fn siren(t: f32) -> Sectors {
+    let color = |red: bool| if red { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] };
+    std::array::from_fn(|i| {
+        if i < SECTORS {
+            color((i < SECTORS / 2) == (t.rem_euclid(0.7) < 0.35))
+        } else {
+            // Más despacio: es lo que le da tiempo a cambiar.
+            color((i < SECTORS + MODULE_LEDS) == (t.rem_euclid(2.4) < 1.2))
+        }
+    })
 }
 
 /// Colores, pesos, luz y número de puntos que caen en una zona.
@@ -287,6 +373,33 @@ mod tests {
         let day = ram(&|_, _| [120, 125, 130]);
         assert!((0..MODULE_LEDS).all(|l| day(0, l)[1] > 0.3));
         assert_eq!(ram(&|_, _| [0; 3])(0, 5), [0.0; 3]);
+    }
+
+    #[test]
+    fn reconoce_sirenas_y_rayos() {
+        let seen = |red, blue, light| Seen { red, blue, light };
+        let run = |f: &dyn Fn(f32) -> Seen| {
+            let (mut s, mut siren, mut bolts) = (Scenes::default(), 0, 0);
+            for i in 0..80 {
+                let t = i as f32 * 0.1;
+                bolts += s.see(&f(t), t) as u32;
+                siren += s.siren(t) as u32;
+            }
+            (siren, bolts)
+        };
+        let (on, bolts) = run(&|t| if t % 0.6 < 0.3 { seen(0.02, 0.001, 0.05) } else { seen(0.001, 0.02, 0.05) });
+        assert!(on > 50 && bolts == 0, "{on} {bolts}");
+        // Rojo y azul quietos, o uno que cambia una sola vez, no son una sirena.
+        assert_eq!(run(&|_| seen(0.05, 0.05, 0.1)), (0, 0));
+        assert_eq!(run(&|t| if t < 4.0 { seen(0.2, 0.0, 0.1) } else { seen(0.0, 0.2, 0.1) }), (0, 0));
+        // Una explosión naranja que parpadea tampoco.
+        assert_eq!(run(&|t| if t % 0.6 < 0.3 { seen(0.02, 0.0, 0.1) } else { seen(0.0, 0.0, 0.1) }).0, 0);
+        // Un rayo de noche sí; el mismo destello de día, no.
+        assert_eq!(run(&|t| if (4.0..4.15).contains(&t) { seen(0.0, 0.0, 0.6) } else { seen(0.0, 0.0, 0.03) }), (0, 1));
+        assert_eq!(run(&|t| if (4.0..4.15).contains(&t) { seen(0.0, 0.0, 0.8) } else { seen(0.0, 0.0, 0.3) }), (0, 0));
+        let image: Vec<u8> = (0..100).flat_map(|i| if i < 10 { [0, 0, 255, 255] } else if i < 30 { [255, 40, 0, 255] } else { [0, 130, 255, 255] }).collect();
+        let s = Seen::new(&image, 40, (10, 10));
+        assert!((s.red - 0.1).abs() < 0.001 && (s.blue - 0.2).abs() < 0.001, "el naranja no cuenta: {} {}", s.red, s.blue);
     }
 
     #[test]

@@ -111,3 +111,8 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **Fuerza:** en los ventiladores y el teclado, ningún LED alumbra más que la luz media de su zona. En la RAM se sube el contraste, porque con el brillo al 4 % no se veía.
 - **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70. A la RAM, cada color de cada LED que cambia le lleva 16 ms: por eso se saltan los cambios que casi no se notan.
 - **Con el brillo muy bajo cambia el tono:** al 4 % quedan unos diez escalones por color, y redondear cada uno por separado volvía verdoso un gris. Ahora el programa aplica el brillo él mismo y busca el escalón cercano que conserva la proporción.
+- **Con valores de 1 o 2 sobre 255 la RAM se ve roja:** su LED rojo ya luce y el verde y el azul casi no. Midiendo la pantalla, el color pedido era gris puro. Lo que no llega a 3 se apaga.
+- **RAM más ágil:** en cada envío se cambian solo los 4 puestos de LED que más difieren, en vez de esperar a los 12.
+- **Sirenas:** si un rojo y un azul vivos se turnan al menos cuatro veces en 3 s, las luces hacen de sirena. El naranja no cuenta, para no confundirla con el fuego.
+- **Rayos:** un salto grande de luz en una escena oscura da un destello blanco en los ventiladores y el teclado. La RAM es demasiado lenta para eso.
+- **Lluvia:** no se reconoce. Aquí solo se leen unos cientos de puntos, y a ese tamaño las gotas desaparecen.
