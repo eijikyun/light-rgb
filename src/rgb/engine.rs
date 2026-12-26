@@ -479,7 +479,8 @@ impl Worker {
         let speed = self.slots.values().filter(|s| s.params.effect == RgbEffect::Screen).map(|s| s.params.speed).max();
         if let Some(speed) = speed {
             let follow = self.follow.get_or_insert_default();
-            follow.step([0.12, 0.25, 0.5][speed.min(2) as usize]);
+            // Unos 600, 300 y 140 ms. Más deprisa, en un juego parpadea.
+            follow.step([0.08, 0.16, 0.3][speed.min(2) as usize]);
             *self.shared.lock().unwrap() = Some(follow.shown);
         }
         let screen = self.follow.as_ref().map_or([[0.0; 3]; SECTORS], |f| f.shown);

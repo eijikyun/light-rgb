@@ -58,6 +58,7 @@ A partes iguales de rojo, verde y azul, estos LEDs dan un blanco con mucho azul:
 - La orden `0xF5` lee el color de cada tecla. Hay que cerrarla con `0x02`; si no, contesta que está ocupado a todo lo siguiente.
 - **El color en vivo caduca.** Medido leyendo las teclas: a los 4 s sigue puesto y a los 5 s el teclado ya ha vuelto a su propio efecto. Repetirlo cada 5 s llegaba tarde y se veía como un parpadeo. Un cuadro quieto en vivo se repasa cada 2 s.
 - Por lo mismo, al cerrar el programa o acabar la luz de la mascota, el teclado vuelve solo a lo que tiene guardado en unos segundos.
+- **Arcoíris inesperado con el modo pantalla:** era lo que el teclado tenía guardado. Asoma si el programa se reinicia (lo hace al cerrar la ventana, para soltar memoria) o si el teclado contesta algo sin sentido, porque se dejaba sin colores 30 s. Ahora se toleran cinco errores seguidos, se reabre en 1 s y, al aplicar un efecto en vivo, se guarda debajo uno parecido y discreto.
 - **Tiras de los costados:** se guardan con la misma orden `0x13`, sin cambiar el efecto de las teclas. Probado en el aparato, mirando las tiras:
   - `0x20` siete colores, `0x21` cambiante, `0x22` color fijo, `0x23` respiración, `0x24` apagadas. De `0x25` a `0x29` no hacen nada.
   - El programa oficial tiene un desplegable oculto con diez modos (corredizo, rojo, amarillo, verde, azul hielo, azul, rosa, blanco, neón y apagado), desactivado para este modelo (`sidelight="0"` en `config.xml`). Solo manda el número del modo, sin color ni brillo (función `0x433FD0` de `DeviceDriver.exe` 1.0.0.2).
@@ -97,3 +98,11 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **Bandeja:** 5,1 MB y entre 0,5 y 0,8 % de un núcleo. Durante el primer minuto ocupa unos 10 MB, hasta que Windows recupera lo usado al arrancar.
 - **Ventana abierta:** 165 MB y 2,5 % de un núcleo en los primeros segundos.
 - **Imagen del teclado:** se carga con los puntos que enseña su pantalla. Con el tamaño de la vista previa del LCD, un GIF ocupaba casi el triple.
+
+## Modo pantalla: cómo lo hacen otros
+
+- **Hyperion** (código abierto): por defecto, cada luz enseña la media de su zona de la pantalla y tarda 150 ms en cambiar. El color dominante es una opción aparte.
+- **ASUS Aura, «Adaptive Color»:** toma muestras de una zona de la pantalla que elige el usuario.
+- **SignalRGB, «Screen Ambience»:** en su foro, la queja repetida es que cambia de forma brusca y piden suavizarlo.
+- **Lo que fallaba aquí:** un detalle muy vivo pesaba demasiado. Con un paisaje gris y una lámpara naranja, la RAM, que solo enseña un color, se ponía naranja. Ahora el color que destaca se mezcla con la escena si ocupa menos de la mitad, solo cambia de tono si otro gana con claridad, y ninguna luz alumbra más que la luz media de su zona.
+- **Velocidad:** los cambios tardan unos 600, 300 y 140 ms. Antes, en rápido, eran 70.
