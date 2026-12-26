@@ -210,7 +210,11 @@ impl Seen {
 pub struct Scenes {
     /// Último color que mandaba, si era el rojo, y cuándo se han ido turnando.
     red: Option<bool>,
+    /// Lo mismo, pero contando también cuando no manda ninguno.
+    before: Option<bool>,
     turns: Vec<f32>,
+    /// Cuánto rojo y azul ha habido en los últimos segundos. El mínimo es el fondo, que no cuenta.
+    lately: Vec<(f32, f32, f32)>,
     siren_until: f32,
     /// Luz media de los últimos segundos.
     usual: Option<f32>,
@@ -221,9 +225,13 @@ impl Scenes {
     /// `t` va en segundos. Devuelve si acaba de caer un rayo.
     pub fn see(&mut self, s: &Seen, t: f32) -> bool {
         const LEAST: f32 = 0.004;
-        let now = if s.red > LEAST && s.red > 2.0 * s.blue {
+        self.lately.retain(|l| t - l.0 < 2.5);
+        self.lately.push((t, s.red, s.blue));
+        let red = s.red - self.lately.iter().map(|l| l.1).fold(1.0, f32::min);
+        let blue = s.blue - self.lately.iter().map(|l| l.2).fold(1.0, f32::min);
+        let now = if red > LEAST && red > 2.0 * blue {
             Some(true)
-        } else if s.blue > LEAST && s.blue > 2.0 * s.red {
+        } else if blue > LEAST && blue > 2.0 * red {
             Some(false)
         } else {
             None
@@ -236,8 +244,11 @@ impl Scenes {
         }
         // Rojo y azul turnándose varias veces en poco tiempo: nada más en un juego lo hace así.
         self.turns.retain(|at| t - at < 3.0);
-        if self.turns.len() >= 4 {
-            self.siren_until = t + 1.5;
+        // Una vez en marcha basta con que siga parpadeando algo: entre destello y destello la cámara se mueve.
+        let blinks = now.is_some() && now != self.before;
+        self.before = now;
+        if blinks && (self.turns.len() >= 4 || self.siren(t)) {
+            self.siren_until = t + 4.0;
         }
         let usual = self.usual.get_or_insert(s.light);
         let bolt = *usual < 0.12 && s.light > *usual + 0.2 && t > self.calm_at;
@@ -389,6 +400,14 @@ mod tests {
         };
         let (on, bolts) = run(&|t| if t % 0.6 < 0.3 { seen(0.02, 0.001, 0.05) } else { seen(0.001, 0.02, 0.05) });
         assert!(on > 50 && bolts == 0, "{on} {bolts}");
+        // Con pausas de casi tres segundos sigue encendida, y se apaga cuando deja de parpadear.
+        let (on, _) = run(&|t| if t > 2.5 && t % 2.9 > 0.2 { seen(0.0, 0.0, 0.05) } else if t % 0.6 < 0.3 { seen(0.02, 0.0, 0.05) } else { seen(0.0, 0.02, 0.05) });
+        assert!(on > 60, "{on}");
+        let (on, _) = run(&|t| if t > 2.0 { seen(0.02, 0.0, 0.05) } else if t % 0.6 < 0.3 { seen(0.02, 0.0, 0.05) } else { seen(0.0, 0.02, 0.05) });
+        assert!((30..55).contains(&on), "{on}");
+        // Con un cielo azul detrás también se ve.
+        let (on, _) = run(&|t| if t % 0.8 < 0.4 { seen(0.03, 0.27, 0.2) } else { seen(0.002, 0.3, 0.2) });
+        assert!(on > 45, "{on}");
         // Rojo y azul quietos, o uno que cambia una sola vez, no son una sirena.
         assert_eq!(run(&|_| seen(0.05, 0.05, 0.1)), (0, 0));
         assert_eq!(run(&|t| if t < 4.0 { seen(0.2, 0.0, 0.1) } else { seen(0.0, 0.2, 0.1) }), (0, 0));
