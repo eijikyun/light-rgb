@@ -692,6 +692,27 @@ pub mod tests {
         assert!(!is_japanese("Despacito", "Luis Fonsi"));
     }
 
+    /// Lo que cuesta mirar el reproductor, que se hace cada segundo y medio.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "mide, no comprueba"]
+    fn cuesta_poco_mirar() {
+        let shared = Arc::<Shared>::default();
+        shared.needs.lock().unwrap()[Need::Pet as usize] = true;
+        let mut watch = windows_audio::Watch::default();
+        for _ in 0..4 {
+            let t = Instant::now();
+            let n = crate::pet::window_titles().len();
+            let titles = t.elapsed();
+            watch.look(&shared);
+            eprintln!("{n} ventanas en {titles:?}, todo en {:?}, suena: {}", t.elapsed(), shared.track.lock().unwrap().is_some());
+        }
+        let sound = song(120.0, 10.0, 0.0);
+        let t = Instant::now();
+        heard(&sound);
+        eprintln!("analizar 10 s de sonido: {:?}", t.elapsed());
+    }
+
     /// `cargo test --release oye_la_musica -- --ignored --nocapture`, con música puesta.
     #[test]
     #[ignore = "escucha lo que suena en este PC"]
