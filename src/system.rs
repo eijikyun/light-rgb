@@ -73,6 +73,8 @@ mod win {
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn IsIconic(hwnd: isize) -> i32;
         fn GetForegroundWindow() -> isize;
+        fn WindowFromPoint(point: Point) -> isize;
+        fn GetAncestor(hwnd: isize, which: u32) -> isize;
         fn GetShellWindow() -> isize;
         fn GetClassNameW(hwnd: isize, name: *mut u16, max: i32) -> i32;
         fn GetWindowRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
@@ -87,6 +89,24 @@ mod win {
         whole: [i32; 4],
         work: [i32; 4],
         flags: u32,
+    }
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    /// Hay otras ventanas encima y no se ve nada de esta. Se mira en 25 puntos repartidos.
+    pub fn covered(hwnd: isize) -> bool {
+        const ROOT: u32 = 2;
+        let mut r = [0i32; 4];
+        if hwnd == 0 || unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
+            return false;
+        }
+        let at = |from: i32, to: i32, i: i32| from + (to - from) * (2 * i + 1) / 10;
+        let seen = |i: i32| unsafe { GetAncestor(WindowFromPoint(Point { x: at(r[0], r[2], i % 5), y: at(r[1], r[3], i / 5) }), ROOT) == hwnd };
+        !(0..25).any(seen)
     }
 
     /// La ventana de delante ocupa su pantalla entera: un juego, casi siempre.
@@ -192,6 +212,9 @@ mod other {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     pub fn show_window(_: isize) {}
+    pub fn covered(_: isize) -> bool {
+        false
+    }
     pub fn on_second_launch(_: impl Fn() + Send + 'static) {}
     pub fn pressed_key() -> Option<i32> {
         None

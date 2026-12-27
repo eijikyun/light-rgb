@@ -694,6 +694,22 @@ impl eframe::App for App {
     }
 }
 
+/// Cuándo volver a dibujar una animación. En otro programa va más despacio, y tapada se para: Windows no avisa de
+/// que una ventana está tapada, así que se mira.
+pub(super) fn animate(ctx: &egui::Context, every: Duration) {
+    ctx.request_repaint_after(pace(ctx, every));
+}
+
+fn pace(ctx: &egui::Context, every: Duration) -> Duration {
+    if ctx.input(|i| i.focused) {
+        every
+    } else if system::covered(tray::window()) {
+        every.max(Duration::from_secs(1))
+    } else {
+        every.max(Duration::from_millis(100))
+    }
+}
+
 fn native_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match cc.window_handle().ok()?.as_raw() {

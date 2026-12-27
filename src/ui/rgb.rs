@@ -726,7 +726,7 @@ impl App {
             let hint = "Arrastra para pintar · Rueda para acercar · Botón derecho para mover";
             p.text(area.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, hint, FontId::proportional(11.5), MUTED);
             if moving {
-                ui.ctx().request_repaint_after(Duration::from_millis(33));
+                super::animate(ui.ctx(), Duration::from_millis(33));
             }
             return;
         }
@@ -811,7 +811,7 @@ impl App {
         };
         p.text(base - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, hint, FontId::proportional(11.5), MUTED);
         if !matches!(rgb.edit.effect, RgbEffect::Static | RgbEffect::Off) {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            super::animate(ui.ctx(), Duration::from_millis(33));
         }
         if let Some((p, rect)) = screen {
             self.paint_keyboard_screen(ui, &p, rect);

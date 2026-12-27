@@ -101,6 +101,15 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **Ventana abierta:** 165 MB y 2,5 % de un núcleo en los primeros segundos.
 - **Imagen del teclado:** se carga con los puntos que enseña su pantalla. Con el tamaño de la vista previa del LCD, un GIF ocupaba casi el triple.
 
+Repaso del 27 de diciembre de 2026, con la mascota bailando:
+
+- **Enviar a la pantalla LCD** es casi todo el gasto: 301 trozos por cuadro, y al bailar cambian 12 cuadros por segundo (en reposo, 2 o 3). El tiempo se va en Windows y el USB, no en el programa.
+- **JPEG, descartado:** comprimir cada cuadro cuesta unos 2 ms, casi lo mismo que se ahorraría al enviarlo, y se vería peor. No se ha probado si la pantalla lo admite.
+- **La viñeta de manga** reducía las letras en cada cuadro: de 4,5 a 0,65 ms. Un cuadro bailando, ya empaquetado, cuesta 0,17 ms.
+- **El sonido** se recoge cada 30 ms, no cada vez que avisa Windows (100 veces por segundo). Analizarlo gasta un 0,3 % de un núcleo.
+- **La ventana:** la interfaz ocupa unos 16 MB y 0,4 ms por cuadro. El resto de la memoria es del controlador gráfico y se devuelve al cerrarla. Sus animaciones van más despacio desde otro programa y casi se paran si está tapada.
+- **Vista previa de los GIF:** los cuadros se guardan reducidos a 16 bits y en tramos; antes, uno largo podía ocupar más de 50 MB.
+
 ## Modo pantalla: cómo lo hacen otros
 
 - **Hyperion** (código abierto): por defecto, cada luz enseña la media de su zona de la pantalla y tarda 150 ms en cambiar. El color dominante es una opción aparte.

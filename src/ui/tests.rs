@@ -559,6 +559,33 @@ pub(crate) fn usage() -> (f32, u64) {
     (mem[9] as f32 / 1048576.0, (k + u) / 10_000)
 }
 
+/// Lo que cuesta preparar cada cuadro de la ventana, sin contar la tarjeta gráfica.
+#[cfg(windows)]
+#[test]
+#[ignore = "mide, no comprueba"]
+fn coste_de_la_ventana() {
+    let _gpu = gpu();
+    let time = |name: &str, h: &mut Harness<'_, App>| {
+        h.run_steps(20);
+        let t = Instant::now();
+        (0..150).for_each(|_| h.step());
+        eprintln!("{name}: {:.2} ms por cuadro, {:.0} MB", t.elapsed().as_secs_f64() * 1000.0 / 150.0, usage().0);
+    };
+    let (mut h, _tx) = open([1180.0, 740.0], true);
+    h.state_mut().lcd.set_mode(Mode::Pet);
+    time("mascota", &mut h);
+    h.state_mut().view = View::Settings;
+    time("ajustes", &mut h);
+    h.state_mut().view = View::Rgb;
+    for id in ["fury:smbus", "msi:0db0:0076", "aula:0c45:800a", crate::ui::rgb::ALL] {
+        h.state_mut().rgb.select(id);
+        for effect in [RgbEffect::Static, RgbEffect::Rainbow, RgbEffect::Screen] {
+            h.state_mut().rgb.edit.effect = effect;
+            time(&format!("rgb {id} {effect:?}"), &mut h);
+        }
+    }
+}
+
 /// Abre la ventana de verdad unos segundos: arranque en la bandeja, abrir, cerrar con la X y
 /// volver a abrir. Se ejecuta aparte: `cargo test --lib ventana_real -- --ignored --nocapture`.
 #[cfg(windows)]
@@ -598,6 +625,7 @@ fn ventana_real() {
             wait(1500);
             let hwnd = window();
             check("se abre", hwnd != 0 && unsafe { IsWindowVisible(hwnd) } != 0);
+            eprintln!("      tapada: {}", system::covered(hwnd));
             unsafe { PostMessageW(hwnd, 0x0010, 0, 0) }; // WM_CLOSE
             wait(1500);
             check("la X la cierra y queda en la bandeja", window() == 0);

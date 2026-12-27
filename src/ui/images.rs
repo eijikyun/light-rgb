@@ -1,7 +1,7 @@
 //! Imágenes de la ventana. Todo se abre y se reduce en un hilo aparte para no congelarla.
 
 use crate::protocol::MAX_FPS;
-use crate::pet::{self, PetController, PetEmotion, PetRenderer};
+use crate::pet::{self, PanelFrame, PetController, PetEmotion, PetRenderer};
 use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2, vec2};
 use image::RgbaImage;
 use std::collections::HashMap;
@@ -26,7 +26,22 @@ pub enum Key {
     Small(String, u16),
 }
 
-type Frames = Vec<(ColorImage, Duration)>;
+enum Frame {
+    Still(ColorImage),
+    /// Los cuadros de un GIF se guardan en pequeño: entero, uno largo ocupaba más de 50 MB.
+    Packed(PanelFrame),
+}
+
+impl Frame {
+    fn color(&self) -> ColorImage {
+        match self {
+            Self::Still(img) => img.clone(),
+            Self::Packed(f) => to_color_image(&f.image()),
+        }
+    }
+}
+
+type Frames = Vec<(Frame, Duration)>;
 
 struct Loaded {
     tex: TextureHandle,
@@ -58,7 +73,7 @@ pub fn to_color_image(img: &RgbaImage) -> ColorImage {
 }
 
 fn load(key: &Key) -> Option<Frames> {
-    let still = |img: RgbaImage| vec![(to_color_image(&img), Duration::ZERO)];
+    let still = |img: RgbaImage| vec![(Frame::Still(to_color_image(&img)), Duration::ZERO)];
     match key {
         Key::Thumb(path) => {
             let img = image::open(path).ok()?;
@@ -75,9 +90,10 @@ fn load(key: &Key) -> Option<Frames> {
             let sprite = pet::load_sprite_asset(Path::new(path), |img| {
                 let (w, h) = img.dimensions();
                 let k = (max as f32 / w.max(h) as f32).min(1.0);
-                pet::resize_to(img, ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32))
+                let img = pet::resize_to(img, ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32));
+                if gif { Frame::Packed(PanelFrame::new(img)) } else { Frame::Still(to_color_image(&img)) }
             })?;
-            Some(sprite.frames.iter().map(|(img, end)| (to_color_image(img), *end)).collect())
+            Some(sprite.frames)
         }
     }
 }
@@ -106,9 +122,14 @@ impl Images {
 
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok((key, frames)) = self.rx.try_recv() {
-            let loaded = frames.filter(|f| !f.is_empty()).map(|frames| {
-                let size = vec2(frames[0].0.width() as f32, frames[0].0.height() as f32);
-                let tex = ctx.load_texture("imagen", frames[0].0.clone(), texture_options());
+            let loaded = frames.filter(|f| !f.is_empty()).map(|mut frames| {
+                let first = frames[0].0.color();
+                let size = vec2(first.width() as f32, first.height() as f32);
+                let tex = ctx.load_texture("imagen", first, texture_options());
+                // Una imagen fija ya está en la tarjeta gráfica: no hace falta otra copia.
+                if frames.len() == 1 {
+                    frames.clear();
+                }
                 Loaded { tex, frames, shown: 0, size }
             });
             // Si mientras tanto se eligió otro archivo, este ya no hace falta.
@@ -140,10 +161,10 @@ impl Images {
             let idx = l.frames.partition_point(|(_, end)| end.as_secs_f32() <= pos).min(l.frames.len() - 1);
             if idx != l.shown {
                 l.shown = idx;
-                l.tex.set(l.frames[idx].0.clone(), texture_options());
+                l.tex.set(l.frames[idx].0.color(), texture_options());
             }
             let wait = (l.frames[idx].1.as_secs_f32() - pos).max(0.0) / speed;
-            ctx.request_repaint_after(Duration::from_secs_f32(wait.clamp(0.016, 1.0)));
+            super::animate(ctx, Duration::from_secs_f32(wait.clamp(0.016, 1.0)));
         }
         Picture::Ready(l.tex.id(), l.size)
     }
@@ -159,7 +180,7 @@ impl Images {
 
 /// Vista previa de la mascota: el mismo dibujo que sale en la pantalla LCD.
 pub struct PetPreview {
-    ask: Sender<(u32, u32)>,
+    ask: Sender<(u32, u32, Duration)>,
     frames: Receiver<ColorImage>,
     tex: Option<TextureHandle>,
     waiting: bool,
@@ -167,18 +188,17 @@ pub struct PetPreview {
 
 impl PetPreview {
     pub fn new(ctx: &Context, pet: Arc<PetController>) -> Self {
-        let (ask, asked) = channel::<(u32, u32)>();
+        let (ask, asked) = channel::<(u32, u32, Duration)>();
         let (tx, frames) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            const FRAME: Duration = Duration::from_millis(1000 / MAX_FPS as u64);
             const IDLE: Duration = Duration::from_secs(1);
             let mut renderer = PetRenderer::new(&pet);
-            for (w, h) in asked {
+            for (w, h, pace) in asked {
                 // El ritmo se lleva aquí: la ventana solo se redibuja si el cuadro cambió.
                 let asked_at = Instant::now();
                 loop {
-                    std::thread::sleep(FRAME);
+                    std::thread::sleep(pace);
                     if renderer.frame(&pet, w, h) || asked_at.elapsed() >= IDLE {
                         break;
                     }
@@ -198,6 +218,7 @@ impl PetPreview {
     }
 
     pub fn texture(&mut self, ctx: &Context, w: u32, h: u32) -> Option<TextureId> {
+        const FRAME: Duration = Duration::from_millis(1000 / MAX_FPS as u64);
         while let Ok(img) = self.frames.try_recv() {
             self.waiting = false;
             match &mut self.tex {
@@ -206,7 +227,7 @@ impl PetPreview {
             }
         }
         if !self.waiting {
-            self.waiting = self.ask.send((w, h)).is_ok();
+            self.waiting = self.ask.send((w, h, super::pace(ctx, FRAME))).is_ok();
         }
         self.tex.as_ref().map(TextureHandle::id)
     }
