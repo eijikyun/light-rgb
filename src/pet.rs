@@ -2007,7 +2007,7 @@ pub struct CachedSprite<T = RgbaImage> {
 
 /// Un cuadro sobre el fondo de la pantalla, con colores de 16 bits y en tramos (largo y color) si así
 /// ocupa menos. En el pixel art son unas pocas decenas por fila y caben animaciones largas.
-struct PanelFrame {
+pub struct PanelFrame {
     size: (u32, u32),
     pixels: Vec<u16>,
     runs: bool,
@@ -2016,7 +2016,7 @@ struct PanelFrame {
 const BACKGROUND: Rgba<u8> = Rgba([0, 0, 0, 255]);
 
 impl PanelFrame {
-    fn new(mut img: RgbaImage) -> Self {
+    pub fn new(mut img: RgbaImage) -> Self {
         for px in img.pixels_mut() {
             let mut base = BACKGROUND;
             base.blend(px);
@@ -2037,23 +2037,36 @@ impl PanelFrame {
     }
 
     fn draw(&self, img: &mut RgbaImage, x: i64, y: i64) {
-        let (w, right, bottom) = (self.size.0 as i64, img.width() as i64, img.height() as i64);
-        let mut at = 0i64;
-        let mut put = |len: u16, color: u16| {
+        let (w, right, bottom) = (self.size.0.max(1) as i64, img.width() as i64, img.height() as i64);
+        let out = img.as_chunks_mut::<4>().0;
+        // Hueco de la imagen que ocupa un trozo de fila del dibujo, sin lo que se sale.
+        let place = |at: i64, len: i64| {
             let (px, py) = (x + at % w, y + at / w);
-            at += len as i64;
-            if (0..bottom).contains(&py) {
-                let color = Rgba(from_rgb565(color));
-                for px in px.clamp(0, right)..(px + len as i64).clamp(0, right) {
-                    img.put_pixel(px as u32, py as u32, color);
-                }
-            }
+            let (from, to) = (px.clamp(0, right), (px + len).clamp(0, right));
+            ((0..bottom).contains(&py) && from < to).then(|| ((py * right + from) as usize..(py * right + to) as usize, (from - px) as usize))
         };
         if self.runs {
-            self.pixels.as_chunks::<2>().0.iter().for_each(|&[len, color]| put(len, color));
+            let mut at = 0;
+            for &[len, color] in self.pixels.as_chunks::<2>().0 {
+                if let Some((range, _)) = place(at, len as i64) {
+                    out[range].fill(from_rgb565(color));
+                }
+                at += len as i64;
+            }
         } else {
-            self.pixels.iter().for_each(|&color| put(1, color));
+            for (row, colors) in self.pixels.chunks(w as usize).enumerate() {
+                if let Some((range, skip)) = place(row as i64 * w, w) {
+                    out[range].iter_mut().zip(&colors[skip..]).for_each(|(p, c)| *p = from_rgb565(*c));
+                }
+            }
         }
+    }
+
+    /// El cuadro entero otra vez, con sus colores.
+    pub fn image(&self) -> RgbaImage {
+        let mut img = RgbaImage::new(self.size.0, self.size.1);
+        self.draw(&mut img, 0, 0);
+        img
     }
 }
 
@@ -2491,7 +2504,7 @@ impl PetRenderer {
                 return false;
             }
             if self.img.dimensions() == view {
-                self.img.pixels_mut().for_each(|p| *p = background);
+                self.img.as_chunks_mut::<4>().0.fill(background.0);
             } else {
                 self.img = RgbaImage::from_pixel(view_w, view_h, background);
             }
@@ -2580,9 +2593,24 @@ const LETTERS: [&[u8]; 10] = brush!("wa", "ku", "no", "ri", "do", "ki", "sa", "i
 const WORDS: [[usize; 4]; 4] = [[0, 1, 0, 1], [2, 3, 2, 3], [4, 5, 4, 5], [6, 7, 8, 9]];
 
 /// Una viñeta pequeña arriba, a un lado, para no tapar la cara. Las letras caen una a una y tiemblan con la canción.
+/// La tinta de una letra y, en el otro canal, la letra más un filo blanco que la separa de las líneas.
+fn with_halo(ink: &image::GrayImage) -> image::GrayAlphaImage {
+    const EDGE: i64 = 4;
+    let at = |x: i64, y: i64| ink.get_pixel_checked(x.max(0) as u32, y.max(0) as u32).map_or(0, |p| p.0[0]);
+    image::ImageBuffer::from_fn(ink.width(), ink.height(), |x, y| {
+        let (x, y) = (x as i64, y as i64);
+        let near = [(0, 0), (-EDGE, 0), (EDGE, 0), (0, -EDGE), (0, EDGE)].map(|(dx, dy)| at(x + dx, y + dy));
+        image::LumaA([near[0], near.into_iter().max().unwrap_or(0)])
+    })
+}
+
 fn draw_word(img: &mut RgbaImage, word: usize, shown: f32, hit: f32) {
-    static ART: std::sync::OnceLock<Vec<image::GrayImage>> = std::sync::OnceLock::new();
-    let art = ART.get_or_init(|| LETTERS.iter().map(|b| image::load_from_memory(b).expect("imagen incluida en el ejecutable").to_luma8()).collect());
+    static ART: std::sync::OnceLock<Vec<image::GrayAlphaImage>> = std::sync::OnceLock::new();
+    let art = ART.get_or_init(|| {
+        // Ya reducidas a lo más grande que se ven: reducirlas en cada cuadro era casi todo el gasto.
+        let load = |b: &&[u8]| image::load_from_memory(b).expect("imagen incluida en el ejecutable").to_luma8();
+        LETTERS.iter().map(load).map(|i| with_halo(&image::imageops::resize(&i, 96, 96, FilterType::Triangle))).collect()
+    });
     let (w, h) = (img.width() as f32, img.height() as f32);
     let high = (h * 0.225).min(w * 0.2);
     let wide = high * 3.3;
@@ -2606,15 +2634,17 @@ fn draw_word(img: &mut RgbaImage, word: usize, shown: f32, hit: f32) {
             if !inside(px, py, 0.0) {
                 continue;
             }
-            let frame = inside(px, py, line) && !inside(px, py, line * 2.2);
+            let within = inside(px, py, line);
+            let frame = within && !inside(px, py, line * 2.2);
             let (dx, dy) = (px - ox, py - oy);
-            let slot = dx.atan2(-dy) * 13.0;
+            let far = (dx * dx + dy * dy).sqrt() / high;
+            // Las líneas no llegan tan cerca de donde salen.
+            let slot = if far > 1.0 { dx.atan2(-dy) * 13.0 } else { 0.0 };
             let mix = (slot.floor() as i32 as u32).wrapping_mul(0x9E37_79B9).wrapping_add(turn.wrapping_mul(0x85EB_CA6B)) >> 16;
-            let far = dx.hypot(dy) / high;
             let from = 1.0 + (mix % 64) as f32 / 64.0;
             let thick = 0.05 + 0.12 * ((mix >> 6) % 16) as f32 / 16.0;
             let streak = far > from && (slot.rem_euclid(1.0) - 0.5).abs() < thick * ((far - from) * 2.0).min(1.0);
-            let v = if frame || streak && inside(px, py, line) { 0 } else { 255 };
+            let v = if frame || streak && within { 0 } else { 255 };
             img.put_pixel(x, y, Rgba([v, v, v, 255]));
         }
     }
@@ -2632,13 +2662,28 @@ fn draw_word(img: &mut RgbaImage, word: usize, shown: f32, hit: f32) {
         let cx = left + slant + step * (i as f32 + 0.5) + side * shake * 0.5;
         let cy = top + high * if i % 2 == 0 { 0.47 } else { 0.53 } + side * shake;
         let n = size.round().max(1.0) as u32;
-        let glyph = image::imageops::resize(&art[letter], n, n, FilterType::Triangle);
-        // Primero un filo blanco, que la separa de las líneas.
-        for (dx, dy, v) in [(-line, 0.0, 255), (line, 0.0, 255), (0.0, -line, 255), (0.0, line, 255), (0.0, 0.0, 0)] {
-            for (gx, gy, p) in glyph.enumerate_pixels().filter(|g| g.2.0[0] > 8) {
-                let (x, y) = (cx - size / 2.0 + gx as f32 + dx, cy - size / 2.0 + gy as f32 + dy);
-                if inside(x, y, line * 2.2) {
-                    blend_px(img, x as i32, y as i32, v, v, v, p.0[0] as f32 / 255.0);
+        let glyph = &art[letter];
+        // Se lee la letra ya reducida, mezclando los cuatro puntos más cercanos.
+        let read = |fx: f32, fy: f32| {
+            let last = glyph.width() - 1;
+            let (x, y) = (fx.clamp(0.0, last as f32), fy.clamp(0.0, last as f32));
+            let (x0, y0) = (x as u32, y as u32);
+            let (tx, ty) = (x - x0 as f32, y - y0 as f32);
+            let p = |x: u32, y: u32| glyph.get_pixel(x.min(last), y.min(last)).0.map(f32::from);
+            let (a, b, c, d) = (p(x0, y0), p(x0 + 1, y0), p(x0, y0 + 1), p(x0 + 1, y0 + 1));
+            [0, 1].map(|i| (a[i] * (1.0 - tx) + b[i] * tx) * (1.0 - ty) + (c[i] * (1.0 - tx) + d[i] * tx) * ty)
+        };
+        let step = glyph.width() as f32 / n as f32;
+        for gy in 0..n {
+            for gx in 0..n {
+                let (x, y) = (cx - size / 2.0 + gx as f32, cy - size / 2.0 + gy as f32);
+                if !inside(x, y, line * 2.2) {
+                    continue;
+                }
+                let [ink, halo] = read((gx as f32 + 0.5) * step - 0.5, (gy as f32 + 0.5) * step - 0.5);
+                if halo > 8.0 {
+                    let v = (255.0 - ink) as u8;
+                    blend_px(img, x as i32, y as i32, v, v, v, halo / 255.0);
                 }
             }
         }
@@ -2755,6 +2800,23 @@ mod tests {
         time("girar y empaquetar", 200, &mut || {
             pack_rgba(r.image(), 90, &mut packet);
         });
+        let (music, _) = playing(120.0, true);
+        let pet = PetController::new(&eyes(), music);
+        pet.tick_random_mood();
+        let mut r = PetRenderer::new(&pet);
+        r.frame(&pet, 320, 240);
+        let mut sent = 0;
+        time("cuadro bailando", 300, &mut || {
+            r.frame(&pet, 320, 240);
+            sent += pack_rgba(r.image(), 90, &mut packet) as u32;
+        });
+        time("notas", 200, &mut || draw_notes(&mut r.img, 5.3));
+        time("en jpeg", 50, &mut || {
+            let mut out = Vec::new();
+            let rgb = image::DynamicImage::ImageRgba8(r.img.clone()).to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92).encode_image(&rgb).unwrap();
+        });
+        time("vineta", 200, &mut || draw_word(&mut r.img, 0, 2.0, 0.3));
         #[cfg(windows)]
         time("mirar una tecla", 1000, &mut || _ = crate::voice::is_vk_down(0x77));
     }
