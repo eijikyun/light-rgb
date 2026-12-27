@@ -107,7 +107,7 @@ Repaso del 27 de diciembre de 2026, con la mascota bailando:
 - **Cómo medir:** el tiempo de procesador que da Windows va a saltos de 15 ms; con tareas tan cortas, la misma prueba dio 0,8 y 6 %. Hay que contar ciclos (`QueryProcessCycleTime`).
 - **JPEG, descartado:** comprimir cada cuadro cuesta unos 2 ms, casi lo mismo que se ahorraría al enviarlo, y se vería peor. No se ha probado si la pantalla lo admite.
 - **La viñeta de manga** reducía las letras en cada cuadro: de 4,5 a 0,65 ms. Un cuadro bailando, ya empaquetado, cuesta 0,17 ms.
-- **El sonido** se recoge por tandas, no cada vez que avisa Windows (100 veces por segundo): cada 80 ms para la mascota y cada 30 ms si las luces siguen la música. Escuchar gasta un 0,6 % de un núcleo con la mascota y un 1,2 % con las luces.
+- **El sonido hay que recogerlo a tiempo:** al escuchar un solo programa, Windows guarda unos 30 ms aunque se le pida más. Recogerlo cada 80 ms parecía gastar la mitad, pero perdía el 62 % del sonido y la mascota bailaba a cámara lenta. Se recoge cada 12 ms y llega el 100 %. Escuchar gasta un 1,4 % de un núcleo. Tras tocar esto hay que pasar `no_pierde_el_compas`, con música puesta.
 - **La ventana:** la interfaz ocupa unos 16 MB y 0,4 ms por cuadro. El resto de la memoria es del controlador gráfico y se devuelve al cerrarla. Sus animaciones van más despacio desde otro programa y casi se paran si está tapada.
 - **Vista previa de los GIF:** los cuadros se guardan reducidos a 16 bits y en tramos; antes, uno largo podía ocupar más de 50 MB.
 - **Memoria sin soltar al cerrar la ventana:** si el archivo del programa no estaba en ese momento (al compilar o actualizar), el relevo fallaba, no se repetía y quedaban unos 200 MB ocupados. Ahora espera a que vuelva y lo reintenta.

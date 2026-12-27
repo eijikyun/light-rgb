@@ -564,7 +564,6 @@ mod windows_audio {
     impl Watch {
         pub fn look(&mut self, shared: &Arc<Shared>) {
             let [lights, pet, rain] = *shared.needs.lock().unwrap();
-            program_audio::QUICK.store(lights, Ordering::Relaxed);
             let found = if lights || pet { self.playing() } else { None };
             let speakers = || cpal::default_host().default_output_device().and_then(|d| d.name().ok()).map(Source::Speakers);
             let source = found.as_ref().and_then(|(_, pid)| pid.map(Source::Program).or_else(speakers));
@@ -713,11 +712,12 @@ mod program_audio {
     use std::time::Duration;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
     use windows::core::{HRESULT, IUnknown, Interface, Ref, Result, implement};
 
     pub const RATE: u32 = 48_000;
-    /// Las luces enseñan el sonido según llega; la mascota calcula cuándo cae el golpe y le da igual recibirlo a tandas.
-    pub static QUICK: AtomicBool = AtomicBool::new(false);
+    /// Windows solo guarda unos 30 ms: recogerlo más tarde pierde sonido, y entonces la canción parece más lenta.
+    const PAUSE: Duration = Duration::from_millis(12);
     const CONVERT: u32 = 0x8000_0000; // AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
     const FLOAT: u16 = 3; // WAVE_FORMAT_IEEE_FLOAT
     const VT_BLOB: u16 = 65;
@@ -787,10 +787,11 @@ mod program_audio {
             let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | CONVERT;
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 5_000_000, 0, &format, None)?;
             let capture: IAudioCaptureClient = client.GetService()?;
+            // Con el procesador ocupado por un juego también hay que llegar a tiempo.
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             client.Start()?;
             while !stop.load(Ordering::Relaxed) {
-                // Windows avisa 100 veces por segundo; recogerlo por tandas despierta al procesador mucho menos.
-                std::thread::sleep(Duration::from_millis(if QUICK.load(Ordering::Relaxed) { 30 } else { 80 }));
+                std::thread::sleep(PAUSE);
                 while capture.GetNextPacketSize()? > 0 {
                     let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                     capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
@@ -948,6 +949,28 @@ pub mod tests {
             }
             std::thread::sleep(Duration::from_secs(6));
         });
+    }
+
+    /// `cargo test --release no_pierde_el_compas -- --ignored --nocapture`, solo con música puesta: el ritmo del
+    /// programa tiene que ser el mismo que el de los altavoces, y no puede faltar sonido.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "escucha lo que suena en este PC"]
+    fn no_pierde_el_compas() {
+        let l = Listener::new(true);
+        l.need(Need::Pet, true);
+        l.need(Need::Rain, true);
+        let read = |slot: &Slot| slot.lock().unwrap().as_ref().map(|h| (h.ear.count as f32 / h.ear.hops(), h.ear.bpm(), h.ear.sound(h.at.elapsed().as_secs_f32(), 0.0).beat));
+        std::thread::sleep(Duration::from_secs(3));
+        let (start, first) = (Instant::now(), read(&l.shared.heard).expect("pon música").0);
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_secs(4));
+            let (a, b) = (read(&l.shared.heard).unwrap(), read(&l.shared.around).unwrap());
+            let off = (a.2 - b.2 + 0.5).rem_euclid(1.0) - 0.5;
+            let kept = (a.0 - first) / start.elapsed().as_secs_f32();
+            eprintln!("llega el {:.1} %, programa {:.1} bpm, altavoces {:.1} bpm, desfase {:.0} ms", kept * 100.0, a.1, b.1, off * 60_000.0 / b.1 as f64);
+            assert!(kept > 0.985, "se pierde sonido");
+        }
     }
 
     /// Lo que cuesta mirar el reproductor, que se hace cada segundo y medio.
