@@ -7,12 +7,12 @@ use super::images::texture_options;
 use super::theme::*;
 use super::widgets::*;
 use crate::rgb::keyboard::{self, KEY_HEIGHT, STRIP_COLORS, Strips};
-use crate::rgb::{CustomEffect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, default_white, White, effects::{self, Part}};
+use crate::rgb::{CustomEffect, Detect, MAX_COLORS, Motion, Paint, RgbApplyParams, RgbDeviceInfo, RgbEffect, default_white, White, effects::{self, Part}};
 use eframe::egui::{
     self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, TextureId, Ui, Vec2,
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::TAU;
 use std::time::Duration;
 
@@ -52,7 +52,7 @@ macro_rules! icon {
 }
 
 /// Efecto, nombre e icono.
-const EFFECTS: [(RgbEffect, &str, &str); 18] = [
+const EFFECTS: [(RgbEffect, &str, &str); 17] = [
     (RgbEffect::Static, "Estático", icon!("estatico")),
     (RgbEffect::Breathing, "Pulso", icon!("pulso")),
     (RgbEffect::Heartbeat, "Latido", icon!("latido")),
@@ -69,7 +69,6 @@ const EFFECTS: [(RgbEffect, &str, &str); 18] = [
     (RgbEffect::Fire, "Fuego", icon!("fuego")),
     (RgbEffect::Aurora, "Aurora", icon!("aurora")),
     (RgbEffect::Storm, "Tormenta", icon!("tormenta")),
-    (RgbEffect::Screen, "Pantalla", icon!("pantalla")),
     (RgbEffect::Off, "Apagar", icon!("apagar")),
 ];
 /// Lo que saben hacer las tiras de los costados del teclado.
@@ -130,6 +129,14 @@ pub struct RgbState {
     pub(super) closeup: bool,
     zoom: f32,
     screen: effects::Sectors,
+    /// Las luces que siguen la pantalla están ahora con la música.
+    dancing: Option<RgbApplyParams>,
+    /// Lo que reconoce el modo pantalla.
+    pub detect: Detect,
+    /// Aparatos que no siguen la pantalla aunque se ponga en todos.
+    pub(super) out: BTreeSet<String>,
+    /// Estilo al que se vuelve al quitar el modo pantalla.
+    style: RgbEffect,
     textures: Option<(TextureHandle, TextureHandle)>,
 }
 
@@ -172,6 +179,10 @@ impl RgbState {
             closeup: false,
             zoom: 1.0,
             screen: effects::sample_screen(0.0),
+            dancing: None,
+            detect: Detect::default(),
+            out: BTreeSet::new(),
+            style: RgbEffect::Static,
             textures: None,
         }
     }
@@ -274,8 +285,15 @@ impl RgbState {
 
     /// Pone en los controles lo que tiene aplicado el dispositivo elegido.
     fn load_state(&mut self) {
-        // Global enseña lo del primer aparato encendido.
-        let found = if self.target == ALL {
+        let follows = |d: &&RgbDeviceInfo| self.states.get(&d.id).is_some_and(|s| s.effect == RgbEffect::Screen);
+        let screen = self.devices.iter().find(follows).filter(|_| self.target == ALL);
+        if screen.is_some() {
+            self.out = self.devices.iter().filter(|d| !follows(d)).map(|d| d.id.clone()).collect();
+        }
+        // Global enseña el modo pantalla si alguno lo sigue; si no, lo del primer aparato encendido.
+        let found = if let Some(d) = screen {
+            self.states.get(&d.id)
+        } else if self.target == ALL {
             let mut all = self.devices.iter().filter_map(|d| self.states.get(&d.id));
             all.clone().find(|s| s.effect != RgbEffect::Off).or_else(|| all.next())
         } else {
@@ -289,8 +307,50 @@ impl RgbState {
         if self.edit.effect == RgbEffect::Off || self.edit.color() == [0; 3] {
             self.edit.set_color(color);
         }
+        if self.edit.effect != RgbEffect::Screen {
+            self.style = self.edit.effect;
+        }
         self.hex = to_hex(self.edit.color());
         self.hex2 = to_hex(self.edit.color2);
+    }
+
+    /// Pone o quita el modo pantalla, recordando el estilo que había.
+    fn set_screen(&mut self, on: bool) {
+        if on {
+            self.style = self.edit.effect;
+            self.edit.effect = RgbEffect::Screen;
+        } else {
+            let lost = matches!(self.style, RgbEffect::Screen | RgbEffect::Custom) && self.edit.custom.is_none();
+            self.edit.effect = if lost { RgbEffect::Static } else { self.style };
+        }
+    }
+
+    /// Lo que se quedan los aparatos excluidos: lo suyo o, si estaban siguiendo la pantalla, el estilo de antes.
+    fn left_out(&self, id: &str) -> RgbApplyParams {
+        let own = self.states.get(id).filter(|s| s.effect != RgbEffect::Screen);
+        own.cloned().unwrap_or_else(|| {
+            let effect = if self.style == RgbEffect::Screen { RgbEffect::Static } else { self.style };
+            RgbApplyParams { effect, ..self.edit.clone() }
+        })
+    }
+
+    /// Lo que enseña la vista previa en esa clase de aparato.
+    fn look(&self, part: Part) -> &RgbApplyParams {
+        if self.edit.effect != RgbEffect::Screen {
+            return &self.edit;
+        }
+        let of_part = |id: &str| match kind(id).0 {
+            svg::RAM => part == Part::Ram,
+            svg::KEYBOARD => part == Part::Key,
+            _ => part == Part::Fan,
+        };
+        if self.target == ALL
+            && let Some(id) = self.out.iter().find(|id| of_part(id))
+            && let Some(own) = self.states.get(id).filter(|s| s.effect != RgbEffect::Screen)
+        {
+            return own;
+        }
+        self.dancing.as_ref().unwrap_or(&self.edit)
     }
 
     pub(super) fn parts(&self) -> Parts {
@@ -322,13 +382,14 @@ impl RgbState {
 
     /// Color puro e intensidad de un punto en el instante `t`.
     pub(super) fn led(&self, t: f64, part: Part, unit: usize, ring: f32) -> (Color32, f32) {
-        if self.edit.effect == RgbEffect::Off {
+        let look = self.look(part);
+        if look.effect == RgbEffect::Off {
             return (Color32::from_rgb(40, 46, 58), 0.0);
         }
-        let c = effects::color(&self.edit, &self.screen, part, unit, ring, t);
+        let c = effects::color(look, &self.screen, part, unit, ring, t);
         let peak = c.iter().copied().fold(0.0, f32::max);
         let [r, g, b] = c.map(|v| (v / peak.max(0.001) * 255.0) as u8);
-        (Color32::from_rgb(r, g, b), peak * (self.edit.brightness as f32 / 100.0).max(0.08))
+        (Color32::from_rgb(r, g, b), peak * (look.brightness as f32 / 100.0).max(0.08))
     }
 }
 
@@ -362,7 +423,7 @@ impl RgbState {
     fn paint_ram(&self, p: &Painter, tex: TextureId, r: Rect, idx: usize, selected: bool, t: f64) {
         let fade = if selected { 1.0 } else { 0.42 };
         let bar = 0.142;
-        if selected && self.edit.effect != RgbEffect::Off {
+        if selected && self.look(Part::Ram).effect != RgbEffect::Off {
             for i in 0..12 {
                 let x = (i as f32 + 0.5) / 12.0;
                 let (c, k) = self.led(t, Part::Ram, idx, x);
@@ -386,7 +447,7 @@ impl RgbState {
             [(at(x, top(x)), pos2(x, top(x)), c), (at(x, bar), pos2(x, bar), c)]
         }));
         p.add(mul);
-        if selected && self.edit.effect != RgbEffect::Off {
+        if selected && self.look(Part::Ram).effect != RgbEffect::Off {
             let uv = egui::epaint::WHITE_UV;
             let add = strip(Mesh::default(), cols().map(|x| {
                 let (c, k) = self.led(t, Part::Ram, idx, x);
@@ -447,7 +508,7 @@ impl RgbState {
         });
         let [r, g, b] = main.map(|v| (v / level.max(0.001)) as u8);
         let main = Color32::from_rgb(r, g, b);
-        let on = self.edit.effect != RgbEffect::Off;
+        let on = self.look(Part::Fan).effect != RgbEffect::Off;
         if on {
             radial_glow(p, center, Vec2::splat(size * 0.72), light(main, 0.3 * level));
         }
@@ -590,15 +651,28 @@ impl App {
         if parse_hex(&rgb.hex).is_none() {
             return self.say("Código HEX inválido (usa formato #RRGGBB).");
         }
-        let ids = rgb.included();
+        let mut ids = rgb.included();
         if ids.is_empty() {
             return self.say("No hay dispositivos RGB seleccionados.");
+        }
+        let mut rest = Vec::new();
+        if rgb.target == ALL && rgb.edit.effect == RgbEffect::Screen {
+            (rest, ids) = ids.into_iter().partition(|id| rgb.out.contains(id));
+            if ids.is_empty() {
+                return self.say("Deja al menos un dispositivo siguiendo la pantalla.");
+            }
+            // Los que ya tenían su estilo se quedan como están.
+            rest.retain(|id| rgb.states.get(id).is_none_or(|s| s.effect == RgbEffect::Screen));
         }
         let params = RgbApplyParams {
             zone: (rgb.target != ALL && ids.len() == 1 && !rgb.zone.is_empty()).then(|| rgb.zone.clone()),
             ..rgb.edit.clone()
         };
         let note = if rgb.edit.effect == RgbEffect::Off { "Apagado".into() } else { rgb.hex.clone() };
+        for id in rest {
+            let own = RgbApplyParams { zone: None, ..rgb.left_out(&id) };
+            self.backend.apply_rgb(vec![id], own, note.clone());
+        }
         self.backend.apply_rgb(ids, params, note);
     }
 
@@ -639,7 +713,10 @@ impl App {
 
         let t = ui.input(|i| i.time);
         if self.rgb.edit.effect == RgbEffect::Screen {
-            self.rgb.screen = self.backend.rgb_screen().unwrap_or_else(|| effects::sample_screen(t));
+            let music;
+            (self.rgb.screen, music) = self.backend.rgb_screen().unwrap_or_else(|| (effects::sample_screen(t), false));
+            let edit = &self.rgb.edit;
+            self.rgb.dancing = music.then(|| RgbApplyParams { effect: RgbEffect::Music, custom: None, ..edit.clone() });
         }
         let p = ui.painter().with_clip_rect(area.expand2(vec2(20.0, 54.0)));
         let view = Rect::from_min_max(area.min, area.max - vec2(0.0, 44.0));
@@ -772,8 +849,19 @@ impl App {
             });
         }
 
-        ui.add_space(6.0);
-        field_label(ui, "Efecto de iluminación");
+        ui.add_space(8.0);
+        let mut on = self.rgb.edit.effect == RgbEffect::Screen;
+        let detail = "Las luces siguen lo que se ve en tu pantalla, los juegos y la música.";
+        if switch_row(ui, &mut on, icon!("pantalla"), "Modo pantalla", detail, true) {
+            self.rgb.set_screen(on);
+        }
+        if on {
+            ui.add_space(4.0);
+            self.screen_mode(ui);
+        }
+
+        ui.add_space(8.0);
+        field_label(ui, if on { "O elige un estilo" } else { "Estilos" });
         for row in EFFECTS.chunks(3) {
             ui.horizontal(|ui| {
                 for (effect, label, icon) in row {
@@ -785,10 +873,6 @@ impl App {
         }
 
         ui.add_space(6.0);
-        if self.rgb.edit.effect == RgbEffect::Screen {
-            note(ui, "Las luces siguen los colores de tu pantalla principal, también en los juegos. La velocidad marca lo rápido que cambian.");
-            ui.add_space(6.0);
-        }
         self.custom_effects(ui);
         let effect = self.rgb.edit.effect;
         if effect.uses_color() {
@@ -833,6 +917,51 @@ impl App {
                 }
             }
         }
+    }
+}
+
+impl App {
+    /// Lo que se puede elegir con el modo pantalla puesto.
+    fn screen_mode(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if self.rgb.target == ALL && self.rgb.devices.len() > 1 {
+                field_label(ui, "Dispositivos que la siguen");
+                let list: Vec<_> = self.rgb.devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
+                for (id, name) in list {
+                    let mut on = !self.rgb.out.contains(&id);
+                    let stays = self.rgb.left_out(&id).effect;
+                    let detail = match EFFECTS.iter().find(|e| e.0 == stays) {
+                        _ if on => String::new(),
+                        Some((RgbEffect::Off, ..)) => "Se queda apagado".into(),
+                        Some((_, style, _)) => format!("Se queda en {style}"),
+                        None => "Se queda con tu efecto".into(),
+                    };
+                    if switch_row(ui, &mut on, kind(&id).0, &name, &detail, false) {
+                        if on { self.rgb.out.remove(&id) } else { self.rgb.out.insert(id) };
+                    }
+                }
+                ui.add_space(8.0);
+            }
+            let mut d = self.rgb.detect;
+            field_label(ui, "Efectos en juegos");
+            switch_row(ui, &mut d.sirens, icon!("alterno"), "Sirenas", "Rojo y azul cuando sale la policía", false);
+            switch_row(ui, &mut d.lightning, icon!("tormenta"), "Rayos", "Un destello en las tormentas", false);
+            switch_row(ui, &mut d.rain, icon!("lluvia"), "Lluvia (en pruebas)", "Gotas azules si se ve y se oye llover", false);
+            ui.add_space(8.0);
+            field_label(ui, "Música");
+            let playing = self.backend.music.track().filter(|_| self.rgb.detect.music);
+            let detail = match playing {
+                Some(t) if t.artist.is_empty() => format!("Sonando: {}", t.title),
+                Some(t) => format!("Sonando: {} · {}", t.title, t.artist),
+                None => "Si suena un reproductor, las luces van con la música. En un juego manda la pantalla.".into(),
+            };
+            switch_row(ui, &mut d.music, icon!("musica"), "Detección musical", &detail, false);
+            if d != self.rgb.detect {
+                self.rgb.detect = d;
+                self.backend.set_rgb_detect(d);
+            }
+        });
     }
 }
 

@@ -131,6 +131,7 @@ impl App {
         app.rgb.states = profile.rgb;
         app.rgb.customs = profile.rgb_effects;
         app.rgb.fans = profile.ui.fans;
+        app.rgb.detect = profile.rgb_detect;
         app.rgb.white = profile.rgb_white;
         app.rgb.strips = profile.keyboard_strips;
         if let Some((file, fit)) = profile.keyboard_picture {

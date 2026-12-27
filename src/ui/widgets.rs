@@ -378,16 +378,56 @@ pub fn mini_switch(ui: &mut Ui, id: egui::Id, on: &mut bool, label: &str, center
         *on = !*on;
     }
     resp.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, label));
-    let t = ui.ctx().animate_bool(id, *on);
-    let p = ui.painter();
-    p.rect_filled(rect, 7.5, WELL);
-    gradient_rect(p, rect, 7.5, |x| alpha(brand(x), t * 0.85));
-    let hot = resp.hovered() || resp.has_focus();
-    p.rect_stroke(rect, 7.5, Stroke::new(1.0, if hot { CYAN } else { BORDER_STRONG }), StrokeKind::Inside);
-    p.circle_filled(pos2(egui::lerp(rect.left() + 7.5..=rect.right() - 7.5, t), center.y), 4.5, mix(MUTED, Color32::WHITE, t));
+    paint_switch(ui, id, rect, *on, resp.hovered() || resp.has_focus());
     let clicked = resp.clicked();
     resp.on_hover_text(if *on { "Encendida: sale sola" } else { "Apagada: no sale sola" });
     clicked
+}
+
+fn paint_switch(ui: &Ui, id: egui::Id, rect: Rect, on: bool, hot: bool) {
+    let t = ui.ctx().animate_bool(id, on);
+    let (p, half) = (ui.painter(), rect.height() / 2.0);
+    p.rect_filled(rect, half, WELL);
+    gradient_rect(p, rect, half, |x| alpha(brand(x), t * 0.85));
+    p.rect_stroke(rect, half, Stroke::new(1.0, if hot { CYAN } else { BORDER_STRONG }), StrokeKind::Inside);
+    let x = egui::lerp(rect.left() + half..=rect.right() - half, t);
+    p.circle_filled(pos2(x, rect.center().y), half * 0.6, mix(MUTED, Color32::WHITE, t));
+}
+
+/// Fila entera que se enciende y se apaga: icono, nombre, detalle y el interruptor a la derecha. Con `big` es la
+/// tarjeta de un modo. El detalle ocupa las líneas que necesite.
+pub fn switch_row(ui: &mut Ui, on: &mut bool, icon: &str, name: &str, detail: &str, big: bool) -> bool {
+    let width = ui.available_width();
+    let (pad, side, title) = if big { (14.0, 34.0, 15.0) } else { (8.0, 18.0, 13.0) };
+    let left = if big { pad + side + 14.0 } else { pad + side + 10.0 };
+    let pill = if big { vec2(44.0, 24.0) } else { vec2(28.0, 15.0) };
+    let room = width - left - pill.x - pad * 2.0;
+    let name_text = elided(ui.painter(), name, semibold(title), TEXT, room);
+    let detail_text = ui.painter().layout(detail.into(), FontId::proportional(11.5), MUTED, room);
+    let below = if detail.is_empty() { 0.0 } else { detail_text.size().y + 3.0 };
+    let text = name_text.size().y + below;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, (text + pad * 2.0).max(side + pad * 2.0)), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, name));
+    let hot = resp.hovered() || resp.has_focus();
+    let p = ui.painter();
+    if big {
+        tile_background(p, rect, &resp, *on);
+    } else if hot {
+        p.rect_filled(rect, RADIUS, SURFACE_HOVER);
+    }
+    let at = Rect::from_center_size(pos2(rect.left() + pad + side / 2.0, rect.center().y), Vec2::splat(side));
+    super::svg::paint(p, at, icon, if *on { CYAN } else { MUTED });
+    let top = pos2(rect.left() + left, rect.center().y - text / 2.0);
+    let step = name_text.size().y + 3.0;
+    p.galley(top, name_text, TEXT);
+    p.galley(top + vec2(0.0, step), detail_text, MUTED);
+    let center = pos2(rect.right() - pad - pill.x / 2.0, rect.center().y);
+    paint_switch(ui, resp.id, Rect::from_center_size(center, pill), *on, hot);
+    resp.changed()
 }
 
 /// Reparte el ancho disponible en dos columnas iguales.

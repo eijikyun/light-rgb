@@ -7,6 +7,7 @@ use crate::media::MonitorInfo;
 use crate::protocol::{DeviceInfo, FitMode, ImageTransform, prepare_image_for_panel};
 use crate::rgb::{RgbApplyParams, RgbDeviceInfo, RgbEffect};
 use crate::vdd::VddStatus;
+use eframe::egui::accesskit::Role;
 use eframe::egui::{Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -172,6 +173,17 @@ fn capturas_rgb() {
     click(&mut h, "Global");
     assert_eq!(h.state().rgb.target, "all");
     shot(&mut h, "rgb-global");
+    click(&mut h, "Modo pantalla");
+    assert!(h.state().rgb.edit.effect == crate::rgb::RgbEffect::Screen);
+    let first = h.state().rgb.devices[0].clone();
+    h.get_by_role_and_label(Role::Switch, &first.name).click();
+    h.run_steps(3);
+    assert!(h.state().rgb.out.contains(&first.id));
+    click(&mut h, "Sirenas");
+    assert!(!h.state().backend.profile().rgb_detect.sirens);
+    shot(&mut h, "rgb-pantalla");
+    click(&mut h, "Modo pantalla");
+    assert!(h.state().rgb.edit.effect != crate::rgb::RgbEffect::Screen);
 }
 
 #[test]
@@ -244,7 +256,7 @@ fn captura_pantalla_del_teclado() {
 #[test]
 fn capturas_efecto_personalizado() {
     let _gpu = gpu();
-    let (mut h, _tx) = open([1180.0, 1750.0], true);
+    let (mut h, _tx) = open([1180.0, 1860.0], true);
     h.state_mut().open_view(View::Rgb);
     h.state_mut().rgb.select("msi:0db0:0076");
     h.run_steps(3);
@@ -277,7 +289,7 @@ fn drag(h: &mut Harness<'_, App>, from: egui::Pos2, to: egui::Pos2) {
 #[test]
 fn capturas_lienzo() {
     let _gpu = gpu();
-    let (mut h, _tx) = open([1180.0, 1750.0], true);
+    let (mut h, _tx) = open([1180.0, 1860.0], true);
     h.state_mut().open_view(View::Rgb);
     click(&mut h, "Global");
     click(&mut h, "Crear efecto");
@@ -306,7 +318,7 @@ fn capturas_lienzo() {
     click(&mut h, "Limpiar todo");
     click(&mut h, "Degradado");
     // De arriba abajo por el centro y luego de lado a lado: alcanza todos los ventiladores.
-    for y in [0.3, 0.5, 0.7, 0.9].map(|k| area.top() + area.height() * k) {
+    for y in [0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.9].map(|k| area.top() + area.height() * k) {
         let (a, b) = ram(y);
         drag(&mut h, a, b);
     }
