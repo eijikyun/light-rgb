@@ -139,6 +139,8 @@ Repaso del 27 de diciembre de 2026, con la mascota bailando:
 - **El sonido** se toma solo del programa que pone la música (captura de un proceso, de Windows 10 2004 en adelante), así que Discord o un juego no estropean el ritmo. Medido: con música en Brave, los demás programas dan silencio absoluto. Un navegador pone todas sus pestañas en el mismo proceso: esas no se pueden separar. Si no se sabe qué programa es, se escucha la mezcla de los altavoces; la lluvia siempre usa esa mezcla. No se usa el micrófono y nada se guarda ni se envía.
 - **Ritmo:** se marcan los sonidos que aparecen de golpe y se busca cada cuánto se repiten, entre 65 y 190 por minuto. Lo que costó:
   - Midiendo solo los últimos 8 s, el ritmo saltaba entre 81, 101, 121 y 152 con una canción de 101. Se suman los resultados anteriores y el ritmo que ya se sigue se queda mientras otro no encaje un 25 % mejor.
+  - **Canciones rápidas:** probado con una de 179 golpes por minuto y otra de 155, empezando en unos 40 momentos distintos. Antes se atascaba en 120, por preferir ese ritmo. Ahora se comparan también compases enteros (hasta 14 s de memoria), entre 85 y 185 no se prefiere ninguno, y se cuenta el doble si los golpes de en medio son igual de fuertes. Al cambiar de canción se empieza de cero.
+  - Para afinarlo, `graba_golpes` guarda la curva de golpes de lo que suena (no el sonido) y `repite_golpes` la repite desde varios momentos.
   - Los graves se comparan aparte. Mezclado todo, un bombo que cae donde antes hubo un platillo parecía el mismo golpe.
   - Con golpes sintéticos de 84 a 174 por minuto, el error es de menos de 45 ms. A veces cuenta uno de cada dos: sigue yendo a compás.
   - Tarda unos 5 s en encontrar el ritmo de una canción nueva.

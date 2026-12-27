@@ -11,11 +11,13 @@ pub const BANDS: usize = 12;
 /// Muestras de cada análisis y las que se avanza entre dos.
 const WINDOW: usize = 1024;
 const HOP: usize = 512;
-/// Análisis que se recuerdan para buscar el ritmo: unos 8 segundos.
-const MEMORY: usize = 768;
+/// Análisis que se recuerdan para buscar el ritmo: unos 14 segundos.
+const MEMORY: usize = 1280;
 /// Ritmos que se buscan, en golpes por minuto.
 const SLOWEST: f32 = 65.0;
 const FASTEST: f32 = 190.0;
+/// Tope de las canciones en las que todos los golpes suenan igual de fuertes.
+const FASTEST_CLEAR: f32 = 250.0;
 /// Cada cuánto se mira el reproductor.
 const LOOK: Duration = Duration::from_millis(1500);
 
@@ -160,6 +162,8 @@ pub struct Ear {
     sure: f32,
     /// Lo bien que encaja cada ritmo, sumando lo de hace un rato: un compás raro no lo cambia.
     fits: Vec<f32>,
+    /// Lo fuertes que son los golpes de en medio, sumando lo de hace un rato.
+    middle: f32,
     /// Media y varianza de la energía en las franjas del siseo, y desde cuándo es continua.
     steady: [(f32, f32); BANDS],
     peaky: f32,
@@ -191,6 +195,7 @@ impl Ear {
             anchor: (0.0, 0.0),
             sure: 0.0,
             fits: Vec::new(),
+            middle: 0.0,
             steady: [(0.0, 0.0); BANDS],
             peaky: 100.0,
             hiss_for: 0,
@@ -254,6 +259,11 @@ impl Ear {
             low += if i < self.edges[3] { new } else { 0.0 };
             self.last[i] = v;
         }
+        self.push(onset, low);
+    }
+
+    fn push(&mut self, onset: f32, low: f32) {
+        let hops = self.hops();
         if self.onsets.len() == MEMORY {
             self.onsets.remove(0);
             self.lows.remove(0);
@@ -283,6 +293,8 @@ impl Ear {
                     (list[i] - (sum[b] - sum[a]) / (b - a) as f32).max(0.0)
                 })
                 .collect();
+            // Un poco suavizado: si no, un ritmo que cae entre dos análisis parece encajar peor.
+            let clear: Vec<f32> = (0..n).map(|i| 0.25 * clear[i.saturating_sub(1)] + 0.5 * clear[i] + 0.25 * clear[(i + 1).min(n - 1)]).collect();
             let whole = clear.iter().map(|v| v * v).sum::<f32>();
             (clear, whole)
         };
@@ -308,21 +320,40 @@ impl Ear {
         let (from, to) = (hops * 60.0 / FASTEST, hops * 60.0 / SLOWEST);
         let steps = ((to - from) / 0.5) as usize;
         let score = |lag: f32| {
-            // El doble y el cuádruple también se repiten; se prefiere un ritmo cercano a 120.
-            let octaves = (hops * 60.0 / lag / 120.0).log2();
-            (alike(lag) + 0.6 * alike(lag * 2.0) + 0.4 * alike(lag * 4.0)) * (-0.5 * (octaves / 0.7).powi(2)).exp()
+            // Los compases enteros se repiten más que nada, y descartan los ritmos cruzados (tres contra cuatro).
+            let bpm = hops * 60.0 / lag;
+            // Entre 85 y 185 no se prefiere ninguno; fuera es más raro.
+            let octaves = (bpm / bpm.clamp(85.0, 185.0)).log2();
+            let (mut sum, mut all) = (alike(lag), 1.0);
+            for (times, weight) in [(2.0, 0.7), (4.0, 0.8), (8.0, 0.8)] {
+                if lag * times < n as f32 * 0.7 {
+                    sum += weight * alike(lag * times);
+                    all += weight;
+                }
+            }
+            sum / all * (-0.5 * (octaves / 0.4).powi(2)).exp()
         };
         let scores: Vec<f32> = (0..=steps).map(|i| score(from + i as f32 * 0.5)).collect();
         self.fits.resize(steps + 1, 0.0);
-        self.fits.iter_mut().zip(&scores).for_each(|(f, s)| *f = *f * 0.9 + s);
+        self.fits.iter_mut().zip(&scores).for_each(|(f, s)| *f = *f * 0.94 + s);
         let near = |lag: f32| {
             let i = ((lag - from) / 0.5).round() as usize;
             (i.saturating_sub(2)..(i + 3).min(steps + 1)).max_by(|a, b| self.fits[*a].total_cmp(&self.fits[*b]))
         };
         let Some(best) = (0..=steps).max_by(|a, b| self.fits[*a].total_cmp(&self.fits[*b])) else { return };
         // El ritmo que ya se sigue se queda mientras otro no encaje bastante mejor.
-        let kept = near(self.period).filter(|i| self.anchor.0 > 0.0 && self.fits[*i] * 1.25 > self.fits[best]);
+        let followed = if self.period < from { self.period * 2.0 } else { self.period };
+        let kept = near(followed).filter(|i| self.anchor.0 > 0.0 && self.fits[*i] * 1.12 > self.fits[best]);
         let rough = from + kept.unwrap_or(best) as f32 * 0.5;
+        // Una canción muy rápida (mucho Vocaloid pasa de 200) también encaja contando uno de cada dos golpes. Si los de
+        // en medio son casi igual de fuertes, es la rápida.
+        let half = rough / 2.0;
+        let fast = (self.period / half - 1.0).abs() < 0.04 && self.anchor.0 > 0.0;
+        let middle = (-2..=2).map(|i| alike(half + i as f32 * 0.25)).fold(0.0, f32::max) / alike(rough).max(1e-3);
+        // Hace falta que dure: en una canción normal, un trozo suelto también lo parece.
+        self.middle += (middle.min(1.2) - self.middle) * if self.middle > 0.0 { 0.2 } else { 1.0 };
+        let allowed = (hops * 60.0 / FASTEST_CLEAR..hops * 60.0 / 140.0).contains(&half);
+        let rough = if allowed && self.middle > if fast { 0.75 } else { 0.9 } + if half < hops * 60.0 / 200.0 { 0.05 } else { 0.0 } { half } else { rough };
         let fine = (-6..=6).map(|i| rough + i as f32 * 0.08).map(|l| (alike(l) + alike(l * 2.0) + 2.0 * alike(l * 4.0), l));
         let period = fine.max_by(|a, b| a.0.total_cmp(&b.0)).map_or(rough, |b| b.1);
         let sure = (1.6 * alike(period).max(alike(period * 2.0))).clamp(0.0, 1.0);
@@ -574,6 +605,10 @@ mod windows_audio {
             {
                 let mut now = shared.track.lock().unwrap();
                 if *now != track {
+                    // Otra canción: el ritmo de la anterior solo estorba.
+                    if let Some(h) = shared.heard.lock().unwrap().as_mut() {
+                        h.ear = Ear::new(h.ear.rate as u32);
+                    }
                     *now = track;
                 }
             }
@@ -860,6 +895,32 @@ pub mod tests {
     }
 
     #[test]
+    fn sigue_canciones_muy_rapidas_sin_acelerar_las_demas() {
+        let mut bad = Vec::new();
+        for bpm in [84.0, 94.0, 100.0, 110.0, 120.0, 128.0, 150.0, 174.0, 190.0, 200.0, 212.0, 225.0] {
+            // Bombo en todos los golpes, y bombo y caja alternos, como en el rock.
+            let plain = song(bpm, 14.0, 0.1);
+            let (mut seed, each) = (3, 60.0 / bpm);
+            let rock: Vec<f32> = (song(bpm / 2.0, 14.0, 0.1).iter().enumerate())
+                .map(|(i, v)| {
+                    let since = (i as f32 / 48_000.0 - 0.1 - each).rem_euclid(each * 2.0);
+                    v + ((TAU * 190.0 * since).sin() * 0.3 + random(&mut seed) * 0.35) * (-since * 22.0).exp()
+                })
+                .collect();
+            for (name, sound) in [("bombo", plain), ("rock", rock)] {
+                let ratio = heard(&sound).bpm() / bpm;
+                let got = ratio * bpm;
+                // Con bombo y caja alternos o por encima de 200, contar uno de cada dos también es ir a compás.
+                let half = (name == "rock" && bpm > 140.0 || bpm > 200.0) && (ratio * 2.0 - 1.0).abs() < 0.02;
+                if (ratio - 1.0).abs() > 0.02 && !half {
+                    bad.push(format!("{name} {bpm}: {got:.1}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
     fn los_graves_marcan_el_golpe() {
         let mut ear = Ear::new(48_000);
         let (mut hit, mut rest) = (0.0f32, 1.0f32);
@@ -951,6 +1012,46 @@ pub mod tests {
         });
     }
 
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "graba la curva de golpes"]
+    fn graba_golpes() {
+        let l = Listener::new(true);
+        l.need(Need::Rain, true);
+        let (mut out, mut seen) = (String::new(), 0u64);
+        for i in 0..std::env::var("SEG").unwrap().parse::<u32>().unwrap() {
+            std::thread::sleep(Duration::from_secs(1));
+            if let Some(h) = l.shared.around.lock().unwrap().as_ref() {
+                let new = (h.ear.count - seen).min(h.ear.onsets.len() as u64) as usize;
+                seen = h.ear.count;
+                let from = h.ear.onsets.len() - new;
+                h.ear.onsets[from..].iter().zip(&h.ear.lows[from..]).for_each(|(a, b)| out += &format!("{a:.3} {b:.3}\n"));
+            }
+            if i % 10 == 9 {
+                std::fs::write(std::env::var("SALIDA").unwrap(), &out).unwrap();
+            }
+        }
+    }
+
+    /// Repite curvas guardadas empezando en varios momentos, y enseña el ritmo cada 3 s.
+    #[test]
+    #[ignore = "necesita curvas guardadas"]
+    fn repite_golpes() {
+        let text = std::fs::read_to_string(std::env::var("ENTRADA").unwrap()).unwrap();
+        let all: Vec<(f32, f32)> = text.lines().filter_map(|l| l.split_once(' ')).map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).collect();
+        for start in (0..all.len().saturating_sub(1500)).step_by(700) {
+            let mut ear = Ear::new(48_000);
+            let mut line = String::new();
+            for (i, (a, b)) in all[start..].iter().take(3400).enumerate() {
+                ear.push(*a, *b);
+                if i % 281 == 280 {
+                    line += &format!("{:4.0}", ear.bpm());
+                }
+            }
+            eprintln!("{:3} s:{line}", start * 512 / 48_000);
+        }
+    }
+
     /// `cargo test --release no_pierde_el_compas -- --ignored --nocapture`, solo con música puesta: el ritmo del
     /// programa tiene que ser el mismo que el de los altavoces, y no puede faltar sonido.
     #[test]
@@ -967,6 +1068,10 @@ pub mod tests {
             std::thread::sleep(Duration::from_secs(4));
             let (a, b) = (read(&l.shared.heard).unwrap(), read(&l.shared.around).unwrap());
             let off = (a.2 - b.2 + 0.5).rem_euclid(1.0) - 0.5;
+            if a.0 < first {
+                eprintln!("cambió la canción");
+                return;
+            }
             let kept = (a.0 - first) / start.elapsed().as_secs_f32();
             eprintln!("llega el {:.1} %, programa {:.1} bpm, altavoces {:.1} bpm, desfase {:.0} ms", kept * 100.0, a.1, b.1, off * 60_000.0 / b.1 as f64);
             assert!(kept > 0.985, "se pierde sonido");
