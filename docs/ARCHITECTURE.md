@@ -88,6 +88,7 @@ La ventana no toca el hardware. Pide el trabajo a `backend.rs`, que lo hace en o
 | `src/ui/canvas.rs` | Lienzo para pintar efectos LED a LED. |
 | `src/rgb/` | Un controlador por fabricante. `mod.rs` los reúne, `fury.rs` maneja la RAM y `keyboard.rs`, el teclado AULA S75 Pro. |
 | `src/rgb/engine.rs` | Hilo que habla con los aparatos RGB. Envía los efectos animados cuadro a cuadro y duerme si no hay ninguno. |
+| `src/music.rs` | Qué canción suena, su ritmo y la fuerza de cada franja del sonido. Lo usan las luces y la mascota. |
 | `src/rgb/effects.rs` | Color de cada LED en cada instante. Lo usan tanto las luces como la vista previa. |
 | `src/rgb/screen.rs` | Lee los colores de la pantalla, ya reducida por la tarjeta gráfica. |
 | `src/voice.rs` | Tecla para hablar, grabación, transcripción y petición de voz a la API. |

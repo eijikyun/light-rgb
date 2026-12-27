@@ -119,4 +119,21 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
   - Medido: una tanda tarda 0,2 s y cambiar los 24 LED, 0,8 s. Cada registro cuesta unos 17 ms, casi todo pausa.
 - **Sirenas:** si un rojo y un azul vivos se turnan al menos cuatro veces en 3 s, las luces hacen de sirena. El naranja no cuenta, para no confundirla con el fuego. Se descuenta el color fijo de fondo: con un 30 % de la pantalla en azul, el rojo del parpadeo nunca ganaba y la sirena se cortaba. Se apaga 4 s después del último destello.
 - **Rayos:** un salto grande de luz en una escena oscura da un destello blanco en los ventiladores y el teclado. La RAM es demasiado lenta para eso.
-- **Lluvia:** no se reconoce. Aquí solo se leen unos cientos de puntos, y a ese tamaño las gotas desaparecen.
+- **Lluvia (en pruebas):** por la imagen sola no se reconoce, porque se leen unos cientos de puntos y a ese tamaño las gotas desaparecen. Ahora hacen falta dos cosas a la vez, con algo a pantalla completa: una escena gris y sin mucha luz, y un ruido continuo de fondo durante 4 s. Solo está probado con sonidos e imágenes sintéticos.
+- **Interruptores:** sirenas, rayos, lluvia y música se guardan en `rgb_detect` y se aplican al momento. Excluir un aparato en Global no se guarda aparte: excluido es el que tiene otro efecto.
+
+## Música: luces y mascota a compás (`src/music.rs`)
+
+- **Qué suena:** Windows dice qué reproductor está en marcha, el título y quién canta. Un navegador puede estar con cualquier vídeo: solo cuenta como música si hay una página de música a la vista (YouTube Music, Spotify, SoundCloud…) o si da el nombre del álbum. Una vez vista, vale aunque se cambie de pestaña.
+- **El sonido** se toma de lo que sale por los altavoces (WASAPI, modo *loopback*). No se usa el micrófono y nada se guarda ni se envía. Solo se escucha si las luces o la mascota lo necesitan y hay un reproductor sonando; para la lluvia, si hay algo a pantalla completa.
+- **Ritmo:** se marcan los sonidos que aparecen de golpe y se busca cada cuánto se repiten, entre 65 y 190 por minuto. Lo que costó:
+  - Midiendo solo los últimos 8 s, el ritmo saltaba entre 81, 101, 121 y 152 con una canción de 101. Se suman los resultados anteriores y el ritmo que ya se sigue se queda mientras otro no encaje un 25 % mejor.
+  - Los graves se comparan aparte. Mezclado todo, un bombo que cae donde antes hubo un platillo parecía el mismo golpe.
+  - Con golpes sintéticos de 84 a 174 por minuto, el error es de menos de 45 ms. A veces cuenta uno de cada dos: sigue yendo a compás.
+  - Tarda unos 5 s en encontrar el ritmo de una canción nueva.
+- **Luces:** los ventiladores enseñan los graves abajo y los agudos arriba, el teclado hace de ecualizador y en la RAM el ritmo lo lleva el brillo, que es un solo dato; sus colores cambian cada 16 golpes, porque es lenta. Cada canción tiene su tono, sacado del título.
+- **Con algo a pantalla completa manda la pantalla**, aunque haya música. En la mascota mandan las expresiones del juego.
+- **Animaciones a compás:** los GIF musicales están dibujados a 120 golpes por minuto (500 ms cada uno, 16 golpes). El programa no los pasa con el reloj, sino con los golpes de la canción, y se adelanta 80 ms, que es lo que tarda en verse un cuadro en la pantalla LCD. Un GIF propio en una acción de tipo música va igual.
+- **Canciones japonesas:** se reconocen por la escritura o por una lista de artistas y series. Un título solo con caracteres chinos también cuenta como japonés: sin más datos no se distinguen.
+- **Carteles** (`ui/assets/kanji/`): 感動 «emocionante», 最高 «lo mejor», 神曲 «temazo» y 熱い «qué fuego». Van como imagen, para no depender de que el PC tenga letra japonesa.
+- **Mascotas ya guardadas:** al abrir esta versión reciben una sola vez sus expresiones musicales (`music_added`). Si se borran, no vuelven.

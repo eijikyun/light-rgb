@@ -79,8 +79,10 @@ La memoria con la ventana abierta depende sobre todo del controlador gráfico. L
 - **Creador de efectos LED a LED**: un plano con todos los LEDs para pintarlos con pincel, relleno o degradado y ponerlos en movimiento, con los ventiladores colocados como en tu caja. También se pueden crear a partir de una paleta de hasta ocho colores.
 - **Global**: el mismo color o animación en todo el RGB a la vez.
 - Modo **Pantalla**: las luces siguen los colores del monitor principal, también en los juegos. La RAM, que lleva un solo color, muestra el que más destaca. Leer la pantalla cuesta 0,15 ms porque la reduce la tarjeta gráfica. Mientras está puesto, el programa ocupa unos 65 MB más.
+- **Dentro del modo pantalla** se elige qué aparatos no la siguen y qué reconoce: sirenas, rayos, lluvia (en pruebas) y música. Con un reproductor sonando, las luces van con el sonido.
 - **La mascota puede controlar las luces**: cada expresión trae su color y su efecto, y se elige qué aparatos no debe tocar.
 - **Repertorio por juego**: con Minecraft, Fortnite, Geometry Dash o ARC Raiders abiertos, las mascotas de ojos van cambiando entre 24 animaciones propias. Cada expresión se puede apagar sin borrarla.
+- **La mascota baila**: sigue el ritmo de lo que suene en YouTube Music, Spotify y otros reproductores, con expresiones musicales propias. Con canciones japonesas saca carteles de cómic en kanji. Se escucha lo que sale por los altavoces, no el micrófono, y nada se guarda ni se envía.
 - Los efectos animados usan entre un 0,2 y un 0,5 % de un núcleo. Funcionan LED a LED en placas MSI y en el teclado; la RAM usa sus propias animaciones, salvo «Carga», «Latido», «Vaivén» y los dibujos, que también van LED a LED, y las demás marcas, el efecto propio más parecido.
 - Vista previa fiel por componente con zonas LED mapeadas en tiempo real, sin gastar en dibujarla cuando la ventana está cerrada.
 
