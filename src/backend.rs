@@ -187,6 +187,7 @@ fn mood_light(emotion: PetEmotion) -> Option<RgbApplyParams> {
         PetEmotion::Angry => (DoubleSpin, [255, 0, 0], [255, 45, 0], 2),
         PetEmotion::Minecraft => (Wave, [50, 200, 40], [120, 60, 15], 0),
         PetEmotion::Gaming => (RainbowSpin, [255, 0, 0], [0; 3], 1),
+        PetEmotion::Music => (Music, [255; 3], [0; 3], 1),
     };
     let mut light = RgbApplyParams { effect, color2: second, speed, ..Default::default() };
     light.set_color(main);
@@ -201,7 +202,7 @@ impl Backend {
         let backend = Arc::new(Self {
             lcd_task: Mutex::new(None),
             lcd_guard: LcdGuard::new(if live { lcd_pause_marker() } else { None }),
-            pet: Arc::new(PetController::new(&profile.pet)),
+            pet: Arc::new(PetController::new(&profile.pet, Arc::clone(&music))),
             profile: Mutex::new(profile),
             voice: VoiceController::new(),
             tts: Tts::default(),

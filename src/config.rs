@@ -145,6 +145,7 @@ pub fn default_pet_actions(
         ("minecraft", "Minecraft"),
         ("gaming", "Gaming"),
         ("angry", "Gruñón"),
+        ("music", "Música"),
     ];
     let mut actions: Vec<PetAction> = base
         .iter()
@@ -245,6 +246,12 @@ pub struct PetConfig {
     pub model: String,
     #[serde(default = "default_true")]
     pub detect_games: bool,
+    /// Baila cuando suena un reproductor.
+    #[serde(default = "default_true")]
+    pub detect_music: bool,
+    /// Ya se añadieron las expresiones musicales a las mascotas que había antes de que existieran.
+    #[serde(default)]
+    pub music_added: bool,
     #[serde(default = "default_true")]
     pub random_moods: bool,
     /// Sin chat, voz, frases ni recordatorios: la mascota solo reacciona a programas y cambia de cara.
@@ -330,6 +337,9 @@ impl PetConfig {
                 p.actions = default_pet_actions(&p.custom_sprites, &p.app_rules);
             }
         }
+        if !std::mem::replace(&mut self.music_added, true) {
+            self.pets.iter_mut().for_each(add_music);
+        }
         if !self.pets.iter().any(|p| p.id == self.pet_id) {
             self.pet_id = self.pets[0].id.clone();
         }
@@ -341,6 +351,48 @@ impl PetConfig {
             .find(|p| p.id == self.pet_id)
             .cloned()
             .unwrap_or_else(default_cat_profile)
+    }
+}
+
+/// Expresiones musicales que vienen con las mascotas de ojos de gato.
+pub const MUSIC_FACES: [(&str, &str); 8] = [
+    ("musica_ritmo", "Música: ritmo"),
+    ("musica_notas", "Música: notas"),
+    ("musica_vaiven", "Música: vaivén"),
+    ("musica_ecualizador", "Música: ecualizador"),
+    ("musica_rock", "Música: rock"),
+    ("musica_corazon", "Música: corazón"),
+    ("musica_baile", "Música: baile"),
+    ("musica_emocion", "Música: emoción"),
+];
+
+/// Da a una mascota guardada antes sus expresiones musicales: al gatito, la suya; a las que usan una carpeta de dibujos
+/// que las trae, las de esa carpeta.
+fn add_music(pet: &mut PetProfile) {
+    if pet.actions.iter().any(|a| a.emotion == "music") {
+        return;
+    }
+    let action = |id: &str, name: &str, sprite: Option<String>| PetAction {
+        id: id.into(),
+        name: name.into(),
+        emotion: "music".into(),
+        sprite_path: sprite,
+        app_only: false,
+        app_match: String::new(),
+        enabled: true,
+    };
+    if pet.builtin_kind == "cat" {
+        pet.actions.push(action("music", "Música", None));
+        return;
+    }
+    let sprites = pet.actions.iter().filter_map(|a| a.sprite_path.as_deref()).chain(pet.custom_sprites.values().map(String::as_str));
+    let folder = sprites.filter_map(|s| std::path::Path::new(s).parent()).find(|dir| dir.join("musica_ritmo.gif").is_file());
+    let Some(folder) = folder.map(std::path::Path::to_path_buf) else { return };
+    for (file, name) in MUSIC_FACES {
+        let path = folder.join(format!("{file}.gif"));
+        if path.is_file() {
+            pet.actions.push(action(file, name, Some(path.to_string_lossy().replace('\\', "/"))));
+        }
     }
 }
 
@@ -374,6 +426,8 @@ impl Default for PetConfig {
             web_search: false,
             model: default_pet_model(),
             detect_games: true,
+            detect_music: true,
+            music_added: false,
             random_moods: true,
             no_ai: false,
             rgb_control: false,

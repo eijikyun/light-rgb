@@ -250,6 +250,11 @@ impl App {
 
         ui.add_space(6.0);
         self.pet_dirty |= ui.checkbox(&mut self.pet.detect_games, "Detectar programas y juegos abiertos").changed();
+        self.pet_dirty |= ui.checkbox(&mut self.pet.detect_music, "Bailar con la música").changed();
+        if self.pet.detect_music && let Some(t) = self.backend.music.track() {
+            let by = if t.artist.is_empty() { String::new() } else { format!(" · {}", t.artist) };
+            note(ui, &format!("Sonando: {}{by}{}", t.title, if t.japanese { " (japonesa)" } else { "" }));
+        }
         self.pet_dirty |= ui.checkbox(&mut self.pet.random_moods, "Cambios de ánimo aleatorios").changed();
         if !self.pet.no_ai {
             self.voice_controls(ui);

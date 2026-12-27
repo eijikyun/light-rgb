@@ -1,3 +1,4 @@
+use crate::music::{Listener, Need, Sound};
 use crate::config::{PetAppRule, PetConfig, PetLayout};
 use crate::protocol::{
     ThermalrightLcd, from_rgb565, pack_rgba, rgb565,
@@ -28,6 +29,7 @@ pub enum PetEmotion {
     Angry,
     Minecraft,
     Gaming,
+    Music,
 }
 
 impl PetEmotion {
@@ -42,6 +44,7 @@ impl PetEmotion {
             "angry" | "enojado" | "molesto" => Self::Angry,
             "minecraft" | "blocks" | "bloques" => Self::Minecraft,
             "gaming" | "game" | "juego" => Self::Gaming,
+            "music" | "musica" | "música" | "bailar" | "dance" => Self::Music,
             _ => Self::Sleep,
         }
     }
@@ -58,6 +61,7 @@ impl PetEmotion {
             Self::Angry => "angry",
             Self::Minecraft => "minecraft",
             Self::Gaming => "gaming",
+            Self::Music => "music",
         }
     }
 
@@ -73,6 +77,7 @@ impl PetEmotion {
             Self::Angry => "Gruñón",
             Self::Minecraft => "Jugando Minecraft",
             Self::Gaming => "Modo Gaming",
+            Self::Music => "Con la música",
         }
     }
 }
@@ -115,6 +120,7 @@ pub struct PetChatReply {
 
 pub struct PetController {
     inner: Mutex<PetInner>,
+    music: Arc<Listener>,
     /// A quién avisar cuando cambia la expresión que se ve en la pantalla.
     on_shown: std::sync::OnceLock<Box<dyn Fn(PetEmotion) + Send + Sync>>,
 }
@@ -130,7 +136,37 @@ struct Playing {
     face: usize,
 }
 
+/// Canción que está sonando y lo que hace la mascota con ella.
+struct Tune {
+    title: String,
+    japanese: bool,
+    since: Instant,
+    /// Grupo de 16 golpes en el que se eligió la expresión.
+    turn: u64,
+    face: usize,
+}
+
+/// Lo que se dibuja encima de la mascota mientras suena música.
+struct Dance {
+    sound: Option<Sound>,
+    /// No tiene expresiones musicales propias: se mueve entera.
+    bounce: bool,
+    /// Cartel en japonés y los segundos que lleva puesto.
+    word: Option<(usize, f32)>,
+}
+
+/// En una canción japonesa sale un cartel al empezar y de vez en cuando.
+const WORD_EVERY: f32 = 26.0;
+const WORD_LASTS: f32 = 4.0;
+/// Golpes que dura cada expresión musical, que es lo que duran sus animaciones.
+const TURN: f64 = 16.0;
+/// Lo que tarda la pantalla en enseñar un cuadro: se dibuja lo que va a sonar entonces.
+const LCD_DELAY: f32 = 0.08;
+
 struct PetInner {
+    detect_music: bool,
+    music_faces: Vec<Face>,
+    tune: Option<Tune>,
     reaction: Option<(PetEmotion, Option<String>, Instant, Duration)>,
     speaking: Option<(String, Instant, Duration)>,
     listening: bool,
@@ -153,6 +189,12 @@ struct PetInner {
 }
 
 impl PetInner {
+    /// La música manda sobre todo menos sobre un juego.
+    fn dancing(&self) -> Option<&Tune> {
+        let gaming = |p: &Playing| matches!(p.faces[p.face].0, PetEmotion::Gaming | PetEmotion::Minecraft);
+        self.tune.as_ref().filter(|_| !(self.detect_games && self.playing.as_ref().is_some_and(gaming)))
+    }
+
     /// Pone una expresión unos segundos y deja la siguiente para dentro de un rato.
     fn express(&mut self, emotion: PetEmotion, sprite: Option<String>) {
         self.reaction = Some((emotion, sprite, Instant::now(), MIN_EXPRESSION));
@@ -237,6 +279,7 @@ fn first_person_mood_phrase(emo: PetEmotion) -> &'static str {
         PetEmotion::Angry => "Estoy algo gruñón ahora.",
         PetEmotion::Minecraft => "A construir bloques.",
         PetEmotion::Gaming => "A jugar un rato.",
+        PetEmotion::Music => "¡Me encanta esta canción!",
         PetEmotion::Thinking => "Déjame pensar…",
     }
 }
@@ -254,6 +297,23 @@ fn build_game_faces(active: &crate::config::PetProfile) -> Vec<Face> {
     faces.filter(|(emo, _)| matches!(emo, PetEmotion::Minecraft | PetEmotion::Gaming)).collect()
 }
 
+/// Expresiones para la música. Quien no tiene propias pone cara de contento y se mueve al ritmo.
+fn build_music_faces(active: &crate::config::PetProfile) -> Vec<Face> {
+    let path = |a: &crate::config::PetAction| a.sprite_path.clone().filter(|s| !s.trim().is_empty());
+    let actions = active.actions.iter().filter(|a| !a.app_only && a.is_on());
+    let of = |wanted| actions.clone().map(|a| (PetEmotion::from_str_loose(&a.emotion), path(a))).filter(move |f| f.0 == wanted);
+    let is_cat = active.builtin_kind == "cat" || active.id == "cat";
+    let own: Vec<Face> = of(PetEmotion::Music).filter(|f| is_cat || f.1.is_some()).collect();
+    if !own.is_empty() || build_off(active).contains(&PetEmotion::Music) {
+        return own;
+    }
+    if is_cat {
+        return vec![(PetEmotion::Music, None)];
+    }
+    let happy = of(PetEmotion::Happy).chain(of(PetEmotion::Love)).find(|f| f.1.is_some());
+    vec![happy.unwrap_or((PetEmotion::Music, active.custom_sprites.get("sleep").cloned()))]
+}
+
 fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<Face> {
     let is_cat = active.builtin_kind == "cat" || active.id == "cat";
     let mut out = Vec::new();
@@ -264,7 +324,7 @@ fn build_mood_candidates(active: &crate::config::PetProfile) -> Vec<Face> {
         }
         let emo = PetEmotion::from_str_loose(&a.emotion);
         // No elegir emociones de juego para el cambio de ánimo aleatorio
-        if matches!(emo, PetEmotion::Minecraft | PetEmotion::Gaming | PetEmotion::Thinking) {
+        if matches!(emo, PetEmotion::Minecraft | PetEmotion::Gaming | PetEmotion::Thinking | PetEmotion::Music) {
             continue;
         }
         let has_sprite = a.sprite_path.as_ref().is_some_and(|s| !s.trim().is_empty());
@@ -303,12 +363,16 @@ fn build_maps_from_pet(active: &crate::config::PetProfile) -> (HashMap<String, S
 }
 
 impl PetController {
-    pub fn new(cfg: &PetConfig) -> Self {
+    pub fn new(cfg: &PetConfig, music: Arc<Listener>) -> Self {
         let active = cfg.active_pet();
         let (custom_sprites, app_rules) = build_maps_from_pet(&active);
         let mood_candidates = build_mood_candidates(&active);
         Self {
+            music,
             inner: Mutex::new(PetInner {
+                detect_music: cfg.detect_music,
+                music_faces: build_music_faces(&active),
+                tune: None,
                 reaction: None,
                 speaking: None,
                 listening: false,
@@ -370,6 +434,15 @@ impl PetController {
         let mood_candidates = build_mood_candidates(&active);
         if let Ok(mut g) = self.inner.lock() {
             g.detect_games = cfg.detect_games;
+            g.detect_music = cfg.detect_music;
+            g.music_faces = build_music_faces(&active);
+            if !g.detect_music || g.music_faces.is_empty() {
+                g.tune = None;
+            }
+            let last = g.music_faces.len().saturating_sub(1);
+            if let Some(tune) = &mut g.tune {
+                tune.face = tune.face.min(last);
+            }
             g.random_moods = cfg.random_moods;
             if g.no_ai != cfg.no_ai {
                 g.no_ai = cfg.no_ai;
@@ -458,8 +531,60 @@ impl PetController {
         None
     }
 
+    /// Pide escuchar la música mientras la mascota está a la vista.
+    pub fn listen(&self, visible: bool) {
+        let on = visible && self.inner.lock().is_ok_and(|g| g.detect_music && !g.music_faces.is_empty());
+        self.music.need(Need::Pet, on);
+    }
+
+    /// Mira qué suena y cambia de expresión musical cada 16 golpes. Devuelve si la mascota está bailando.
+    fn follow_music(&self) -> bool {
+        let track = self.music.track();
+        let beat = self.music.now(0.0).map_or(0.0, |s| s.beat);
+        let Ok(mut g) = self.inner.lock() else { return false };
+        let g = &mut *g;
+        let Some(track) = track.filter(|_| g.detect_music && !g.music_faces.is_empty()) else {
+            if g.tune.take().is_some() {
+                g.next_mood_at = Instant::now() + if g.no_ai { quiet_gap() } else { next_random_mood_interval() };
+            }
+            return false;
+        };
+        let turn = (beat / TURN) as u64;
+        let n = g.music_faces.len();
+        let other = |face: usize| if n > 1 { (face + 1 + pseudo_rand_u64() as usize % (n - 1)) % n } else { 0 };
+        match &mut g.tune {
+            Some(t) if t.title == track.title => {
+                if t.turn != turn {
+                    (t.turn, t.face) = (turn, other(t.face));
+                }
+            }
+            old => {
+                // El ánimo que hubiera al azar se corta: empieza el baile.
+                g.reaction = None;
+                let face = other(old.as_ref().map_or(0, |t| t.face));
+                *old = Some(Tune { title: track.title, japanese: track.japanese, since: Instant::now(), turn, face });
+            }
+        }
+        g.dancing().is_some()
+    }
+
+    fn dance(&self) -> Option<Dance> {
+        let sound = self.music.now(LCD_DELAY);
+        let g = self.inner.lock().ok()?;
+        let tune = g.dancing()?;
+        let since = tune.since.elapsed().as_secs_f32() - 1.0;
+        let shown = since.rem_euclid(WORD_EVERY);
+        // La primera es siempre «emocionante»; luego se van turnando.
+        let word = (tune.japanese && since >= 0.0 && shown < WORD_LASTS).then(|| ((since / WORD_EVERY) as usize % WORDS.len(), shown));
+        let bounce = g.music_faces.iter().all(|f| f.0 != PetEmotion::Music || g.custom_sprites.get("sleep") == f.1.as_ref()) && g.builtin_kind != "cat";
+        Some(Dance { sound, bounce, word })
+    }
+
     /// Selecciona un estado de ánimo aleatorio no dependiente de apps cuando la mascota está libre.
     pub fn tick_random_mood(&self) {
+        if self.follow_music() {
+            return;
+        }
         if let Ok(mut g) = self.inner.lock() {
             if g.playing.is_some() && g.detect_games {
                 if !g.listening && g.reaction.is_none() && Instant::now() >= g.next_mood_at {
@@ -574,7 +699,11 @@ impl PetController {
             _ => {
                 let face = pseudo_rand_u64() as usize % faces.len();
                 g.playing = Some(Playing { name, faces, face });
-                g.play();
+                if g.dancing().is_none() {
+                    g.play();
+                } else {
+                    g.reaction = None;
+                }
             }
         }
     }
@@ -591,6 +720,10 @@ impl PetController {
                 } else {
                     g.reaction = None;
                 }
+            }
+            if let Some(tune) = g.dancing() {
+                // Aunque la cara sea prestada, cuenta como música.
+                return (PetEmotion::Music, None, g.music_faces[tune.face].1.clone());
             }
             if g.detect_games {
                 if let Some((name, (emo, rule_sprite))) = g.playing.as_ref().map(|p| (p.name.clone(), p.faces[p.face].clone())) {
@@ -1158,6 +1291,8 @@ struct CatRig {
     sparkle_alpha: f32,
     think_alpha: f32,
     question_alpha: f32,
+    /// Golpe de la canción: 1 al caer y va bajando.
+    beat: f32,
     glow_r: f32,
     glow_g: f32,
     glow_b: f32,
@@ -1183,6 +1318,7 @@ impl Default for CatRig {
             sparkle_alpha: 0.0,
             think_alpha: 0.0,
             question_alpha: 0.0,
+            beat: 0.0,
             glow_r: 70.0,
             glow_g: 95.0,
             glow_b: 195.0,
@@ -1343,6 +1479,21 @@ impl CatRig {
                 0.0,
                 0.0, 0.0, 1.0, 0.0, 0.4, 0.0, 0.0,
                 (0.0, 229.0, 255.0),
+            ),
+            // Con auriculares y los ojos cerrados; la cabeza la mueve el ritmo.
+            PetEmotion::Music => (
+                0.0,
+                0.0,
+                0.8,
+                0.1,
+                1.0,
+                0.0,
+                0.0,
+                0.25,
+                0.7,
+                0.0,
+                0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+                (255.0, 60.0, 190.0),
             ),
         };
 
@@ -2172,6 +2323,9 @@ pub struct PetRenderer {
     pending: Option<(PetEmotion, Option<String>)>,
     /// Vueltas completas que lleva la animación actual.
     loops: u128,
+    /// Golpes que lleva una expresión musical, y el de la canción en el cuadro anterior.
+    beats: f64,
+    song: Option<f64>,
 }
 
 #[derive(PartialEq, Clone)]
@@ -2207,6 +2361,8 @@ impl PetRenderer {
             current,
             pending: None,
             loops: 0,
+            beats: 0.0,
+            song: None,
         }
     }
 
@@ -2226,6 +2382,24 @@ impl PetRenderer {
         self.sprite_path = next;
         self.sprite_started_ns = now_ns;
         self.loops = 0;
+        self.beats = self.song.map_or(0.0, |b| b.fract());
+    }
+
+    /// Lleva la cuenta de los golpes de la canción. Si se pierde, sigue a su aire, y si salta, se acerca poco a poco.
+    fn count_beats(&mut self, sound: Option<&Sound>, dt: f32) {
+        let now = sound.map(|s| s.beat);
+        let step = now.zip(self.song).map(|(a, b)| a - b).filter(|d| (0.0..1.0).contains(d));
+        self.song = now;
+        self.beats += step.unwrap_or(dt as f64 * 2.0);
+        if let Some(beat) = now {
+            let off = (beat - self.beats + 0.5).rem_euclid(1.0) - 0.5;
+            self.beats = (self.beats + off * 0.25).max(0.0);
+        }
+    }
+
+    /// Lo que lleva la animación actual. Las musicales están dibujadas a 120 golpes por minuto y van con la canción.
+    fn inside(&self, elapsed_ns: u128) -> u128 {
+        if self.emotion == PetEmotion::Music { (self.beats * 5e8) as u128 } else { elapsed_ns.saturating_sub(self.sprite_started_ns) }
     }
 
     /// Último cuadro dibujado, en la orientación en la que se mira la pantalla.
@@ -2248,6 +2422,9 @@ impl PetRenderer {
         let elapsed_ns = self.start.elapsed().as_nanos();
         let t = self.start.elapsed().as_secs_f32();
 
+        let dance = controller.dance();
+        self.count_beats(dance.as_ref().and_then(|d| d.sound.as_ref()), dt);
+
         self.load_sprite(layout, view);
         // Una animación siempre llega a su último cuadro antes de dar paso a otra. Lo que se pida
         // mientras tanto espera su turno, aunque entretanto haya caducado.
@@ -2255,7 +2432,7 @@ impl PetRenderer {
         if desired != self.current {
             self.pending = Some(desired);
         }
-        let inside = Duration::from_nanos(elapsed_ns.saturating_sub(self.sprite_started_ns) as u64);
+        let inside = Duration::from_nanos(self.inside(elapsed_ns) as u64);
         let cycle = self.sprite.as_ref().and_then(|(_, s)| s.as_ref()).filter(|s| s.frames.len() > 1);
         let cycle = cycle.map_or(Duration::ZERO, |s| Duration::from_nanos(s.total_nanos as u64));
         let loops = if cycle.is_zero() { 0 } else { inside.as_nanos() / cycle.as_nanos() };
@@ -2279,6 +2456,11 @@ impl PetRenderer {
         let sprite = self.sprite.as_ref().and_then(|(key, s)| Some((key, s.as_ref()?)));
         if sprite.is_none() && controller.is_builtin_cat() {
             self.rig.step(self.emotion, t, dt);
+            if self.emotion == PetEmotion::Music {
+                let side = (self.beats * std::f64::consts::PI).cos() as f32;
+                self.rig.beat = hit(self.beats);
+                (self.rig.head_x, self.rig.head_y) = (side * 9.0, self.rig.beat * 13.0 - 5.0);
+            }
             if speaking.is_some() {
                 // Boca y cabeza en movimiento mientras habla
                 self.rig.mouth_open = 0.25 + (t * 14.0).sin().abs() * 0.7;
@@ -2291,14 +2473,18 @@ impl PetRenderer {
             if speaking.is_some() {
                 offset_y += ((t * 9.0).sin() * 0.025).clamp(-0.04, 0.04);
             }
-            let inside = elapsed_ns.saturating_sub(self.sprite_started_ns);
+            if let Some(d) = dance.as_ref().filter(|d| d.bounce) {
+                // Baja con el golpe y vuelve a subir.
+                offset_y += 0.09 * hit(self.beats) * d.sound.map_or(0.6, |s| 0.4 + 0.6 * s.bass) - 0.03;
+            }
+            let inside = self.inside(elapsed_ns);
             let next = Shown {
                 sprite: sprite.map(|(key, _)| key.clone()),
                 frame: sprite.map_or(0, |(_, s)| s.index_at(inside)),
                 offset: (layout.offset_x, offset_y),
                 view,
             };
-            let overlay = speaking.is_some() || listening;
+            let overlay = speaking.is_some() || listening || dance.is_some();
             if !overlay && self.shown.as_ref() == Some(&next) {
                 return false;
             }
@@ -2318,6 +2504,12 @@ impl PetRenderer {
             self.shown = (!overlay).then_some(next);
         }
 
+        if let Some(d) = &dance {
+            draw_notes(&mut self.img, self.beats);
+            if let Some((word, shown)) = d.word {
+                draw_word(&mut self.img, word, shown, hit(self.beats));
+            }
+        }
         if let Some(msg) = &speaking {
             draw_speech_bubble(&mut self.img, msg, t);
         }
@@ -2337,6 +2529,94 @@ impl PetRenderer {
                 });
                 (key, sprite)
             });
+        }
+    }
+}
+
+/// Fuerza del golpe en ese momento del compás: cae de golpe y se va soltando.
+fn hit(beats: f64) -> f32 {
+    let x = beats.rem_euclid(1.0) as f32;
+    if x > 0.85 { (x - 0.85) / 0.15 } else { (1.0 - x / 0.7).max(0.0).powf(1.5) }
+}
+
+/// Notas sueltas, en el mismo pixel art que los ojos: sale una con cada golpe, por un lado y por el otro.
+fn draw_notes(img: &mut RgbaImage, beats: f64) {
+    const LIFE: f64 = 3.0;
+    const COLORS: [[u8; 3]; 4] = [[0, 229, 255], [255, 70, 170], [255, 214, 70], [140, 110, 255]];
+    const SINGLE: [&str; 8] = ["...##...", "...###..", "...#.##.", "...#..#.", "...#....", ".###....", "####....", ".##....."];
+    const DOUBLE: [&str; 8] = [".#######", ".#######", ".#.....#", ".#.....#", ".#.....#", "##....##", "##....##", "........"];
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let px = (w.min(h) / 85.0).round().max(1.0) as i32;
+    let last = beats.floor() as i64;
+    for n in (last - 2).max(0)..=last {
+        let age = ((beats - n as f64) / LIFE).clamp(0.0, 1.0) as f32;
+        let side = if n % 2 == 0 { -1.0 } else { 1.0 };
+        let x = w * (0.5 + side * (0.17 + 0.05 * ((n * 7 % 5) as f32 / 5.0))) + (age * 7.0).sin() * w * 0.02;
+        let y = h * (0.97 - 0.72 * age);
+        let shape = if n % 3 == 0 { DOUBLE } else { SINGLE };
+        let alpha = ((1.0 - age) * 3.0).min(1.0);
+        let at = |c: usize, r: usize| (x as i32 / px * px + (c as i32 - 4) * px, y as i32 / px * px + (r as i32 - 4) * px);
+        // Un borde negro para que se distinga sobre los ojos.
+        for (grow, color) in [(px, [0; 3]), (0, COLORS[n as usize % COLORS.len()])] {
+            for (r, row) in shape.iter().enumerate() {
+                for (c, _) in row.bytes().enumerate().filter(|(_, b)| *b == b'#') {
+                    let (x, y) = at(c, r);
+                    fill_rect(img, x - grow, y - grow, px + 2 * grow, px + 2 * grow, color, alpha);
+                }
+            }
+        }
+    }
+}
+
+/// Carteles de cómic japonés. El primero es «emocionante».
+const WORDS: [&[u8]; 4] = [
+    include_bytes!("../ui/assets/kanji/emocionante.png"),
+    include_bytes!("../ui/assets/kanji/lo_mejor.png"),
+    include_bytes!("../ui/assets/kanji/temazo.png"),
+    include_bytes!("../ui/assets/kanji/que_fuego.png"),
+];
+
+/// El cartel entra de golpe, late con la canción y sale encogiéndose, con líneas de velocidad detrás.
+fn draw_word(img: &mut RgbaImage, word: usize, shown: f32, hit: f32) {
+    static ART: std::sync::OnceLock<Vec<RgbaImage>> = std::sync::OnceLock::new();
+    let art = ART.get_or_init(|| WORDS.iter().map(|b| image::load_from_memory(b).expect("imagen incluida en el ejecutable").to_rgba8()).collect());
+    let art = &art[word % art.len()];
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let (enter, leave) = ((shown / 0.25).min(1.0), ((WORD_LASTS - shown) / 0.2).clamp(0.0, 1.0));
+    let scale = (w * 0.86 / art.width() as f32).min(h * 0.72 / art.height() as f32);
+    let size = scale * (1.0 + 0.9 * (1.0 - enter) + 0.07 * hit) * leave;
+    // Tiembla al caer, y en cada golpe un poco.
+    let shake = (5.0 * (1.0 - ((shown - 0.25) / 0.35).clamp(0.0, 1.0)) + 1.5 * hit) * scale;
+    let step = (shown * 12.0) as i32;
+    let (cx, cy) = (w * 0.5 + if step % 2 == 0 { shake } else { -shake }, h * 0.6 + if step % 3 == 0 { shake } else { -shake } * 0.6);
+
+    // Las líneas cambian varias veces por segundo, como en una viñeta de acción.
+    let turn = (shown * 8.0) as u32;
+    for i in 0..28u32 {
+        let mix = (i * 73 + turn * 131) % 97;
+        let angle = (i as f32 + mix as f32 / 97.0) * std::f32::consts::TAU / 28.0;
+        let (sin, cos) = angle.sin_cos();
+        let near = 0.7 + 0.25 * ((mix * 37) % 53) as f32 / 53.0;
+        let at = |k: f32| (cx + cos * k * w * 0.62, cy + sin * k * h * 0.58);
+        let ((x0, y0), (x1, y1)) = (at(near), at(1.7));
+        let wide = (4.0 + (mix % 6) as f32) * scale;
+        fill_triangle(img, (x0, y0), (x1 - sin * wide, y1 + cos * wide), (x1 + sin * wide, y1 - cos * wide), [255, 255, 255], 0.85 * enter * leave);
+    }
+
+    let (sw, sh) = (art.width() as f32 * size, art.height() as f32 * size);
+    if sw < 2.0 {
+        return;
+    }
+    let (left, top) = (cx - sw / 2.0, cy - sh / 2.0);
+    for y in top.max(0.0) as u32..(top + sh).clamp(0.0, h) as u32 {
+        for x in left.max(0.0) as u32..(left + sw).clamp(0.0, w) as u32 {
+            let (u, v) = ((x as f32 - left) / size, (y as f32 - top) / size);
+            if u >= 0.0 && v >= 0.0 && u < art.width() as f32 && v < art.height() as f32 {
+                let c = art.get_pixel(u as u32, v as u32);
+                if c.0[3] > 127 {
+                    img.put_pixel(x, y, *c);
+                }
+            }
         }
     }
 }
@@ -2370,6 +2650,13 @@ pub fn run_pet_loop(
     let mut last_sent = Instant::now() - keepalive;
     let frame_interval = Duration::from_millis(1000 / crate::protocol::MAX_FPS as u64);
 
+    struct Quiet(Arc<PetController>);
+    impl Drop for Quiet {
+        fn drop(&mut self) {
+            self.0.listen(false);
+        }
+    }
+    let _quiet = Quiet(Arc::clone(&controller));
     while running.load(Ordering::Relaxed) {
         let frame_t0 = Instant::now();
 
@@ -2382,6 +2669,7 @@ pub fn run_pet_loop(
                 None
             };
             controller.update_detected(detected);
+            controller.listen(true);
             last_game_scan = Instant::now();
         }
 
@@ -2423,7 +2711,7 @@ mod tests {
     fn coste_por_vuelta() {
         let mut cfg = PetConfig::default();
         cfg.ensure_valid();
-        let pet = PetController::new(&cfg);
+        let pet = PetController::new(&cfg, Listener::new(false));
         let time = |name: &str, n: u32, f: &mut dyn FnMut()| {
             let t = Instant::now();
             (0..n).for_each(|_| f());
@@ -2452,7 +2740,7 @@ mod tests {
         let mut cfg = PetConfig::default();
         cfg.ensure_valid();
         cfg.no_ai = true;
-        let pet = PetController::new(&cfg);
+        let pet = PetController::new(&cfg, Listener::new(false));
         let wait = |pet: &PetController| pet.inner.lock().unwrap().next_mood_at - Instant::now();
         let resting = |pet: &PetController| pet.current_target().0 == PetEmotion::Sleep;
         assert!(resting(&pet) && wait(&pet) > Duration::from_secs(20));
@@ -2503,7 +2791,7 @@ mod tests {
         for a in &mut cfg.pets[0].actions {
             a.enabled = a.emotion == "love";
         }
-        let pet = PetController::new(&cfg);
+        let pet = PetController::new(&cfg, Listener::new(false));
         for _ in 0..20 {
             pet.inner.lock().unwrap().next_mood_at = Instant::now();
             pet.tick_random_mood();
@@ -2519,6 +2807,102 @@ mod tests {
         assert!(pet.current_target().0 != PetEmotion::Sleep, "encendida vuelve a salir");
     }
 
+    /// Una mascota guardada antes de que existiera la música, con los dibujos de los ojos.
+    fn eyes() -> PetConfig {
+        let sprite = |name: &str| format!("{}/ui/assets/sprites/gato/ojos/{name}.gif", env!("CARGO_MANIFEST_DIR"));
+        let mut cfg = PetConfig::default();
+        cfg.pets = vec![crate::config::default_cat_profile()];
+        cfg.no_ai = true;
+        let pet = &mut cfg.pets[0];
+        pet.actions.retain(|a| a.emotion != "music");
+        pet.id = "ojos".into();
+        pet.builtin_kind = "custom".into();
+        pet.custom_sprites.insert("sleep".into(), sprite("reposo"));
+        cfg.pet_id = "ojos".into();
+        cfg.ensure_valid();
+        cfg
+    }
+
+    fn playing(bpm: f32, japanese: bool) -> (Arc<Listener>, crate::music::Track) {
+        use crate::music::{Track, tests};
+        let music = Listener::new(false);
+        let track = Track { title: "Canción".into(), artist: String::new(), japanese };
+        music.pretend(Some(track.clone()), Some(tests::heard(&tests::song(bpm, 12.0, 0.0))));
+        (music, track)
+    }
+
+    #[test]
+    fn baila_a_compas() {
+        let mut cfg = eyes();
+        let music_actions = |cfg: &PetConfig| cfg.pets[0].actions.iter().filter(|a| a.emotion == "music").count();
+        assert_eq!(music_actions(&cfg), 8, "gana sus expresiones");
+        cfg.pets[0].actions.retain(|a| a.emotion != "music");
+        cfg.ensure_valid();
+        assert_eq!(music_actions(&cfg), 0, "pero si se borran no vuelven");
+        let cfg = eyes();
+        let (music, _) = playing(150.0, false);
+        let pet = PetController::new(&cfg, Arc::clone(&music));
+        pet.tick_random_mood();
+        let (emotion, _, sprite) = pet.current_target();
+        assert!(emotion == PetEmotion::Music && sprite.unwrap().contains("musica_"));
+        assert!(!pet.dance().unwrap().bounce, "sus animaciones ya se mueven solas");
+        // Lo que se ve va con la canción, no con el reloj.
+        let mut r = PetRenderer::new(&pet);
+        for _ in 0..60 {
+            r.frame(&pet, 320, 240);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let from = r.beats;
+        std::thread::sleep(Duration::from_millis(200));
+        r.frame(&pet, 320, 240);
+        let song = music.now(LCD_DELAY).unwrap().beat;
+        let off = (song - r.beats + 0.5).rem_euclid(1.0) - 0.5;
+        assert!(off.abs() < 0.08, "se va {off} golpes");
+        assert!((0.4..0.7).contains(&(r.beats - from)), "a 150 por minuto: {}", r.beats - from);
+        // Un juego manda sobre la música, y otro programa no.
+        pet.update_detected(Some((PetEmotion::Gaming, "Juego".into(), Vec::new())));
+        assert!(pet.current_target().0 == PetEmotion::Gaming && pet.dance().is_none());
+        pet.update_detected(Some((PetEmotion::Curious, "Editor".into(), Vec::new())));
+        pet.tick_random_mood();
+        assert!(pet.current_target().0 == PetEmotion::Music);
+        pet.update_detected(None);
+        music.pretend(None, None);
+        pet.tick_random_mood();
+        assert!(pet.current_target().0 == PetEmotion::Sleep && pet.dance().is_none(), "sin música descansa");
+    }
+
+    /// Hoja con la mascota bailando y los carteles, para mirarla.
+    #[test]
+    fn capturas_musica() {
+        let (music, _) = playing(120.0, true);
+        let mut cat = PetConfig::default();
+        cat.ensure_valid();
+        let mut other = eyes();
+        other.pets[0].actions.clear();
+        other.pets[0].custom_sprites.insert("sleep".into(), concat!(env!("CARGO_MANIFEST_DIR"), "/ui/assets/sprites/happy.gif").into());
+        let mut sheet = RgbaImage::new(4 * 324, 5 * 244);
+        for (row, (cfg, word)) in [(&cat, 0), (&eyes(), 0), (&eyes(), 1), (&eyes(), 2), (&other, 3)].into_iter().enumerate() {
+            let pet = PetController::new(cfg, Arc::clone(&music));
+            let mut r = PetRenderer::new(&pet);
+            for (col, at) in [0.6, 1.08, 1.4, 6.5].into_iter().enumerate() {
+                pet.tick_random_mood();
+                pet.inner.lock().unwrap().tune.as_mut().unwrap().since = Instant::now() - Duration::from_secs_f32(at + word as f32 * WORD_EVERY);
+                r.pending = Some((pet.current_target().0, pet.current_target().2));
+                let next = r.pending.take().unwrap();
+                r.switch_to(&pet, next.0, next.1, 0);
+                r.beats = 4.0 + col as f64 * 0.4;
+                for _ in 0..if row == 0 { 12 } else { 1 } {
+                    r.last_tick -= Duration::from_millis(100);
+                    r.frame(&pet, 320, 240);
+                }
+                image::imageops::replace(&mut sheet, r.image(), col as i64 * 324, row as i64 * 244);
+            }
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ui-preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        sheet.save(dir.join("mascota-musica.png")).unwrap();
+    }
+
     #[test]
     fn una_animacion_no_se_corta() {
         let sprite = |name: &str| format!("{}/ui/assets/sprites/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -2527,7 +2911,7 @@ mod tests {
         cfg.random_moods = false;
         cfg.pets[0].builtin_kind = "custom".into();
         cfg.pets[0].custom_sprites.insert("sleep".into(), sprite("happy.gif"));
-        let pet = PetController::new(&cfg);
+        let pet = PetController::new(&cfg, Listener::new(false));
         let mut r = PetRenderer::new(&pet);
         r.frame(&pet, 320, 240);
         std::thread::sleep(Duration::from_millis(200));
@@ -2554,7 +2938,7 @@ mod tests {
         let mut cfg = PetConfig::default();
         cfg.ensure_valid();
         cfg.random_moods = false;
-        let pet = PetController::new(&cfg);
+        let pet = PetController::new(&cfg, Listener::new(false));
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/assets/sprites/");
         let show = |name: &str| {
             pet.trigger_emotion_with_sprite(PetEmotion::Happy, Some(format!("{dir}{name}")), Duration::from_secs(60));

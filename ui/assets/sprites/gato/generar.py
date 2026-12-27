@@ -24,7 +24,7 @@ PALETAS = {
 # sube: altura del párpado de abajo en el centro (1 = sin levantar). arco: su curva. pw/ph: media pupila.
 BASE = dict(cierre=0.0, cierre2=0.0, redondo=0.0, ceja=0.0, sube=1.0, arco=0.5, x=0.0, y=0.0, pw=0.15, ph=0.50,
             lagrima=-1.0, agua=0.0, nariz=0.0, tiembla=0.0,
-            salto=0.0, barrido=-2.0)  # salto: baja el ojo entero. barrido: posición de la línea del escáner
+            salto=0.0, barrido=-2.0, fase=0.0)  # salto: baja el ojo entero. barrido: línea del escáner. fase: barras del ecualizador
 DIBUJOS = {
     "corazon": ["0110110", "1111111", "1111111", "0111110", "0011100", "0001000"],
     "estrella": ["0001000", "0001000", "1111111", "0111110", "0011100", "0110110", "1100011"],
@@ -35,6 +35,7 @@ DIBUJOS = {
     "cubo": ["1111111", "1001001", "1001001", "1111111", "1000001", "1111111"],
     "rayo": ["0001110", "0011100", "0111110", "0001100", "0011000", "0010000"],
     "copa": ["1111111", "1011101", "1011101", "0111110", "0011100", "0111110"],
+    "nota": ["00111111", "00111111", "00100001", "00100001", "00100001", "01100011", "11100111", "11000110"],
     "mira": ["000010000", "001111100", "010010010", "010000010", "110010011", "010000010", "010010010", "001111100", "000010000"],
 }
 
@@ -51,7 +52,7 @@ class Lienzo:
             x = (self.X - cx / self.zoom - round(p["tiembla"])) / self.u
             y = (self.Y - cy / self.zoom) / self.u - p["salto"]
             self.ojo(img, p, -x if espejo else x, y, -p["x"] if espejo else p["x"],
-                     p["cierre2"] if i else p["cierre"], forma)
+                     p["cierre2"] if i else p["cierre"], forma, espejo)
         if self.nariz:
             nx, ny = self.nariz
             x = np.abs(self.X - nx / self.zoom) / self.u
@@ -59,7 +60,7 @@ class Lienzo:
             img[(y >= 0.07 - 0.22 * x**2) & (y <= 0.42 - 0.62 * x - 0.13 * x**2) & (x < 0.5)] = self.color["fondo"]
         return img
 
-    def ojo(self, img, p, x, y, mira_x, cierre, forma):
+    def ojo(self, img, p, x, y, mira_x, cierre, forma, espejo):
         """`forma`: la de la pupila y, tras una barra, el color del ojo: "estrella/oro"."""
         forma, _, tono = forma.partition("/")
         r = p["redondo"]
@@ -91,12 +92,18 @@ class Lienzo:
         pw, ph = p["pw"], p["ph"]
         if forma in DIBUJOS:
             m = np.array([[int(v) for v in fila] for fila in DIBUJOS[forma]], bool)
+            if espejo and forma == "nota":  # las demás son simétricas o no se nota
+                m = m[:, ::-1]
             alto, ancho = m.shape
             e = pw * 7 / 3 / ancho
             f, k = np.floor(b / e + alto / 2).astype(int), np.floor(a / e + ancho / 2).astype(int)
             ok = (f >= 0) & (f < alto) & (k >= 0) & (k < ancho)
             pupila = np.zeros_like(ok)
             pupila[ok] = m[f[ok], k[ok]]
+        elif forma == "barras":
+            k = np.floor((a + 0.5) / 0.2)
+            alta = 0.12 + (pw + 0.1) * np.abs(np.sin(p["fase"] + k * 2.1))
+            pupila = (k >= 0) & (k < 5) & ((a + 0.5) % 0.2 < 0.14) & (b < 0.42) & (b > 0.42 - 1.5 * alta)
         elif forma == "bloque":
             pupila = np.maximum(np.abs(a), np.abs(b)) < pw
         else:
@@ -272,6 +279,68 @@ def juegos(dos):
     }
 
 
+def compas(lienzo, golpes):
+    """Un baile a 120 golpes por minuto: el programa lo acelera o lo frena para que cada golpe caiga con la canción.
+
+    `golpes`: (pose en el golpe, pose entre dos golpes, [pupila]). Cada uno dura 500 ms."""
+    fuerza, tiempo = (1.0, 0.8, 0.42, 0.12, 0.0, 0.45), (80, 80, 90, 80, 80, 90)
+    mezcla = lambda a, b, t: {c: b[c] + (a[c] - b[c]) * t for c in BASE}
+    cuadros = []
+    for i, (golpe, suelto, *forma) in enumerate(golpes):
+        ultimo = i + 1 == len(golpes)
+        golpe, suelto = BASE | (golpe if i else {}), BASE | suelto
+        sig, *_, forma_sig = (*golpes[(i + 1) % len(golpes)], *(() if len(golpes[(i + 1) % len(golpes)]) > 2 else ("rendija",)))
+        for k, (f, ms) in enumerate(zip(fuerza, tiempo)):
+            if k < 5:
+                pose, dibujo = mezcla(golpe, suelto, f), (forma or ["rendija"])[0]
+            else:
+                pose, dibujo = mezcla(BASE | sig, suelto, f), forma_sig
+            if ultimo and k > 2:
+                pose, dibujo = mezcla(BASE, pose, (k - 2) / 3), "rendija"
+            cuadros.append((lienzo.pinta(pose, dibujo), ms))
+    return cuadros
+
+
+def musica(dos):
+    """Expresiones para cuando suena música: 16 golpes cada una."""
+    cerrar = dict(cierre=1.0, cierre2=1.0)
+    feliz = dict(redondo=0.55, sube=0.12, y=-0.28, pw=0.24, ph=0.42)
+    abierto = dict(redondo=0.35)
+    ira = dict(ceja=0.2, sube=0.66, arco=-0.15, pw=0.1)
+    entornado = dict(redondo=0.4, cierre=0.5, cierre2=0.5, pw=0.3, y=0.1)
+    lado = lambda i: 1 if i % 2 else -1
+
+    def dibujo(pose, chica, grande, formas):
+        """Entra y sale con los ojos cerrados y cambia de color a la mitad."""
+        lista = [({}, cerrar)]
+        for n, forma in enumerate(formas):
+            veces = 15 // len(formas) if n + 1 < len(formas) else 15 - 15 // len(formas) * n
+            for i in range(veces):
+                golpe = abierto | pose(i) | dict(pw=grande)
+                lista.append((golpe, cerrar if i + 1 == veces else abierto | pose(i) | dict(pw=chica), forma))
+        return lista
+
+    guinos = (dict(cierre=1.0), dict(cierre2=1.0)) if dos else (cerrar, {})
+    return {
+        # Cabecea con los ojos sonrientes
+        "musica_ritmo": [(feliz | dict(salto=0.13, nariz=0.08, x=0.18 * lado(i // 4)), feliz | dict(salto=-0.07, x=0.18 * lado(i // 4))) for i in range(16)],
+        # Notas en las pupilas
+        "musica_notas": dibujo(lambda i: dict(salto=0.05 * lado(i)), 0.34, 0.5, ["nota/celeste", "nota/morado", "nota/oro"]),
+        # Se deja llevar con los ojos entornados
+        "musica_vaiven": [(entornado | dict(tiembla=9 * lado(i), salto=0.1, cierre=0.75, cierre2=0.75), entornado | dict(tiembla=5 * lado(i))) for i in range(16)],
+        # Un ecualizador en cada ojo
+        "musica_ecualizador": dibujo(lambda i: dict(fase=i * 1.3), 0.02, 0.5, ["barras/verde", "barras/celeste"]),
+        # Sacude la cabeza como en un concierto
+        "musica_rock": [(ira | dict(salto=0.24, nariz=0.2, tiembla=lado(i)), ira | dict(salto=-0.14, nariz=-0.1)) for i in range(16)],
+        # El corazón le late con la canción
+        "musica_corazon": dibujo(lambda i: {}, 0.3, 0.46, ["corazon"]),
+        # Guiña un ojo y luego el otro
+        "musica_baile": [(feliz | guinos[i % 2] | dict(salto=0.08, tiembla=4 * lado(i), nariz=-0.08), feliz | dict(salto=-0.05)) for i in range(16)],
+        # Se le llenan los ojos de estrellas
+        "musica_emocion": dibujo(lambda i: dict(redondo=0.7), 0.32, 0.48, ["estrella/oro", "estrella/naranja"]),
+    }
+
+
 def main():
     raiz = Path(__file__).parent
     lienzos = {
@@ -292,6 +361,11 @@ def main():
             total = guarda(raiz / nombre / f"{expresion}.gif", lienzo, cuadros)
             menos, mas = (4, 13) if expresion in largas else (3, 5)
             assert menos <= total <= mas, f"{expresion} debe durar entre {menos} y {mas} segundos"
+        for expresion, golpes in musica(dos).items():
+            cuadros = compas(lienzo, golpes)
+            assert all(np.array_equal(cuadros[i][0], quieto) for i in (0, -1)), f"{expresion} no enlaza con el reposo"
+            total = guarda(raiz / nombre / f"{expresion}.gif", lienzo, cuadros)
+            assert total == 8, f"{expresion} no va a compás"
 
 
 main()

@@ -122,6 +122,7 @@ impl Listener {
         self.shared.heard.lock().unwrap().as_ref().is_some_and(|h| h.at.elapsed() < Duration::from_millis(500) && h.ear.hiss())
     }
 
+    /// Hace como que suena algo.
     #[cfg(test)]
     pub fn pretend(&self, track: Option<Track>, ear: Option<Ear>) {
         *self.shared.track.lock().unwrap() = track;
