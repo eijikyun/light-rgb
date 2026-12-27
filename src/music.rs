@@ -710,10 +710,8 @@ mod program_audio {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Sender, channel};
     use std::time::Duration;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows::core::{HRESULT, IUnknown, Interface, Ref, Result, implement};
 
     pub const RATE: u32 = 48_000;
@@ -738,15 +736,6 @@ mod program_audio {
         reserved: [u16; 3],
         size: u32,
         data: *const AUDIOCLIENT_ACTIVATION_PARAMS,
-    }
-
-    struct Event(HANDLE);
-    impl Drop for Event {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
     }
 
     fn activate(pid: u32) -> anyhow::Result<IAudioClient> {
@@ -792,14 +781,13 @@ mod program_audio {
                 wBitsPerSample: 32,
                 cbSize: 0,
             };
-            let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | CONVERT;
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &format, None)?;
-            let event = Event(CreateEventW(None, false, false, None)?);
-            client.SetEventHandle(event.0)?;
+            let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | CONVERT;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 5_000_000, 0, &format, None)?;
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
             while !stop.load(Ordering::Relaxed) {
-                WaitForSingleObject(event.0, 200);
+                // Windows avisa 100 veces por segundo; recogerlo por tandas despierta al procesador mucho menos.
+                std::thread::sleep(Duration::from_millis(30));
                 while capture.GetNextPacketSize()? > 0 {
                     let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                     capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
@@ -978,6 +966,13 @@ pub mod tests {
         let t = Instant::now();
         heard(&sound);
         eprintln!("analizar 10 s de sonido: {:?}", t.elapsed());
+        let l = Listener::new(true);
+        l.need(Need::Pet, true);
+        std::thread::sleep(Duration::from_secs(2));
+        let (cpu, t) = (crate::ui::tests::usage().1, Instant::now());
+        std::thread::sleep(Duration::from_secs(15));
+        let pct = (crate::ui::tests::usage().1 - cpu) as f64 / t.elapsed().as_millis() as f64 * 100.0;
+        eprintln!("escuchar: {pct:.2} % de un núcleo, suena: {}", l.now(0.0).is_some());
     }
 
     /// `cargo test --release oye_la_musica -- --ignored --nocapture`, con música puesta.
