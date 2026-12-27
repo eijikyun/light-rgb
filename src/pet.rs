@@ -151,11 +151,11 @@ struct Dance {
     sound: Option<Sound>,
     /// No tiene expresiones musicales propias: se mueve entera.
     bounce: bool,
-    /// Cartel en japonés y los segundos que lleva puesto.
+    /// Viñeta con una onomatopeya japonesa y los segundos que lleva puesto.
     word: Option<(usize, f32)>,
 }
 
-/// En una canción japonesa sale un cartel al empezar y de vez en cuando.
+/// En una canción japonesa sale una viñeta al empezar y de vez en cuando.
 const WORD_EVERY: f32 = 26.0;
 const WORD_LASTS: f32 = 4.0;
 /// Golpes que dura cada expresión musical, que es lo que duran sus animaciones.
@@ -574,7 +574,7 @@ impl PetController {
         let tune = g.dancing()?;
         let since = tune.since.elapsed().as_secs_f32() - 1.0;
         let shown = since.rem_euclid(WORD_EVERY);
-        // La primera es siempre «emocionante»; luego se van turnando.
+        // La primera es siempre ワクワク; luego se van turnando.
         let word = (tune.japanese && since >= 0.0 && shown < WORD_LASTS).then(|| ((since / WORD_EVERY) as usize % WORDS.len(), shown));
         let bounce = g.music_faces.iter().all(|f| f.0 != PetEmotion::Music || g.custom_sprites.get("sleep") == f.1.as_ref()) && g.builtin_kind != "cat";
         Some(Dance { sound, bounce, word })
@@ -2568,53 +2568,75 @@ fn draw_notes(img: &mut RgbaImage, beats: f64) {
     }
 }
 
-/// Carteles de cómic japonés. El primero es «emocionante».
-const WORDS: [&[u8]; 4] = [
-    include_bytes!("../ui/assets/kanji/emocionante.png"),
-    include_bytes!("../ui/assets/kanji/lo_mejor.png"),
-    include_bytes!("../ui/assets/kanji/temazo.png"),
-    include_bytes!("../ui/assets/kanji/que_fuego.png"),
-];
+macro_rules! brush {
+    ($($name:literal),*) => { [$(include_bytes!(concat!("../ui/assets/manga/", $name, ".png"))),*] };
+}
 
-/// El cartel entra de golpe, late con la canción y sale encogiéndose, con líneas de velocidad detrás.
+/// Letras a brochazos, en el orden que usan las palabras.
+const LETTERS: [&[u8]; 10] = brush!("wa", "ku", "no", "ri", "do", "ki", "sa", "i", "ko", "larga");
+/// Onomatopeyas de manga: ワクワク (qué emoción), ノリノリ (con todo el ritmo), ドキドキ (el corazón a mil) y サイコー (lo mejor).
+const WORDS: [[usize; 4]; 4] = [[0, 1, 0, 1], [2, 3, 2, 3], [4, 5, 4, 5], [6, 7, 8, 9]];
+
+/// Una viñeta pequeña arriba, a un lado, para no tapar la cara. Las letras caen una a una y tiemblan con la canción.
 fn draw_word(img: &mut RgbaImage, word: usize, shown: f32, hit: f32) {
-    static ART: std::sync::OnceLock<Vec<RgbaImage>> = std::sync::OnceLock::new();
-    let art = ART.get_or_init(|| WORDS.iter().map(|b| image::load_from_memory(b).expect("imagen incluida en el ejecutable").to_rgba8()).collect());
-    let art = &art[word % art.len()];
+    static ART: std::sync::OnceLock<Vec<image::GrayImage>> = std::sync::OnceLock::new();
+    let art = ART.get_or_init(|| LETTERS.iter().map(|b| image::load_from_memory(b).expect("imagen incluida en el ejecutable").to_luma8()).collect());
     let (w, h) = (img.width() as f32, img.height() as f32);
-    let (enter, leave) = ((shown / 0.25).min(1.0), ((WORD_LASTS - shown) / 0.2).clamp(0.0, 1.0));
-    let scale = (w * 0.86 / art.width() as f32).min(h * 0.72 / art.height() as f32);
-    let size = scale * (1.0 + 0.9 * (1.0 - enter) + 0.07 * hit) * leave;
-    // Tiembla al caer, y en cada golpe un poco.
-    let shake = (5.0 * (1.0 - ((shown - 0.25) / 0.35).clamp(0.0, 1.0)) + 1.5 * hit) * scale;
-    let step = (shown * 12.0) as i32;
-    let (cx, cy) = (w * 0.5 + if step % 2 == 0 { shake } else { -shake }, h * 0.6 + if step % 3 == 0 { shake } else { -shake } * 0.6);
-
-    // Las líneas cambian varias veces por segundo, como en una viñeta de acción.
+    let high = (h * 0.225).min(w * 0.2);
+    let wide = high * 3.3;
+    // Entra y sale por el borde de arriba; una vez a la izquierda y otra a la derecha.
+    let away = 1.0 - (shown / 0.15).min(1.0) * ((WORD_LASTS - shown) / 0.15).clamp(0.0, 1.0);
+    let left = if word % 2 == 0 { w * 0.015 } else { w * 0.985 - wide };
+    let top = h * 0.012 - away * (high + 4.0);
+    let slant = high * 0.16;
+    // Paralelogramo blanco con un marco negro por dentro
+    let inside = |x: f32, y: f32, edge: f32| {
+        let lean = slant * (1.0 - (y - top) / high);
+        y >= top + edge && y < top + high - edge && x >= left + lean + edge && x < left + wide - slant + lean - edge
+    };
+    let line = (high / 26.0).max(1.5);
     let turn = (shown * 8.0) as u32;
-    for i in 0..28u32 {
-        let mix = (i * 73 + turn * 131) % 97;
-        let angle = (i as f32 + mix as f32 / 97.0) * std::f32::consts::TAU / 28.0;
-        let (sin, cos) = angle.sin_cos();
-        let near = 0.7 + 0.25 * ((mix * 37) % 53) as f32 / 53.0;
-        let at = |k: f32| (cx + cos * k * w * 0.62, cy + sin * k * h * 0.58);
-        let ((x0, y0), (x1, y1)) = (at(near), at(1.7));
-        let wide = (4.0 + (mix % 6) as f32) * scale;
-        fill_triangle(img, (x0, y0), (x1 - sin * wide, y1 + cos * wide), (x1 + sin * wide, y1 - cos * wide), [255, 255, 255], 0.85 * enter * leave);
+    // Las líneas de velocidad salen de abajo a la izquierda y cambian varias veces por segundo.
+    let (ox, oy) = (left + wide * 0.3, top + high * 1.25);
+    for y in top.max(0.0) as u32..(top + high).clamp(0.0, h) as u32 {
+        for x in left.max(0.0) as u32..(left + wide).clamp(0.0, w) as u32 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            if !inside(px, py, 0.0) {
+                continue;
+            }
+            let frame = inside(px, py, line) && !inside(px, py, line * 2.2);
+            let (dx, dy) = (px - ox, py - oy);
+            let slot = dx.atan2(-dy) * 13.0;
+            let mix = (slot.floor() as i32 as u32).wrapping_mul(0x9E37_79B9).wrapping_add(turn.wrapping_mul(0x85EB_CA6B)) >> 16;
+            let far = dx.hypot(dy) / high;
+            let from = 1.0 + (mix % 64) as f32 / 64.0;
+            let thick = 0.05 + 0.12 * ((mix >> 6) % 16) as f32 / 16.0;
+            let streak = far > from && (slot.rem_euclid(1.0) - 0.5).abs() < thick * ((far - from) * 2.0).min(1.0);
+            let v = if frame || streak && inside(px, py, line) { 0 } else { 255 };
+            img.put_pixel(x, y, Rgba([v, v, v, 255]));
+        }
     }
 
-    let (sw, sh) = (art.width() as f32 * size, art.height() as f32 * size);
-    if sw < 2.0 {
-        return;
-    }
-    let (left, top) = (cx - sw / 2.0, cy - sh / 2.0);
-    for y in top.max(0.0) as u32..(top + sh).clamp(0.0, h) as u32 {
-        for x in left.max(0.0) as u32..(left + sw).clamp(0.0, w) as u32 {
-            let (u, v) = ((x as f32 - left) / size, (y as f32 - top) / size);
-            if u >= 0.0 && v >= 0.0 && u < art.width() as f32 && v < art.height() as f32 {
-                let c = art.get_pixel(u as u32, v as u32);
-                if c.0[3] > 127 {
-                    img.put_pixel(x, y, *c);
+    for (i, letter) in WORDS[word % WORDS.len()].into_iter().enumerate() {
+        let since = shown - 0.12 - 0.13 * i as f32;
+        if since < 0.0 {
+            break;
+        }
+        // Cae grande y se clava en su sitio
+        let size = high * (1.02 + 0.7 * (1.0 - since / 0.12).max(0.0) + 0.09 * hit);
+        let shake = high * (0.05 * hit + 0.08 * (1.0 - since / 0.4).max(0.0));
+        let side = if (shown * 12.0) as usize % 2 == i % 2 { 1.0 } else { -1.0 };
+        let step = (wide - slant * 2.0) / 4.0;
+        let cx = left + slant + step * (i as f32 + 0.5) + side * shake * 0.5;
+        let cy = top + high * if i % 2 == 0 { 0.47 } else { 0.53 } + side * shake;
+        let n = size.round().max(1.0) as u32;
+        let glyph = image::imageops::resize(&art[letter], n, n, FilterType::Triangle);
+        // Primero un filo blanco, que la separa de las líneas.
+        for (dx, dy, v) in [(-line, 0.0, 255), (line, 0.0, 255), (0.0, -line, 255), (0.0, line, 255), (0.0, 0.0, 0)] {
+            for (gx, gy, p) in glyph.enumerate_pixels().filter(|g| g.2.0[0] > 8) {
+                let (x, y) = (cx - size / 2.0 + gx as f32 + dx, cy - size / 2.0 + gy as f32 + dy);
+                if inside(x, y, line * 2.2) {
+                    blend_px(img, x as i32, y as i32, v, v, v, p.0[0] as f32 / 255.0);
                 }
             }
         }
@@ -2871,7 +2893,7 @@ mod tests {
         assert!(pet.current_target().0 == PetEmotion::Sleep && pet.dance().is_none(), "sin música descansa");
     }
 
-    /// Hoja con la mascota bailando y los carteles, para mirarla.
+    /// Hoja con la mascota bailando y las viñetas, para mirarla.
     #[test]
     fn capturas_musica() {
         let (music, _) = playing(120.0, true);
@@ -2884,7 +2906,7 @@ mod tests {
         for (row, (cfg, word)) in [(&cat, 0), (&eyes(), 0), (&eyes(), 1), (&eyes(), 2), (&other, 3)].into_iter().enumerate() {
             let pet = PetController::new(cfg, Arc::clone(&music));
             let mut r = PetRenderer::new(&pet);
-            for (col, at) in [0.6, 1.08, 1.4, 6.5].into_iter().enumerate() {
+            for (col, at) in [1.2, 1.42, 2.4, 6.5].into_iter().enumerate() {
                 pet.tick_random_mood();
                 pet.inner.lock().unwrap().tune.as_mut().unwrap().since = Instant::now() - Duration::from_secs_f32(at + word as f32 * WORD_EVERY);
                 r.pending = Some((pet.current_target().0, pet.current_target().2));

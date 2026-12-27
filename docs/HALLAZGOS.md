@@ -135,5 +135,5 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 - **Con algo a pantalla completa manda la pantalla**, aunque haya música. En la mascota mandan las expresiones del juego.
 - **Animaciones a compás:** los GIF musicales están dibujados a 120 golpes por minuto (500 ms cada uno, 16 golpes). El programa no los pasa con el reloj, sino con los golpes de la canción, y se adelanta 80 ms, que es lo que tarda en verse un cuadro en la pantalla LCD. Un GIF propio en una acción de tipo música va igual.
 - **Canciones japonesas:** se reconocen por la escritura o por una lista de artistas y series. Un título solo con caracteres chinos también cuenta como japonés: sin más datos no se distinguen.
-- **Carteles** (`ui/assets/kanji/`): 感動 «emocionante», 最高 «lo mejor», 神曲 «temazo» y 熱い «qué fuego». Van como imagen, para no depender de que el PC tenga letra japonesa.
+- **Viñetas** (`ui/assets/manga/`): ワクワク «qué emoción», ノリノリ «con todo el ritmo», ドキドキ «el corazón a mil» y サイコー «lo mejor». Las letras se dibujan a brochazos con `generar.py`, sin ninguna fuente. Salen arriba, a un lado, para no tapar la cara: 4 s al empezar la canción y cada 26 s.
 - **Mascotas ya guardadas:** al abrir esta versión reciben una sola vez sus expresiones musicales (`music_added`). Si se borran, no vuelven.
