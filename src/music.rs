@@ -1,5 +1,5 @@
-//! Lo que está sonando en el PC: qué canción es, según el reproductor, y su ritmo, según el sonido que sale por los
-//! altavoces. No usa el micrófono, y el sonido se analiza al momento: no se guarda ni sale del equipo.
+//! Lo que está sonando en el PC: qué canción es, según el reproductor, y su ritmo, según el sonido de ese
+//! programa. No usa el micrófono, y el sonido se analiza al momento: no se guarda ni sale del equipo.
 
 use std::f32::consts::{PI, TAU};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -61,8 +61,13 @@ struct Heard {
 struct Shared {
     needs: Mutex<[bool; 3]>,
     track: Mutex<Option<Track>>,
-    heard: Mutex<Option<Heard>>,
+    /// La música.
+    heard: Slot,
+    /// Todo lo que suena, para la lluvia.
+    around: Slot,
 }
+
+type Slot = Arc<Mutex<Option<Heard>>>;
 
 pub struct Listener {
     shared: Arc<Shared>,
@@ -119,7 +124,7 @@ impl Listener {
 
     /// Suena un ruido continuo, como el de la lluvia.
     pub fn hiss(&self) -> bool {
-        self.shared.heard.lock().unwrap().as_ref().is_some_and(|h| h.at.elapsed() < Duration::from_millis(500) && h.ear.hiss())
+        self.shared.around.lock().unwrap().as_ref().is_some_and(|h| h.at.elapsed() < Duration::from_millis(500) && h.ear.hiss())
     }
 
     /// Hace como que suena algo.
@@ -405,28 +410,45 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 
 /// Reproductores: lo que suena en ellos es música.
 const PLAYERS: &[&str] = &[
-    "spotify", "itunes", "applemusic", "zunemusic", "zunevideo", "foobar", "aimp", "winamp", "musicbee", "tidal", "deezer", "amazonmusic",
-    "amazon music", "youtube music", "youtubemusic", "youtube-music", "ytmdesktop", "cider", "wmplayer", "mediamonkey", "qobuz", "strawberry",
+    "spotify", "itunes", "applemusic", "zunemusic", "foobar", "aimp", "winamp", "musicbee", "tidal", "deezer", "amazonmusic",
+    "amazon music", "youtube music", "youtubemusic", "youtube-music", "ytmdesktop", "cider", "mediamonkey", "qobuz", "strawberry",
 ];
 /// Páginas de música, tal como salen en el título del navegador.
 const SITES: &[&str] = &["youtube music", "spotify", "soundcloud", "deezer", "tidal", "apple music", "amazon music", "bandcamp", "qobuz"];
 
-/// Si lo que suena en ese programa es música. En un navegador puede ser cualquier vídeo, así que hace falta ver la
+fn is_page(window: &str) -> bool {
+    SITES.iter().any(|s| window.contains(s))
+}
+
+/// Si lo que suena es de un reproductor conocido. En un navegador puede ser cualquier vídeo, así que hace falta ver la
 /// página; `before` dice que ya se había visto, porque el título solo enseña la pestaña de delante.
-fn is_music(app: &str, title: &str, album: &str, windows: &[String], before: bool) -> bool {
+fn is_music(app: &str, title: &str, windows: &[(String, u32)], before: bool) -> bool {
     let app = app.to_lowercase();
     if PLAYERS.iter().any(|p| app.contains(p)) {
         return true;
     }
-    let title = title.to_lowercase();
-    let page = |w: &String| SITES.iter().any(|s| w.contains(s));
-    let video = windows.iter().any(|w| !title.is_empty() && w.contains(&title) && w.contains("- youtube") && !page(w));
-    !video && (before || !album.trim().is_empty() || windows.iter().any(page))
+    // Lo que suena está en una ventana que no es de música: YouTube, Twitch…
+    let title = title.trim().to_lowercase();
+    let other = title.chars().count() > 2 && windows.iter().any(|(w, _)| w.contains(&title) && !is_page(w));
+    !other && (before || windows.iter().any(|(w, _)| is_page(w)))
+}
+
+/// Proceso principal del programa al que Windows llama `app` («Spotify.exe», «Brave», «MSEdge»…). `list` lleva el
+/// número, el padre y el ejecutable de cada proceso.
+fn program(app: &str, list: &[(u32, u32, String)]) -> Option<u32> {
+    let plain = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let app = plain(app);
+    let name = |exe: &str| plain(exe.to_lowercase().trim_end_matches(".exe"));
+    let best = list.iter().map(|p| name(&p.2)).filter(|n| n.len() > 3 && app.contains(n.as_str())).max_by_key(String::len)?;
+    let same: Vec<_> = list.iter().filter(|p| name(&p.2) == best).collect();
+    // El que abrió a los demás: así entra también el que pone el sonido.
+    let roots = same.iter().filter(|p| !same.iter().any(|q| q.0 == p.1));
+    roots.max_by_key(|p| same.iter().filter(|q| q.1 == p.0).count()).map(|p| p.0)
 }
 
 /// Canción que anuncia el título de una página de música, por si el reproductor no la dice.
-fn from_window(windows: &[String]) -> Option<String> {
-    windows.iter().find_map(|w| {
+fn from_window(windows: &[(String, u32)]) -> Option<String> {
+    windows.iter().find_map(|(w, _)| {
         let (song, _) = w.split_once(" | youtube music").or_else(|| w.split_once(" - youtube music"))?;
         Some(song.trim().to_string()).filter(|s| !s.is_empty())
     })
@@ -488,58 +510,104 @@ mod windows_audio {
         manager: Option<Manager>,
         /// Programa en el que ya se vio una página de música.
         known: Option<String>,
-        capture: Option<Capture>,
+        /// El programa que suena y su proceso. Se olvida al parar la música, por si se reinicia.
+        owner: Option<(String, u32)>,
+        /// Solo el programa que pone la música.
+        player: Option<Capture>,
+        /// Todo lo que suena: para la lluvia de los juegos, o si no se sabe qué programa es.
+        mix: Option<Capture>,
     }
 
+    /// Mientras existe, escucha.
     struct Capture {
-        _stream: cpal::Stream,
-        device: String,
+        from: Source,
         broken: Arc<AtomicBool>,
+        _keep: Keep,
+    }
+
+    #[derive(PartialEq, Clone, Debug)]
+    enum Source {
+        Program(u32),
+        Speakers(String),
+    }
+
+    enum Keep {
+        #[allow(dead_code)]
+        Stream(cpal::Stream),
+        Thread(Arc<AtomicBool>),
+    }
+
+    impl Drop for Keep {
+        fn drop(&mut self) {
+            if let Self::Thread(stop) = self {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Deja abierta la captura que hace falta, y ninguna otra.
+    fn tune(capture: &mut Option<Capture>, want: Option<Source>, slot: &Slot) {
+        let kept = capture.as_ref().is_some_and(|c| Some(&c.from) == want.as_ref() && !c.broken.load(Ordering::Relaxed));
+        if kept {
+            return;
+        }
+        if capture.take().is_some() {
+            *slot.lock().unwrap() = None;
+        }
+        *capture = match want {
+            Some(Source::Program(pid)) => Some(open_program(pid, slot)),
+            Some(Source::Speakers(name)) => open_speakers(name, slot).ok(),
+            None => None,
+        };
     }
 
     impl Watch {
         pub fn look(&mut self, shared: &Arc<Shared>) {
             let [lights, pet, rain] = *shared.needs.lock().unwrap();
-            let track = if lights || pet { self.playing() } else { None };
-            let on = track.is_some() || rain;
+            let found = if lights || pet { self.playing() } else { None };
+            let speakers = || cpal::default_host().default_output_device().and_then(|d| d.name().ok()).map(Source::Speakers);
+            let source = found.as_ref().and_then(|(_, pid)| pid.map(Source::Program).or_else(speakers));
+            let track = found.map(|f| f.0);
+            if track.is_none() {
+                self.owner = None;
+            }
             {
                 let mut now = shared.track.lock().unwrap();
                 if *now != track {
                     *now = track;
                 }
             }
-            let device = on.then(|| cpal::default_host().default_output_device()).flatten();
-            let name = device.as_ref().and_then(|d| d.name().ok()).unwrap_or_default();
-            if self.capture.as_ref().is_some_and(|c| device.is_none() || c.device != name || c.broken.load(Ordering::Relaxed)) {
-                self.capture = None;
-                *shared.heard.lock().unwrap() = None;
-            }
-            if let (Some(device), None) = (device, &self.capture) {
-                self.capture = open(&device, name, shared).ok();
-            }
+            tune(&mut self.player, source, &shared.heard);
+            tune(&mut self.mix, rain.then(speakers).flatten(), &shared.around);
         }
 
         pub fn close(&mut self, shared: &Shared) {
             *self = Self::default();
             *shared.track.lock().unwrap() = None;
             *shared.heard.lock().unwrap() = None;
+            *shared.around.lock().unwrap() = None;
         }
 
-        fn playing(&mut self) -> Option<Track> {
+        /// Canción que suena y el proceso que la pone.
+        fn playing(&mut self) -> Option<(Track, Option<u32>)> {
             let windows = crate::pet::window_titles();
             let found = self.sessions().map(|sessions| {
                 let any = !sessions.is_empty();
                 let song = sessions.iter().find_map(|s| self.song(s, &windows));
                 (any, song)
             });
-            let (title, artist) = match found {
+            let (app, title, artist) = match found {
                 Ok((_, Some(song))) => song,
                 // El navegador puede no contarle a Windows lo que suena.
-                Ok((false, None)) | Err(_) => (from_window(&windows)?, String::new()),
+                Ok((false, None)) | Err(_) => (String::new(), from_window(&windows)?, String::new()),
                 Ok((true, None)) => return None,
             };
             let japanese = is_japanese(&title, &artist);
-            Some(Track { title, artist, japanese })
+            // Firefox no da su nombre: vale el dueño de la ventana con la página.
+            let search = || program(&app, &processes()).or_else(|| windows.iter().find(|w| is_page(&w.0)).map(|w| w.1));
+            let pid = self.owner.as_ref().filter(|o| o.0 == app).map(|o| o.1).or_else(search);
+            self.owner = pid.map(|pid| (app, pid));
+            Some((Track { title, artist, japanese }, pid))
         }
 
         fn sessions(&mut self) -> windows::core::Result<Vec<Session>> {
@@ -550,47 +618,205 @@ mod windows_audio {
             Ok(list.into_iter().collect())
         }
 
-        fn song(&mut self, s: &Session, windows: &[String]) -> Option<(String, String)> {
+        fn song(&mut self, s: &Session, windows: &[(String, u32)]) -> Option<(String, String, String)> {
             let app = s.SourceAppUserModelId().ok()?.to_string();
             if s.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? != Status::Playing {
                 return None;
             }
             let info = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
             let text = |t: windows::core::Result<windows::core::HSTRING>| t.map(|t| t.to_string()).unwrap_or_default();
-            let (title, artist, album) = (text(info.Title()), text(info.Artist()), text(info.AlbumTitle()));
+            let (title, artist) = (text(info.Title()), text(info.Artist()));
             let before = self.known.as_ref() == Some(&app);
-            if !is_music(&app, &title, &album, windows, before) {
+            if !is_music(&app, &title, windows, before) {
                 if before {
                     self.known = None;
                 }
                 return None;
             }
-            self.known = Some(app);
-            Some((title, artist))
+            self.known = Some(app.clone());
+            Some((app, title, artist))
         }
     }
 
-    /// Abre lo que sale por los altavoces.
-    fn open(device: &cpal::Device, name: String, shared: &Arc<Shared>) -> anyhow::Result<Capture> {
+    /// Procesos en marcha: número, padre y ejecutable.
+    pub fn processes() -> Vec<(u32, u32, String)> {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::ToolHelp::*;
+        let mut out = Vec::new();
+        unsafe {
+            let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+            let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(list, &mut p).is_ok();
+            while more {
+                let len = p.szExeFile.iter().position(|c| *c == 0).unwrap_or(p.szExeFile.len());
+                out.push((p.th32ProcessID, p.th32ParentProcessID, String::from_utf16_lossy(&p.szExeFile[..len])));
+                more = Process32NextW(list, &mut p).is_ok();
+            }
+            let _ = CloseHandle(list);
+        }
+        out
+    }
+
+    fn hear(slot: &Slot, mono: impl Iterator<Item = f32>) {
+        if let Some(h) = slot.lock().unwrap().as_mut() {
+            h.ear.feed(mono);
+            h.at = Instant::now();
+        }
+    }
+
+    /// Escucha todo lo que sale por los altavoces.
+    fn open_speakers(name: String, slot: &Slot) -> anyhow::Result<Capture> {
+        let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("sin salida de sonido"))?;
         let config = device.default_output_config()?;
         anyhow::ensure!(config.sample_format() == cpal::SampleFormat::F32, "formato de sonido no admitido");
         let (rate, channels) = (config.sample_rate().0, config.channels().max(1) as usize);
-        *shared.heard.lock().unwrap() = Some(Heard { ear: Ear::new(rate), at: Instant::now() });
+        *slot.lock().unwrap() = Some(Heard { ear: Ear::new(rate), at: Instant::now() });
         let broken = Arc::new(AtomicBool::new(false));
-        let (failed, shared) = (Arc::clone(&broken), Arc::clone(shared));
+        let (failed, slot) = (Arc::clone(&broken), Arc::clone(slot));
         let stream = device.build_input_stream(
             &config.into(),
-            move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                if let Some(h) = shared.heard.lock().unwrap().as_mut() {
-                    h.ear.feed(data.chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
-                    h.at = Instant::now();
-                }
-            },
+            move |data: &[f32], _: &cpal::InputCallbackInfo| hear(&slot, data.chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32)),
             move |_| failed.store(true, Ordering::Relaxed),
             None,
         )?;
         stream.play()?;
-        Ok(Capture { _stream: stream, device: name, broken })
+        Ok(Capture { from: Source::Speakers(name), broken, _keep: Keep::Stream(stream) })
+    }
+
+    /// Escucha solo ese programa y los procesos que abre.
+    fn open_program(pid: u32, slot: &Slot) -> Capture {
+        *slot.lock().unwrap() = Some(Heard { ear: Ear::new(program_audio::RATE), at: Instant::now() });
+        let (broken, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (failed, stopped, slot) = (Arc::clone(&broken), Arc::clone(&stop), Arc::clone(slot));
+        std::thread::spawn(move || {
+            let result = program_audio::listen(pid, &stopped, |data| {
+                // Tras parar, ese hueco puede ser ya de otra captura.
+                if !stopped.load(Ordering::Relaxed) {
+                    hear(&slot, data.as_chunks::<2>().0.iter().map(|c| (c[0] + c[1]) / 2.0));
+                }
+            });
+            if result.is_err() {
+                failed.store(true, Ordering::Relaxed);
+            }
+        });
+        Capture { from: Source::Program(pid), broken, _keep: Keep::Thread(stop) }
+    }
+}
+
+/// Captura del sonido de un solo programa (Windows 10 2004 o posterior). cpal no la ofrece.
+#[cfg(windows)]
+mod program_audio {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Sender, channel};
+    use std::time::Duration;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows::core::{HRESULT, IUnknown, Interface, Ref, Result, implement};
+
+    pub const RATE: u32 = 48_000;
+    const CONVERT: u32 = 0x8000_0000; // AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+    const FLOAT: u16 = 3; // WAVE_FORMAT_IEEE_FLOAT
+    const VT_BLOB: u16 = 65;
+
+    #[implement(IActivateAudioInterfaceCompletionHandler)]
+    struct Ready(Mutex<Sender<()>>);
+
+    impl IActivateAudioInterfaceCompletionHandler_Impl for Ready_Impl {
+        fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
+            let _ = self.0.lock().unwrap().send(());
+            Ok(())
+        }
+    }
+
+    /// Un PROPVARIANT con un bloque de datos dentro.
+    #[repr(C)]
+    struct Blob {
+        kind: u16,
+        reserved: [u16; 3],
+        size: u32,
+        data: *const AUDIOCLIENT_ACTIVATION_PARAMS,
+    }
+
+    struct Event(HANDLE);
+    impl Drop for Event {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn activate(pid: u32) -> anyhow::Result<IAudioClient> {
+        let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        };
+        let blob = Blob { kind: VT_BLOB, reserved: [0; 3], size: size_of_val(&params) as u32, data: &params };
+        let (tx, rx) = channel();
+        let ready: IActivateAudioInterfaceCompletionHandler = Ready(Mutex::new(tx)).into();
+        unsafe {
+            let op = ActivateAudioInterfaceAsync(
+                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                &IAudioClient::IID,
+                Some((&raw const blob).cast()),
+                &ready,
+            )?;
+            // `params` vive hasta aquí, que es lo que tarda en usarse.
+            rx.recv_timeout(Duration::from_secs(5))?;
+            let (mut code, mut client) = (HRESULT(0), None::<IUnknown>);
+            op.GetActivateResult(&mut code, &mut client)?;
+            code.ok()?;
+            Ok(client.ok_or_else(|| anyhow::anyhow!("sin captura"))?.cast()?)
+        }
+    }
+
+    /// Entrega el sonido en estéreo hasta que `stop` lo pare.
+    pub fn listen(pid: u32, stop: &AtomicBool, mut each: impl FnMut(&[f32])) -> anyhow::Result<()> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let client = activate(pid)?;
+            let format = WAVEFORMATEX {
+                wFormatTag: FLOAT,
+                nChannels: 2,
+                nSamplesPerSec: RATE,
+                nAvgBytesPerSec: RATE * 8,
+                nBlockAlign: 8,
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+            let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | CONVERT;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &format, None)?;
+            let event = Event(CreateEventW(None, false, false, None)?);
+            client.SetEventHandle(event.0)?;
+            let capture: IAudioCaptureClient = client.GetService()?;
+            client.Start()?;
+            while !stop.load(Ordering::Relaxed) {
+                WaitForSingleObject(event.0, 200);
+                while capture.GetNextPacketSize()? > 0 {
+                    let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                    capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                    if frames > 0 && !data.is_null() {
+                        let len = frames as usize * 2;
+                        if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                            each(&vec![0.0; len]);
+                        } else {
+                            each(std::slice::from_raw_parts(data.cast(), len));
+                        }
+                    }
+                    capture.ReleaseBuffer(frames)?;
+                }
+            }
+            client.Stop()?;
+        }
+        Ok(())
     }
 }
 
@@ -674,12 +900,14 @@ pub mod tests {
 
     #[test]
     fn reconoce_la_musica_y_la_japonesa() {
-        let w = |s: &str| vec![s.to_lowercase()];
-        assert!(is_music("Spotify.exe", "x", "", &[], false));
-        assert!(is_music("Brave", "そのまんま", "", &w("そのまんま | YouTube Music - Brave"), false));
-        assert!(!is_music("Brave", "Receta de pan", "", &w("Receta de pan - YouTube - Brave"), false));
-        assert!(is_music("Brave", "Otra", "", &w("Documento - Brave"), true), "la pestaña ya no está delante");
-        assert!(!is_music("Brave", "Receta de pan", "", &w("Receta de pan - YouTube - Brave"), true));
+        let w = |s: &str| vec![(s.to_lowercase(), 1)];
+        assert!(is_music("Spotify.exe", "x", &[], false));
+        assert!(is_music("Brave", "そのまんま", &w("そのまんま | YouTube Music - Brave"), false));
+        assert!(!is_music("Brave", "Receta de pan", &w("Receta de pan - YouTube - Brave"), false));
+        assert!(is_music("Brave", "Otra", &w("Documento - Brave"), true), "la pestaña ya no está delante");
+        assert!(!is_music("Brave", "Receta de pan", &w("Receta de pan - YouTube - Brave"), true));
+        assert!(!is_music("Brave", "Directo de hoy", &w("Directo de hoy - Twitch - Brave"), true), "solo reproductores conocidos");
+        assert!(!is_music("Brave", "Tema con disco", &w("Documento - Brave"), false));
         assert_eq!(from_window(&w("Idol - YOASOBI | YouTube Music - Brave")).as_deref(), Some("idol - yoasobi"));
         assert!(is_japanese("そのまんま - As it is", ""));
         assert!(is_japanese("Idol", "YOASOBI"));
@@ -690,6 +918,45 @@ pub mod tests {
         assert!(!is_japanese("Go With The Flow", "Queens of the Stone Age"));
         assert!(!is_japanese("다이너마이트 愛", "BTS"));
         assert!(!is_japanese("Despacito", "Luis Fonsi"));
+    }
+
+    #[test]
+    fn encuentra_el_programa_que_pone_la_musica() {
+        let list = [(1, 0, "explorer.exe"), (10, 1, "brave.exe"), (11, 10, "brave.exe"), (12, 10, "brave.exe"), (20, 1, "Discord.exe"),
+            (30, 1, "Spotify.exe"), (31, 30, "Spotify.exe"), (40, 1, "YouTube Music.exe"), (50, 99, "brave.exe")];
+        let list = list.map(|(pid, parent, exe)| (pid, parent, exe.to_string()));
+        assert_eq!(program("Brave", &list), Some(10));
+        assert_eq!(program("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", &list), Some(30));
+        assert_eq!(program("com.github.th-ch.youtube-music", &list), Some(40));
+        assert_eq!(program("308046B0AF4A39CB", &list), None, "Firefox no da su nombre");
+        assert_eq!(program("", &list), None);
+    }
+
+    /// `cargo test --release separa_los_programas -- --ignored --nocapture`, con música puesta: se oye en su programa y
+    /// no en los demás.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "escucha lo que suena en este PC"]
+    fn separa_los_programas() {
+        let mut roots = Vec::new();
+        for app in ["brave", "spotify", "chrome", "msedge", "discord", "claude", "explorer"] {
+            roots.extend(program(app, &windows_audio::processes()).map(|pid| (app, pid)));
+        }
+        std::thread::scope(|s| {
+            for (app, pid) in roots {
+                s.spawn(move || {
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let (start, mut n, mut sum) = (Instant::now(), 0usize, 0.0f64);
+                    let end = program_audio::listen(pid, &stop, |d| {
+                        n += d.len() / 2;
+                        sum += d.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+                        stop.store(start.elapsed() > Duration::from_secs(4), std::sync::atomic::Ordering::Relaxed);
+                    });
+                    eprintln!("{app}: {n} muestras, volumen {:.4} {end:?}", (sum / (2 * n).max(1) as f64).sqrt());
+                });
+            }
+            std::thread::sleep(Duration::from_secs(6));
+        });
     }
 
     /// Lo que cuesta mirar el reproductor, que se hace cada segundo y medio.

@@ -124,8 +124,8 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 
 ## Música: luces y mascota a compás (`src/music.rs`)
 
-- **Qué suena:** Windows dice qué reproductor está en marcha, el título y quién canta. Un navegador puede estar con cualquier vídeo: solo cuenta como música si hay una página de música a la vista (YouTube Music, Spotify, SoundCloud…) o si da el nombre del álbum. Una vez vista, vale aunque se cambie de pestaña.
-- **El sonido** se toma de lo que sale por los altavoces (WASAPI, modo *loopback*). No se usa el micrófono y nada se guarda ni se envía. Solo se escucha si las luces o la mascota lo necesitan y hay un reproductor sonando; para la lluvia, si hay algo a pantalla completa.
+- **Qué suena:** Windows dice qué reproductor está en marcha, el título y quién canta. Solo cuentan los reproductores conocidos: Spotify, Deezer, YouTube Music, Tidal, SoundCloud, Apple Music y otros (`PLAYERS` y `SITES`). En un navegador hace falta ver la página de música; una vez vista, vale aunque se cambie de pestaña. Si lo que suena está en otra página, como YouTube o Twitch, no cuenta.
+- **El sonido** se toma solo del programa que pone la música (captura de un proceso, de Windows 10 2004 en adelante), así que Discord o un juego no estropean el ritmo. Medido: con música en Brave, los demás programas dan silencio absoluto. Un navegador pone todas sus pestañas en el mismo proceso: esas no se pueden separar. Si no se sabe qué programa es, se escucha la mezcla de los altavoces; la lluvia siempre usa esa mezcla. No se usa el micrófono y nada se guarda ni se envía.
 - **Ritmo:** se marcan los sonidos que aparecen de golpe y se busca cada cuánto se repiten, entre 65 y 190 por minuto. Lo que costó:
   - Midiendo solo los últimos 8 s, el ritmo saltaba entre 81, 101, 121 y 152 con una canción de 101. Se suman los resultados anteriores y el ritmo que ya se sigue se queda mientras otro no encaje un 25 % mejor.
   - Los graves se comparan aparte. Mezclado todo, un bombo que cae donde antes hubo un platillo parecía el mismo golpe.

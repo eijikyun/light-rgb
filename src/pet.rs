@@ -823,6 +823,7 @@ mod win_detect {
     struct WindowEntry {
         title_lower: String,
         exe_lower: String,
+        pid: u32,
     }
 
     const KNOWN_GAMES: &[(&str, &str)] = &[
@@ -853,13 +854,13 @@ mod win_detect {
         "claude.exe", "lcd-rgb-ctl.exe",
     ];
 
-    /// Títulos de las ventanas abiertas, en minúsculas.
-    pub fn window_titles() -> Vec<String> {
+    /// Títulos de las ventanas abiertas, en minúsculas, y el proceso de cada una.
+    pub fn window_titles() -> Vec<(String, u32)> {
         let mut entries: Vec<WindowEntry> = Vec::new();
         unsafe {
             EnumWindows(collect_cb, (&mut entries as *mut Vec<WindowEntry>) as isize);
         }
-        entries.into_iter().map(|e| e.title_lower).collect()
+        entries.into_iter().map(|e| (e.title_lower, e.pid)).collect()
     }
 
     /// Nombre del juego conocido que está abierto, si hay alguno.
@@ -885,7 +886,7 @@ mod win_detect {
     #[cfg(test)]
     #[test]
     fn una_guia_en_el_navegador_no_es_un_juego() {
-        let w = |title: &str, exe: &str| [WindowEntry { title_lower: title.into(), exe_lower: exe.into() }];
+        let w = |title: &str, exe: &str| [WindowEntry { title_lower: title.into(), exe_lower: exe.into(), pid: 0 }];
         assert_eq!(find_game(&w("arc raiders wiki", "chrome.exe")), None);
         assert_eq!(find_game(&w("sin título", "notepad.exe")), None);
         assert_eq!(find_game(&w("", "pioneergame.exe")).as_deref(), Some("ARC Raiders"));
@@ -934,6 +935,7 @@ mod win_detect {
                 list.push(WindowEntry {
                     title_lower,
                     exe_lower,
+                    pid,
                 });
             }
             1
@@ -1001,7 +1003,7 @@ mod win_detect {
     pub fn detect_running_app(_rules: &[PetAppRule]) -> Option<(PetEmotion, String, Vec<Face>)> {
         None
     }
-    pub fn window_titles() -> Vec<String> {
+    pub fn window_titles() -> Vec<(String, u32)> {
         Vec::new()
     }
     pub fn game_running() -> Option<String> {
