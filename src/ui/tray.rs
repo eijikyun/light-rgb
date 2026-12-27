@@ -41,7 +41,6 @@ pub fn request_open(events: &EventSink) {
     }
 }
 
-#[cfg(test)]
 pub fn window() -> isize {
     WINDOW.load(Ordering::SeqCst)
 }
