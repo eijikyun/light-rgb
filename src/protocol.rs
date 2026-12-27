@@ -345,7 +345,7 @@ pub fn generate_test_pattern(width: u32, height: u32) -> DynamicImage {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::time::Instant;
 
@@ -423,6 +423,19 @@ mod tests {
         stream(&lcd, "cerrar y abrir sin saludo", 4);
     }
 
+    /// Ciclos de procesador gastados por este programa. El tiempo que da Windows va a saltos de 15 ms y con
+    /// tareas tan cortas sale cualquier cosa.
+    pub fn cycles() -> u64 {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn QueryProcessCycleTime(process: isize, cycles: *mut u64) -> i32;
+        }
+        let mut n = 0;
+        unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut n) };
+        n
+    }
+
     /// Lo que cuesta enviar cuadros según los trozos que hay en marcha a la vez.
     #[test]
     #[ignore = "usa la pantalla real"]
@@ -430,15 +443,15 @@ mod tests {
         let lcd = ThermalrightLcd::open().expect("cierra la aplicación");
         let frames: Vec<_> = (0..8).map(|i| frame(i * 30)).collect();
         for queue in [1, 8, 32, 128, 301, 1, 32] {
-            let (cpu, t0, mut busy) = (crate::ui::tests::usage().1, Instant::now(), Duration::ZERO);
-            const N: usize = 72;
+            let (cpu, tsc, mut busy) = (cycles(), unsafe { std::arch::x86_64::_rdtsc() }, Duration::ZERO);
+            const N: usize = 60;
             for i in 0..N {
                 let t = Instant::now();
                 lcd.pipe.write(&frames[i % 8], queue, Duration::from_secs(2)).unwrap();
                 busy += t.elapsed();
                 std::thread::sleep(Duration::from_millis(83).saturating_sub(t.elapsed()));
             }
-            let pct = (crate::ui::tests::usage().1 - cpu) as f64 / t0.elapsed().as_millis() as f64 * 100.0;
+            let pct = (cycles() - cpu) as f64 / (unsafe { std::arch::x86_64::_rdtsc() } - tsc) as f64 * 100.0;
             eprintln!("{queue:3} a la vez: {:.1} ms por cuadro, {pct:.2}% de un núcleo", busy.as_secs_f64() * 1000.0 / N as f64);
         }
         eprintln!("saludo final: {:?}", lcd.handshake().map(|d| (d.sub, d.width, d.height)).map_err(|e| format!("{e:#}")));

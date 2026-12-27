@@ -103,10 +103,11 @@ Medido el 25 de diciembre de 2026, con la mascota en la pantalla LCD y RivaTuner
 
 Repaso del 27 de diciembre de 2026, con la mascota bailando:
 
-- **Enviar a la pantalla LCD** es casi todo el gasto: 301 trozos por cuadro, y al bailar cambian 12 cuadros por segundo (en reposo, 2 o 3). El tiempo se va en Windows y el USB, no en el programa.
+- **Enviar a la pantalla LCD** es casi todo el gasto: 301 trozos por cuadro, y al bailar cambian 12 cuadros por segundo (en reposo, 2 o 3). A ese ritmo cuesta un 2,2 % de un núcleo, dentro de Windows y el USB. Se probó a mandar los trozos en tandas de 32, 100 y 301 y con un solo aviso por tanda: la diferencia es menor que el ruido. Ese es el suelo mientras cambien 12 cuadros por segundo.
+- **Cómo medir:** el tiempo de procesador que da Windows va a saltos de 15 ms; con tareas tan cortas, la misma prueba dio 0,8 y 6 %. Hay que contar ciclos (`QueryProcessCycleTime`).
 - **JPEG, descartado:** comprimir cada cuadro cuesta unos 2 ms, casi lo mismo que se ahorraría al enviarlo, y se vería peor. No se ha probado si la pantalla lo admite.
 - **La viñeta de manga** reducía las letras en cada cuadro: de 4,5 a 0,65 ms. Un cuadro bailando, ya empaquetado, cuesta 0,17 ms.
-- **El sonido** se recoge cada 30 ms, no cada vez que avisa Windows (100 veces por segundo). Analizarlo gasta un 0,3 % de un núcleo.
+- **El sonido** se recoge por tandas, no cada vez que avisa Windows (100 veces por segundo): cada 80 ms para la mascota y cada 30 ms si las luces siguen la música. Escuchar gasta un 0,6 % de un núcleo con la mascota y un 1,2 % con las luces.
 - **La ventana:** la interfaz ocupa unos 16 MB y 0,4 ms por cuadro. El resto de la memoria es del controlador gráfico y se devuelve al cerrarla. Sus animaciones van más despacio desde otro programa y casi se paran si está tapada.
 - **Vista previa de los GIF:** los cuadros se guardan reducidos a 16 bits y en tramos; antes, uno largo podía ocupar más de 50 MB.
 - **Memoria sin soltar al cerrar la ventana:** si el archivo del programa no estaba en ese momento (al compilar o actualizar), el relevo fallaba, no se repetía y quedaban unos 200 MB ocupados. Ahora espera a que vuelva y lo reintenta.

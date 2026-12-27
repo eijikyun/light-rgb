@@ -564,6 +564,7 @@ mod windows_audio {
     impl Watch {
         pub fn look(&mut self, shared: &Arc<Shared>) {
             let [lights, pet, rain] = *shared.needs.lock().unwrap();
+            program_audio::QUICK.store(lights, Ordering::Relaxed);
             let found = if lights || pet { self.playing() } else { None };
             let speakers = || cpal::default_host().default_output_device().and_then(|d| d.name().ok()).map(Source::Speakers);
             let source = found.as_ref().and_then(|(_, pid)| pid.map(Source::Program).or_else(speakers));
@@ -715,6 +716,8 @@ mod program_audio {
     use windows::core::{HRESULT, IUnknown, Interface, Ref, Result, implement};
 
     pub const RATE: u32 = 48_000;
+    /// Las luces enseñan el sonido según llega; la mascota calcula cuándo cae el golpe y le da igual recibirlo a tandas.
+    pub static QUICK: AtomicBool = AtomicBool::new(false);
     const CONVERT: u32 = 0x8000_0000; // AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
     const FLOAT: u16 = 3; // WAVE_FORMAT_IEEE_FLOAT
     const VT_BLOB: u16 = 65;
@@ -787,7 +790,7 @@ mod program_audio {
             client.Start()?;
             while !stop.load(Ordering::Relaxed) {
                 // Windows avisa 100 veces por segundo; recogerlo por tandas despierta al procesador mucho menos.
-                std::thread::sleep(Duration::from_millis(30));
+                std::thread::sleep(Duration::from_millis(if QUICK.load(Ordering::Relaxed) { 30 } else { 80 }));
                 while capture.GetNextPacketSize()? > 0 {
                     let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                     capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
@@ -969,9 +972,10 @@ pub mod tests {
         let l = Listener::new(true);
         l.need(Need::Pet, true);
         std::thread::sleep(Duration::from_secs(2));
-        let (cpu, t) = (crate::ui::tests::usage().1, Instant::now());
+        let tsc = || unsafe { std::arch::x86_64::_rdtsc() };
+        let (cpu, t) = (crate::protocol::tests::cycles(), tsc());
         std::thread::sleep(Duration::from_secs(15));
-        let pct = (crate::ui::tests::usage().1 - cpu) as f64 / t.elapsed().as_millis() as f64 * 100.0;
+        let pct = (crate::protocol::tests::cycles() - cpu) as f64 / (tsc() - t) as f64 * 100.0;
         eprintln!("escuchar: {pct:.2} % de un núcleo, suena: {}", l.now(0.0).is_some());
     }
 
