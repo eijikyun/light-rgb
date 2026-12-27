@@ -522,7 +522,7 @@ fn ram_steps(p: &RgbApplyParams) -> Vec<(u8, u8)> {
     // Modo, retardo, largo, velocidad (al revés: menos es más rápido), colores y fondo.
     let (mode, delay, length, pace, colors, back): (u8, u8, u8, u8, Vec<[u8; 3]>, Option<[u8; 3]>) = match p.effect {
         Off => (0x00, 0, 0, 0, vec![black], None),
-        Static | Screen => (0x00, 0, 0, 0, vec![c1], None),
+        Static | Screen | Music => (0x00, 0, 0, 0, vec![c1], None),
         Breathing | Heartbeat => (0x03, 0, 0, speed(0x50, 0x28, 0x10), vec![c1], None),
         Rainbow | RainbowSpin => (0x01, 0, 0, speed(0x50, 0x28, 0x10), vec![c1], None),
         Cycle => (0x01, 4, 0, speed(50, 25, 10), vec![c1], None),

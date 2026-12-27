@@ -7,6 +7,7 @@ use crate::config::{CalendarConfig, PetConfig, PetLayout, SavedLcd, SavedProfile
 use crate::lcd_guard::{LcdGuard, MAX_FAILURES, PAUSED_LABEL};
 use crate::media::{MonitorInfo, get_monitors, hold_static_image, play_gif, play_video, stream_monitor};
 use crate::pet::{self, PetChatReply, PetController, PetEmotion, ask_pet_ai, run_pet_loop};
+use crate::music::Listener;
 use crate::hid::{UsbDevice, UsbError};
 use crate::protocol::{DeviceInfo, FrameFormat, ThermalrightLcd, generate_test_pattern, prepare_image_for_panel, FitMode};
 use crate::rgb::{self, CustomEffect, engine::Engine, keyboard::{Smoothness, Strips}, RgbApplyParams, RgbDeviceInfo, RgbEffect};
@@ -132,6 +133,7 @@ pub struct Backend {
     tts: Tts,
     pub events: EventSink,
     rgb: Engine,
+    pub music: Arc<Listener>,
     /// Órdenes de hardware y perfil, en orden y de una en una.
     jobs: Sender<Job>,
     /// Órdenes de voz; van aparte porque pueden esperar a una transcripción.
@@ -195,6 +197,7 @@ impl Backend {
     pub fn new(events: EventSink, profile: SavedProfile, live: bool) -> Arc<Self> {
         let (jobs, jobs_rx) = channel::<Job>();
         let (voice_jobs, voice_rx) = channel::<Job>();
+        let music = Listener::new(live);
         let backend = Arc::new(Self {
             lcd_task: Mutex::new(None),
             lcd_guard: LcdGuard::new(if live { lcd_pause_marker() } else { None }),
@@ -203,7 +206,8 @@ impl Backend {
             voice: VoiceController::new(),
             tts: Tts::default(),
             events,
-            rgb: Engine::new(live),
+            rgb: Engine::new(live, Arc::clone(&music)),
+            music,
             jobs,
             voice_jobs,
             busy: AtomicUsize::new(0),
@@ -268,6 +272,7 @@ impl Backend {
         self.lcd_guard.resume(&self.events);
         self.job(|b| {
             let prof = b.profile();
+            b.rgb.detect(prof.rgb_detect);
             for (id, white) in &prof.rgb_white {
                 b.rgb.white(id, *white, false);
             }
@@ -643,8 +648,14 @@ impl Backend {
         });
     }
 
-    pub fn rgb_screen(&self) -> Option<rgb::effects::Sectors> {
+    pub fn rgb_screen(&self) -> Option<(rgb::effects::Sectors, bool)> {
         self.rgb.screen()
+    }
+
+    /// Cambia y guarda lo que reconoce el modo pantalla.
+    pub fn set_rgb_detect(&self, what: rgb::Detect) {
+        self.edit_profile(|p| p.rgb_detect = what);
+        self.rgb.detect(what);
     }
 
     /// Corrige el blanco de un aparato. Con `show` lo enseña para ajustarlo a ojo; sin él, se guarda.

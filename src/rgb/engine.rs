@@ -4,7 +4,9 @@
 use super::effects::{self, SECTORS, Sectors};
 use super::screen::{Scenes, Screen};
 use super::fury::{self, Ram};
-use super::{screen, Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
+use super::{screen, Detect, Direct, RgbApplyParams, RgbEffect, White, balance, default_white, keyboard};
+use crate::music::{Listener, Need, Sound};
+use crate::system;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -40,28 +42,32 @@ enum Cmd {
     Mood(Option<RgbApplyParams>, Vec<String>),
     /// Blanco de un aparato y si hay que enseñarlo para ajustarlo a ojo.
     White(String, White, bool),
+    Detect(Detect),
     Stop { lights_on: bool, done: Sender<()> },
 }
 
 pub struct Engine {
     tx: Sender<Cmd>,
-    screen: Arc<Mutex<Option<Sectors>>>,
+    screen: Shown,
 }
+
+/// Lo que siguen las luces ahora y si es la música.
+type Shown = Arc<Mutex<Option<(Sectors, bool)>>>;
 
 impl Engine {
     /// En las pruebas (`live` en falso) nadie atiende las órdenes.
-    pub fn new(live: bool) -> Self {
+    pub fn new(live: bool, music: Arc<Listener>) -> Self {
         let (tx, rx) = channel();
-        let screen = Arc::default();
+        let screen = Shown::default();
         if live {
             let shared = Arc::clone(&screen);
-            std::thread::spawn(move || Worker { shared, ..Default::default() }.run(rx));
+            std::thread::spawn(move || Worker { shared, music: Some(music), ..Default::default() }.run(rx));
         }
         Self { tx, screen }
     }
 
-    /// Colores de la pantalla que se están enviando ahora, si alguna luz la sigue.
-    pub fn screen(&self) -> Option<Sectors> {
+    /// Colores que se están enviando ahora, si alguna luz sigue la pantalla, y si son los de la música.
+    pub fn screen(&self) -> Option<(Sectors, bool)> {
         *self.screen.lock().unwrap()
     }
 
@@ -91,6 +97,11 @@ impl Engine {
         let _ = self.tx.send(Cmd::White(id.into(), white, show));
     }
 
+    /// Qué reconoce el modo pantalla.
+    pub fn detect(&self, what: Detect) {
+        let _ = self.tx.send(Cmd::Detect(what));
+    }
+
     /// Deja de animar. Con `lights_on` pasa cada aparato a un efecto propio parecido, para que las
     /// luces no se queden congeladas al cerrar el programa.
     pub fn stop(&self, lights_on: bool) {
@@ -118,24 +129,26 @@ struct Follow {
     odd: bool,
     scenes: Scenes,
     start: Instant,
+    rain_until: f32,
 }
 
 impl Default for Follow {
     fn default() -> Self {
-        Self { source: None, retry_at: None, target: effects::DARK, shown: effects::DARK, odd: false, scenes: Scenes::default(), start: Instant::now() }
+        Self { source: None, retry_at: None, target: effects::DARK, shown: effects::DARK, odd: false, scenes: Scenes::default(), start: Instant::now(), rain_until: 0.0 }
     }
+
 }
 
 impl Follow {
     /// Pide la pantalla uno de cada dos cuadros, la recoge en el siguiente y se acerca al color leído.
-    fn step(&mut self, ease: f32) {
+    fn step(&mut self, ease: f32, detect: Detect, hiss: bool) {
         self.odd = !self.odd;
         let t = self.start.elapsed().as_secs_f32();
         match &mut self.source {
             Some(s) => match s.read(self.odd) {
                 Ok(Some((new, seen))) => {
                     self.target = new;
-                    if self.scenes.see(&seen, t) {
+                    if self.scenes.see(&seen, t) && detect.lightning {
                         // Un rayo: destello inmediato que se va con el suavizado. La RAM no llega a tiempo.
                         self.shown[..SECTORS].fill([0.9; 3]);
                     }
@@ -152,7 +165,10 @@ impl Follow {
             }
             None => {}
         }
-        let siren = self.scenes.siren(t).then(|| screen::siren(t));
+        let siren = (detect.sirens && self.scenes.siren(t)).then(|| screen::siren(t));
+        if hiss && self.scenes.gloomy() {
+            self.rain_until = t + 5.0;
+        }
         let ease = if siren.is_some() { 0.7 } else { ease };
         let target = siren.as_ref().unwrap_or(&self.target);
         for (i, (s, t)) in self.shown.iter_mut().zip(target).enumerate() {
@@ -160,6 +176,14 @@ impl Follow {
             let ease = if i < SECTORS { ease } else { 1.0 };
             s.iter_mut().zip(t).for_each(|(s, t)| *s += (t - *s) * ease);
         }
+    }
+}
+
+impl Follow {
+    /// Lo que enseñan las luces, con la lluvia encima si llueve en la escena.
+    fn look(&self) -> Sectors {
+        let t = self.start.elapsed();
+        if t.as_secs_f32() < self.rain_until { effects::rain(&self.shown, t.as_secs_f64()) } else { self.shown }
     }
 }
 
@@ -253,7 +277,13 @@ struct Worker {
     frame: Vec<[u8; 3]>,
     /// Solo existe mientras alguna luz sigue a la pantalla.
     follow: Option<Box<Follow>>,
-    shared: Arc<Mutex<Option<Sectors>>>,
+    shared: Shown,
+    detect: Detect,
+    music: Option<Arc<Listener>>,
+    /// Tono de la canción que suena.
+    tune: (String, f32),
+    /// Hay algo a pantalla completa, y cuándo se miró.
+    full: Option<(Instant, bool)>,
     ram: Ram,
     /// Ya se comprobó que no hay RAM con luces.
     no_ram: bool,
@@ -292,6 +322,10 @@ impl Worker {
                     }
                 }
                 Ok(Cmd::White(id, white, show)) => self.set_white(id, white, show),
+                Ok(Cmd::Detect(what)) => {
+                    self.detect = what;
+                    self.listen();
+                }
                 Ok(Cmd::Stop { lights_on, done }) => {
                     self.stop(lights_on);
                     let _ = done.send(());
@@ -325,6 +359,7 @@ impl Worker {
             self.follow = None;
             *self.shared.lock().unwrap() = None;
         }
+        self.listen();
         reply
     }
 
@@ -497,16 +532,55 @@ impl Worker {
         reply
     }
 
+    /// Pide escuchar solo lo que hace falta ahora.
+    fn listen(&mut self) {
+        let Some(music) = &self.music else { return };
+        let uses = |effect| self.slots.values().any(|s| s.params.effect == effect);
+        let (screen, full) = (uses(RgbEffect::Screen), self.full.is_some_and(|f| f.1));
+        music.need(Need::Lights, uses(RgbEffect::Music) || screen && self.detect.music);
+        music.need(Need::Rain, screen && full && self.detect.rain);
+    }
+
+    /// El sonido, si las luces deben seguirlo. Con un juego a pantalla completa manda la pantalla, aunque haya música.
+    fn heard(&mut self) -> Option<Sound> {
+        if !self.slots.values().any(|s| matches!(s.params.effect, RgbEffect::Screen | RgbEffect::Music)) {
+            return None;
+        }
+        if self.full.is_none_or(|f| f.0.elapsed() > Duration::from_secs(1)) {
+            let full = system::fullscreen();
+            let changed = self.full.is_none_or(|f| f.1 != full);
+            self.full = Some((Instant::now(), full));
+            if changed {
+                self.listen();
+            }
+        }
+        let music = self.music.as_ref()?;
+        let sound = music.now(0.02)?;
+        let title = music.track()?.title;
+        if title != self.tune.0 {
+            let mix = title.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+            self.tune = (title, (mix >> 8) as f32 / 0x0100_0000 as f32);
+        }
+        Some(sound)
+    }
+
     fn draw(&mut self, t: f64) {
+        let sound = self.heard();
+        // Si la mascota pide música y ya no suena, las luces se quedan con un pulso suave.
+        let quiet = || Sound { beat: t * 1.5, bands: [0.25; SECTORS], bass: 0.3, ..Default::default() };
+        let tune = effects::music(&sound.unwrap_or_else(quiet), self.tune.1);
+        let bass = sound.unwrap_or_else(quiet).bass;
+        let dance = sound.is_some() && self.detect.music && !self.full.is_some_and(|f| f.1);
         let speed = self.slots.values().filter(|s| s.params.effect == RgbEffect::Screen).map(|s| s.params.speed).max();
         if let Some(speed) = speed {
+            let hiss = self.detect.rain && self.music.as_ref().is_some_and(|m| m.hiss());
             let follow = self.follow.get_or_insert_default();
             // Unos 600, 300 y 140 ms. Más deprisa, en un juego parpadea.
-            follow.step([0.08, 0.16, 0.3][speed.min(2) as usize]);
-            *self.shared.lock().unwrap() = Some(follow.shown);
+            follow.step([0.08, 0.16, 0.3][speed.min(2) as usize], self.detect, hiss);
+            *self.shared.lock().unwrap() = Some(if dance { (tune, true) } else { (follow.look(), false) });
         }
-        let screen = self.follow.as_ref().map_or(effects::DARK, |f| f.shown);
-        self.draw_ram(&screen, t);
+        let screen = self.follow.as_ref().map_or(effects::DARK, |f| f.look());
+        self.draw_ram(if dance { &tune } else { &screen }, &tune, dance, bass, t);
         for (id, slot) in &mut self.slots {
             if slot.ram {
                 continue;
@@ -529,13 +603,15 @@ impl Worker {
             }
             let Some(direct) = &mut slot.direct else { continue };
             // Siguiendo la pantalla, el brillo se aplica al final para no perder el tono.
-            let follows = slot.params.effect == RgbEffect::Screen;
-            let full = RgbApplyParams { effect: RgbEffect::Screen, leds: slot.params.leds, brightness: 100, ..Default::default() };
+            let effect = if dance && slot.params.effect == RgbEffect::Screen { RgbEffect::Music } else { slot.params.effect };
+            let follows = matches!(effect, RgbEffect::Screen | RgbEffect::Music);
+            let screen = if effect == RgbEffect::Music { &tune } else { &screen };
+            let full = RgbApplyParams { effect, leds: slot.params.leds, brightness: 100, ..Default::default() };
             let params = if follows { &full } else { &slot.params };
             if keyboard::is(id) {
-                effects::keyboard_frame(params, &screen, t, &mut self.frame);
+                effects::keyboard_frame(params, screen, t, &mut self.frame);
             } else {
-                effects::frame(params, &screen, t, &mut self.frame);
+                effects::frame(params, screen, t, &mut self.frame);
             }
             self.frame.iter_mut().for_each(|c| *c = balance(*c, white));
             if follows {
@@ -557,7 +633,8 @@ impl Worker {
         self.slots.values().all(|s| s.params.still() && (s.ram || s.direct.is_some()) && !s.last.is_empty())
     }
 
-    fn draw_ram(&mut self, screen: &Sectors, t: f64) {
+    /// `bass` lleva el ritmo en la RAM: su brillo es un solo dato y le da tiempo a seguirlo.
+    fn draw_ram(&mut self, screen: &Sectors, tune: &Sectors, dance: bool, bass: f32, t: f64) {
         let Some(mut slot) = self.slots.remove(RAM) else { return };
         if self.ram.failed() {
             slot.last.clear();
@@ -570,9 +647,14 @@ impl Worker {
         }
         let zone = slot.params.zone.clone();
         if slot.params.drawn_on_ram() {
-            let follows = slot.params.effect == RgbEffect::Screen;
+            let music = slot.params.effect == RgbEffect::Music || dance && slot.params.effect == RgbEffect::Screen;
+            let follows = music || slot.params.effect == RgbEffect::Screen;
             let full = RgbApplyParams { effect: RgbEffect::Screen, brightness: 100, ..Default::default() };
-            let (mut leds, level) = effects::ram_frame(if follows { &full } else { &slot.params }, screen, t);
+            let (mut leds, mut level) = effects::ram_frame(if follows { &full } else { &slot.params }, if music { tune } else { screen }, t);
+            if music {
+                // En cinco escalones, para no mandar cambios que no se ven.
+                level = 20 + 20 * (4.0 * bass).round() as u8;
+            }
             let white = self.white.get(RAM).copied().unwrap_or(default_white(RAM));
             leds.iter_mut().for_each(|c| *c = balance(*c, white));
             if follows {
@@ -633,6 +715,7 @@ impl Worker {
             }
         }
         self.follow = None;
+        self.listen();
     }
 }
 

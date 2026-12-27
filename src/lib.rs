@@ -4,6 +4,7 @@ mod config;
 mod hid;
 mod lcd_guard;
 mod media;
+mod music;
 mod pet;
 mod protocol;
 mod rgb;

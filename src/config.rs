@@ -450,6 +450,9 @@ pub struct SavedProfile {
     /// Blanco ajustado a ojo en cada aparato.
     #[serde(default)]
     pub rgb_white: HashMap<String, [u8; 3]>,
+    /// Lo que reconoce el modo pantalla.
+    #[serde(default)]
+    pub rgb_detect: crate::rgb::Detect,
     /// Imagen enviada a la pantalla del teclado.
     #[serde(default)]
     pub keyboard_picture: Option<(String, FitMode)>,

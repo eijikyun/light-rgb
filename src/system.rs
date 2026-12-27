@@ -72,6 +72,44 @@ mod win {
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn IsIconic(hwnd: isize) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetShellWindow() -> isize;
+        fn GetClassNameW(hwnd: isize, name: *mut u16, max: i32) -> i32;
+        fn GetWindowRect(hwnd: isize, rect: *mut [i32; 4]) -> i32;
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MonitorInfo {
+        size: u32,
+        whole: [i32; 4],
+        work: [i32; 4],
+        flags: u32,
+    }
+
+    /// La ventana de delante ocupa su pantalla entera: un juego, casi siempre.
+    pub fn fullscreen() -> bool {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd == 0 || hwnd == GetShellWindow() {
+                return false;
+            }
+            let mut name = [0u16; 32];
+            let len = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+            if String::from_utf16_lossy(&name[..len]) == "WorkerW" {
+                return false;
+            }
+            let mut info = MonitorInfo { size: size_of::<MonitorInfo>() as u32, ..Default::default() };
+            let mut rect = [0i32; 4];
+            GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) != 0
+                && GetWindowRect(hwnd, &mut rect) != 0
+                && rect[0] <= info.whole[0]
+                && rect[1] <= info.whole[1]
+                && rect[2] >= info.whole[2]
+                && rect[3] >= info.whole[3]
+        }
     }
 
     fn to_wide(s: &str) -> Vec<u16> {

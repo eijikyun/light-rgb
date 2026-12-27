@@ -4,6 +4,7 @@
 use super::fury::{MAX_MODULES, MODULE_LEDS};
 use super::keyboard;
 use super::{CustomEffect, Motion, Paint, RgbApplyParams, RgbEffect};
+use crate::music::{BANDS, Sound};
 use std::f32::consts::TAU;
 
 /// LEDs que se calculan por aparato: de sobra para una cadena de ventiladores.
@@ -22,6 +23,46 @@ pub const DARK: Sectors = [[0.0; 3]; SECTORS + RAM_COLS * MODULE_LEDS];
 /// Lo que enseña la vista previa si no se está siguiendo la pantalla.
 pub fn sample_screen(t: f64) -> Sectors {
     std::array::from_fn(|i| dim(hue(0.5 + 0.35 * swing(i as f32 / SECTORS as f32 + turn(t, 0.05))), 0.9))
+}
+
+/// Los colores de la música: en los sectores, una franja del sonido en cada uno, de grave a agudo, con su fuerza. La
+/// RAM es lenta, así que sus colores solo cambian cada 16 golpes y el ritmo lo lleva su brillo. `tone` es el tono de
+/// esa canción.
+pub fn music(sound: &Sound, tone: f32) -> Sectors {
+    const { assert!(BANDS == SECTORS) };
+    let tone = tone + (sound.beat / 16.0).floor() as f32 * 0.13;
+    std::array::from_fn(|i| {
+        if i < SECTORS {
+            dim(hue(tone + i as f32 * 0.04), 0.04 + 0.96 * sound.bands[i].powf(1.4))
+        } else {
+            let (unit, led) = ((i - SECTORS) / MODULE_LEDS, (i - SECTORS) % MODULE_LEDS);
+            hue(tone + led as f32 * 0.03 + unit as f32 * 0.12)
+        }
+    })
+}
+
+/// Lluvia sobre los colores de la escena: gotas azules sueltas que se encienden y se apagan; en la RAM, una gota que
+/// baja por cada módulo.
+pub fn rain(scene: &Sectors, t: f64) -> Sectors {
+    const DROP: Rgb = [0.12, 0.45, 1.0];
+    std::array::from_fn(|i| {
+        let calm = dim(scene[i], 0.55);
+        let drop = if i < SECTORS {
+            let x = t * 2.2 + hash(i as u32, 77) as f64;
+            let falls = hash(i as u32, x.floor() as i64 as u32) < 0.4;
+            if falls { (1.0 - x.rem_euclid(1.0) as f32).powi(2) } else { 0.0 }
+        } else {
+            let (unit, led) = ((i - SECTORS) / MODULE_LEDS, (i - SECTORS) % MODULE_LEDS);
+            // El LED 0 es el de abajo.
+            let at = MODULE_LEDS - 1 - (t * 4.0 + unit as f64 * 5.0).rem_euclid(MODULE_LEDS as f64) as usize;
+            (at == led) as u8 as f32
+        };
+        mix(calm, DROP, drop * 0.9)
+    })
+}
+
+fn top(c: Rgb) -> f32 {
+    c[0].max(c[1]).max(c[2])
 }
 
 /// Dónde está el LED: la RAM es una barra, el ventilador un anillo y la tecla está en su sitio del teclado.
@@ -292,11 +333,28 @@ fn shape(p: &RgbApplyParams, screen: &Sectors, part: Part, unit: usize, ring: f3
             let bolt = if hash(slot, 3) < 0.27 { (1.0 - f).powi(5).max((1.0 - (f - 0.3).abs() / 0.12).max(0.0) * 0.7) } else { 0.0 };
             mix(dim(c1, 0.1 + 0.08 * noise(led, t, 1.0)), [1.0; 3], bolt)
         }
-        RgbEffect::Screen if part == Part::Ram => {
+        RgbEffect::Music if part != Part::Ram => {
+            let kick = top(screen[0]).max(top(screen[1])).max(top(screen[2]));
+            if let Some(key) = key {
+                // Ecualizador: cada columna de teclas es una franja y sube con su fuerza.
+                let (x, y) = keyboard::place(key as usize);
+                let band = screen[((x * SECTORS as f32) as usize).min(SECTORS - 1)];
+                let level = top(band);
+                let lit = ((level * 1.15 - (1.0 - y)) / 0.18 + 1.0).clamp(0.0, 1.0);
+                dim(band, (0.1 + 0.9 * lit) / level.max(0.04) * (0.55 + 0.45 * kick))
+            } else {
+                // Los graves abajo y los agudos arriba, igual por los dos lados; el bombo enciende todo.
+                let x = (1.0 - (2.0 * (ring + 0.25).rem_euclid(1.0) - 1.0).abs()) * (SECTORS - 1) as f32;
+                let i = (SECTORS - 1).min(x as usize);
+                let c = mix(screen[i], screen[(i + 1).min(SECTORS - 1)], x.fract());
+                mix(c, dim(screen[0], 1.0 / top(screen[0]).max(0.04)), 0.35 * kick * kick).map(|v| v * (0.45 + 0.55 * kick))
+            }
+        }
+        RgbEffect::Screen | RgbEffect::Music if part == Part::Ram => {
             let led = ((ring * MODULE_LEDS as f32) as usize).min(MODULE_LEDS - 1);
             screen[SECTORS + unit % RAM_COLS * MODULE_LEDS + led]
         }
-        RgbEffect::Screen => {
+        RgbEffect::Screen | RgbEffect::Music => {
             let x = ring * SECTORS as f32;
             let i = x as usize;
             mix(screen[i % SECTORS], screen[(i + 1) % SECTORS], x.fract())
@@ -355,6 +413,28 @@ mod tests {
             }
             assert_eq!(seen.len() > 1, !matches!(effect, RgbEffect::Static | RgbEffect::Off | RgbEffect::Screen), "{effect:?}");
         }
+    }
+
+    #[test]
+    fn la_musica_mueve_las_luces() {
+        let p = RgbApplyParams { effect: RgbEffect::Music, brightness: 100, ..Default::default() };
+        let look = |bass: f32, high: f32| {
+            let mut sound = Sound { beat: 3.0, ..Default::default() };
+            sound.bands[..3].fill(bass);
+            sound.bands[8..].fill(high);
+            let screen = music(&sound, 0.3);
+            let (mut fan, mut keys) = (Vec::new(), Vec::new());
+            frame(&p, &screen, 0.0, &mut fan);
+            keyboard_frame(&p, &screen, 0.0, &mut keys);
+            let sum = |v: &[[u8; 3]]| v.iter().flatten().map(|c| *c as u32).sum::<u32>();
+            (sum(&fan), sum(&keys), ram_frame(&p, &screen, 0.0).0)
+        };
+        let (quiet, kick, both) = (look(0.0, 0.0), look(1.0, 0.0), look(1.0, 1.0));
+        assert!(quiet.0 * 4 < kick.0 && kick.0 < both.0, "{} {} {}", quiet.0, kick.0, both.0);
+        assert!(quiet.1 * 3 < kick.1 && kick.1 < both.1, "{} {} {}", quiet.1, kick.1, both.1);
+        assert_eq!(quiet.2, both.2, "los colores de la RAM no cambian con cada golpe");
+        let wet = rain(&[[0.2; 3]; SECTORS + RAM_COLS * MODULE_LEDS], 5.0);
+        assert_eq!((0..MODULE_LEDS).filter(|i| wet[SECTORS + i][2] > 0.5).count(), 1, "una gota en cada módulo");
     }
 
     #[test]

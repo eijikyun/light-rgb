@@ -37,6 +37,7 @@ xcap = "0.8"
 cpal = "0.15"
 windows = { version = "0.62", features = [
     "Foundation_Collections",
+    "Media_Control",
     "Media_Core",
     "Media_Playback",
     "Media_SpeechSynthesis",

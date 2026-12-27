@@ -720,6 +720,15 @@ mod win_detect {
         "claude.exe", "lcd-rgb-ctl.exe",
     ];
 
+    /// Títulos de las ventanas abiertas, en minúsculas.
+    pub fn window_titles() -> Vec<String> {
+        let mut entries: Vec<WindowEntry> = Vec::new();
+        unsafe {
+            EnumWindows(collect_cb, (&mut entries as *mut Vec<WindowEntry>) as isize);
+        }
+        entries.into_iter().map(|e| e.title_lower).collect()
+    }
+
     /// Nombre del juego conocido que está abierto, si hay alguno.
     pub fn game_running() -> Option<String> {
         let mut entries: Vec<WindowEntry> = Vec::new();
@@ -859,12 +868,15 @@ mod win_detect {
     pub fn detect_running_app(_rules: &[PetAppRule]) -> Option<(PetEmotion, String, Vec<Face>)> {
         None
     }
+    pub fn window_titles() -> Vec<String> {
+        Vec::new()
+    }
     pub fn game_running() -> Option<String> {
         None
     }
 }
 
-pub use win_detect::game_running;
+pub use win_detect::{game_running, window_titles};
 
 /* ============================================================================
  * Cliente Multi-Proveedor OpenAI-compatible (OpenRouter, NanoGPT, OpenAI,

@@ -40,6 +40,8 @@ pub enum RgbEffect {
     Storm,
     /// Los colores de la pantalla, cada lado en su lado del ventilador.
     Screen,
+    /// Reacciona a la música. No se elige: lo ponen el modo pantalla y la mascota cuando suena.
+    Music,
     /// Creado por el usuario; va en `RgbApplyParams::custom`.
     Custom,
 }
@@ -62,13 +64,13 @@ impl RgbEffect {
         match self {
             Self::Static | Self::Breathing | Self::Rainbow | Self::Off => self,
             Self::RainbowSpin | Self::Cycle | Self::Aurora => Self::Rainbow,
-            Self::Screen => Self::Static,
+            Self::Screen | Self::Music => Self::Static,
             _ => Self::Breathing,
         }
     }
 
     pub fn uses_color(self) -> bool {
-        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Cycle | Self::Fire | Self::Aurora | Self::Custom | Self::Screen | Self::Off)
+        !matches!(self, Self::Rainbow | Self::RainbowSpin | Self::Cycle | Self::Fire | Self::Aurora | Self::Custom | Self::Screen | Self::Music | Self::Off)
     }
 
     pub fn uses_second_color(self) -> bool {
@@ -77,6 +79,23 @@ impl RgbEffect {
 
     pub fn has_direction(self) -> bool {
         matches!(self, Self::Spin | Self::DoubleSpin | Self::RainbowSpin | Self::Wave | Self::Fill | Self::Aurora | Self::Custom)
+    }
+}
+
+/// Lo que reconoce el modo pantalla, además de los colores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Detect {
+    pub sirens: bool,
+    pub lightning: bool,
+    pub rain: bool,
+    /// Con un reproductor sonando, las luces siguen la música en vez de la pantalla.
+    pub music: bool,
+}
+
+impl Default for Detect {
+    fn default() -> Self {
+        Self { sirens: true, lightning: true, rain: true, music: true }
     }
 }
 
@@ -265,7 +284,7 @@ impl RgbApplyParams {
 
     /// La RAM no lo sabe hacer bien sola y se le dibuja LED a LED. El resto lo hace ella, más fluido.
     pub fn drawn_on_ram(&self) -> bool {
-        matches!(self.effect, RgbEffect::Fill | RgbEffect::Heartbeat | RgbEffect::Screen) || self.bounces() || self.painted().is_some()
+        matches!(self.effect, RgbEffect::Fill | RgbEffect::Heartbeat | RgbEffect::Screen | RgbEffect::Music) || self.bounces() || self.painted().is_some()
     }
 
     /// Una luz que va y viene, sin ser un dibujo. La RAM por su cuenta solo la mueve hacia un lado.

@@ -235,7 +235,7 @@ pub fn saved(params: &RgbApplyParams, white: White) -> Option<Saved> {
 /// cierra. Sin esto volvería a salir el último que guardó, que puede no tener nada que ver.
 pub fn backdrop(params: &RgbApplyParams, white: White) -> Option<Saved> {
     let mut p = RgbApplyParams { effect: params.effect.basic(), custom: None, ..params.clone() };
-    if params.effect == RgbEffect::Screen {
+    if matches!(params.effect, RgbEffect::Screen | RgbEffect::Music) {
         (p.r, p.g, p.b) = (255, 255, 255);
     }
     saved(&p, white)
