@@ -740,6 +740,7 @@ struct InTray<'a> {
 
 /// Margen por si la ventana se vuelve a abrir enseguida.
 const RELEASE_AFTER: Duration = Duration::from_secs(10);
+const RETRY_RELEASE: Duration = Duration::from_secs(300);
 
 impl ApplicationHandler<UserEvent> for InTray<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -753,12 +754,13 @@ impl ApplicationHandler<UserEvent> for InTray<'_> {
     fn new_events(&mut self, _: &ActiveEventLoop, _: StartCause) {
         if self.release_at.is_some_and(|t| Instant::now() >= t) && !tray::open_requested() {
             let quiet = self.app.backend.idle() && !self.app.pet_ui.chat_busy && !self.app.pet_ui.voice_status.ends_with('…');
-            self.release_at = if quiet {
+            // Mientras se actualiza el programa, su archivo no está: se espera sin cortar nada.
+            let ready = quiet && std::env::current_exe().is_ok_and(|exe| exe.exists());
+            if ready {
                 self.app.hand_over();
-                None
-            } else {
-                Some(Instant::now() + RELEASE_AFTER)
-            };
+            }
+            // Si se llega aquí tras intentarlo, ha fallado. Intentarlo corta la pantalla un momento, así que con calma.
+            self.release_at = Some(Instant::now() + if ready { RETRY_RELEASE } else { RELEASE_AFTER });
         }
     }
 

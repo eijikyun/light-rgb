@@ -109,6 +109,7 @@ Repaso del 27 de diciembre de 2026, con la mascota bailando:
 - **El sonido** se recoge cada 30 ms, no cada vez que avisa Windows (100 veces por segundo). Analizarlo gasta un 0,3 % de un núcleo.
 - **La ventana:** la interfaz ocupa unos 16 MB y 0,4 ms por cuadro. El resto de la memoria es del controlador gráfico y se devuelve al cerrarla. Sus animaciones van más despacio desde otro programa y casi se paran si está tapada.
 - **Vista previa de los GIF:** los cuadros se guardan reducidos a 16 bits y en tramos; antes, uno largo podía ocupar más de 50 MB.
+- **Memoria sin soltar al cerrar la ventana:** si el archivo del programa no estaba en ese momento (al compilar o actualizar), el relevo fallaba, no se repetía y quedaban unos 200 MB ocupados. Ahora espera a que vuelva y lo reintenta.
 
 ## Modo pantalla: cómo lo hacen otros
 
